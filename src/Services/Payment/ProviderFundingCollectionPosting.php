@@ -13,10 +13,12 @@ use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Contracts\VoucherCollectionPostingContract;
 use LBHurtado\XChange\Data\Payment\ConfirmedVoucherCollectionData;
 use LBHurtado\XChange\Data\Payment\VoucherCollectionPostingData;
+use LBHurtado\XChange\Data\Treasury\TreasuryProviderConnectionData;
 use LBHurtado\XChange\Enums\FundingRequestStatus;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use RuntimeException;
 
 final readonly class ProviderFundingCollectionPosting implements VoucherCollectionPostingContract
@@ -26,6 +28,7 @@ final readonly class ProviderFundingCollectionPosting implements VoucherCollecti
         private TreasuryInventoryRegistrationService $inventoryRegistration,
         private VerifiedTreasuryFundingAllocationContract $allocations,
         private StandingFundingRecognitionPolicy $recognitionPolicy,
+        private TreasuryProviderConnectionCatalog $connections,
     ) {}
 
     public function driver(): string
@@ -89,7 +92,11 @@ final readonly class ProviderFundingCollectionPosting implements VoucherCollecti
             );
         }
 
-        $configuration = $this->treasuryConfiguration($provider);
+        $connection = $this->connection(
+            provider: $provider,
+            currency: $currency,
+            reference: $request->connection_reference,
+        );
         $evidenceScope = hash('sha256', implode('|', [
             $provider,
             $observation->provider_transaction_id,
@@ -97,21 +104,21 @@ final readonly class ProviderFundingCollectionPosting implements VoucherCollecti
         $operationReference = 'funding-recognition:'.$evidenceScope;
 
         $this->inventoryRegistration->ensure(new TreasuryInventoryData(
-            inventoryReference: $configuration['inventory_reference'],
-            resourceType: $configuration['resource_type'],
+            inventoryReference: $connection->inventoryReference,
+            resourceType: $connection->settlementResourceType,
             currency: $currency,
             capacityMinor: 0,
             status: 'requested',
-            idempotencyKey: 'register:'.$configuration['inventory_reference'],
-            externalReference: $configuration['settlement_resource_reference'],
+            idempotencyKey: 'register:'.$connection->inventoryReference,
+            externalReference: $connection->settlementResourceReference,
             metadata: ['provider' => $provider],
         ));
 
         $recognition = $this->treasury->recognize(
             new TreasuryInventoryRecognitionData(
                 operationReference: $operationReference,
-                inventoryReference: $configuration['inventory_reference'],
-                settlementResourceReference: $configuration['settlement_resource_reference'],
+                inventoryReference: $connection->inventoryReference,
+                settlementResourceReference: $connection->settlementResourceReference,
                 amountMinor: $collection->amountMinor,
                 currency: $currency,
                 status: 'requested',
@@ -144,6 +151,7 @@ final readonly class ProviderFundingCollectionPosting implements VoucherCollecti
                 'matching_adjustment_minor' => $request
                     ->transferAmountReservation?->matching_adjustment_minor,
                 'credited_amount_minor' => $collection->amountMinor,
+                'funding_treasury_connection_reference' => $connection->reference,
             ],
         );
 
@@ -160,32 +168,22 @@ final readonly class ProviderFundingCollectionPosting implements VoucherCollecti
         );
     }
 
-    /**
-     * @return array{inventory_reference: string, settlement_resource_reference: string, resource_type: string}
-     */
-    private function treasuryConfiguration(string $provider): array
+    private function connection(
+        string $provider,
+        string $currency,
+        string $reference,
+    ): TreasuryProviderConnectionData
     {
-        $configuration = config("x-change.funding.providers.{$provider}.treasury");
+        $connections = $this->connections->active([trim($reference)]);
 
-        if (! is_array($configuration)) {
+        if (count($connections) !== 1
+            || $connections[0]->provider !== $provider
+            || $connections[0]->currency !== $currency) {
             throw new RuntimeException(
-                'Provider Treasury Inventory is not configured.',
+                'The frozen funding Treasury connection is unavailable.',
             );
         }
 
-        foreach ([
-            'inventory_reference',
-            'settlement_resource_reference',
-            'resource_type',
-        ] as $key) {
-            if (! is_string($configuration[$key] ?? null)
-                || trim($configuration[$key]) === '') {
-                throw new RuntimeException(
-                    "Provider Treasury {$key} is not configured.",
-                );
-            }
-        }
-
-        return $configuration;
+        return $connections[0];
     }
 }
