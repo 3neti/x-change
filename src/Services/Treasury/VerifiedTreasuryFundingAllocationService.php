@@ -76,6 +76,13 @@ final readonly class VerifiedTreasuryFundingAllocationService implements Verifie
 
         $destinationSnapshot = $metadata['funding_destination_snapshot'] ?? null;
         unset($metadata['funding_destination_snapshot']);
+        $frozenConnectionReference = $metadata['funding_treasury_connection_reference'] ?? null;
+        unset($metadata['funding_treasury_connection_reference']);
+
+        if ($frozenConnectionReference !== null && (! is_string($frozenConnectionReference) || trim($frozenConnectionReference) === '')) {
+            throw FundingSettlementDenied::because('the frozen funding Treasury connection is invalid');
+        }
+
         if ($destinationSnapshot !== null) {
             if (! is_array($destinationSnapshot)) {
                 throw FundingSettlementDenied::because('the funding destination snapshot is invalid');
@@ -118,6 +125,9 @@ final readonly class VerifiedTreasuryFundingAllocationService implements Verifie
                 }
                 $connection = app(AssignedFundingTreasuryConnection::class)->resolve($bankOwner, $provider, $currency, $destinationSnapshot);
             }
+            $metadata['treasury_connection_reference'] = $connection->reference;
+        } elseif (is_string($frozenConnectionReference)) {
+            $connection = $this->connection($provider, $currency, trim($frozenConnectionReference));
             $metadata['treasury_connection_reference'] = $connection->reference;
         } else {
             $connection = $this->connection($provider, $currency);
@@ -309,11 +319,13 @@ final readonly class VerifiedTreasuryFundingAllocationService implements Verifie
     private function connection(
         string $provider,
         string $currency,
+        ?string $reference = null,
     ): TreasuryProviderConnectionData {
         $connections = array_values(array_filter(
             $this->connections->active(),
             static fn ($connection): bool => $connection->provider === $provider
-                && $connection->currency === $currency,
+                && $connection->currency === $currency
+                && ($reference === null || $connection->reference === $reference),
         ));
 
         if (count($connections) !== 1) {
