@@ -87,6 +87,73 @@ it('queries the provider history adapter before matching and crediting', functio
     $this->travelBack();
 });
 
+it('resumes a matched processing transfer exactly once', function () {
+    $this->travelTo(new DateTimeImmutable('2026-07-27T21:15:00+08:00'));
+    enableNetbankTreasuryForTests();
+    $requester = actingAsTestUser(0);
+    $request = app(CreateFundingRequest::class)->handle(
+        new CreateFundingRequestData(
+            accountReference: 'wallet:'.$requester->wallet->uuid,
+            requesterType: $requester::class,
+            requesterId: (string) $requester->getKey(),
+            fundingType: FundingRequestType::BankTransfer,
+            requestedValueMinor: 10_415,
+            currency: 'PHP',
+            description: 'Interrupted verified provider funding.',
+            idempotencyKey: 'resumable-provider-funding-10415',
+            transferWindow: FundingTransferWindow::Recent,
+        ),
+    );
+    $observation = app(RecordProviderFundingObservation::class)->handle(
+        new ProviderFundingObservationData(
+            provider: 'netbank',
+            providerTransactionId: 'NETBANK-INBOUND-10415-RESUME',
+            grossAmountMinor: 10_415,
+            feeAmountMinor: 0,
+            netAmountMinor: 10_415,
+            currency: 'PHP',
+            providerStatus: 'settled',
+            verificationSource: 'netbank-vca-transaction-history',
+            payloadHash: hash('sha256', 'resumable-provider-funding-10415'),
+            occurredAt: new DateTimeImmutable('2026-07-27T21:12:00+08:00'),
+            settledAt: new DateTimeImmutable('2026-07-27T21:12:00+08:00'),
+            metadata: [
+                'destination_verified' => true,
+                'connection_reference' => 'netbank-primary',
+            ],
+        ),
+    );
+    FundingRequestTransferMatch::query()->create([
+        'funding_request_id' => $request->getKey(),
+        'provider_funding_observation_id' => $observation->getKey(),
+        'provider_code' => 'netbank',
+        'connection_reference' => 'netbank-primary',
+        'amount_minor' => 10_415,
+        'currency' => 'PHP',
+        'status' => 'matched',
+        'matched_at' => now(),
+    ]);
+    $request->forceFill([
+        'status' => FundingRequestStatus::PayCodeIssued,
+        'approved_value_minor' => 10_415,
+    ])->saveQuietly();
+    $request->voucher->forceFill(['state' => VoucherState::ACTIVE])->saveQuietly();
+
+    $credited = app(CheckFundingRequestTransfer::class)->handle($request->refresh());
+    $replay = app(CheckFundingRequestTransfer::class)->handle($request->refresh());
+
+    expect($credited->status)->toBe('credited')
+        ->and($credited->credited)->toBeTrue()
+        ->and($replay->status)->toBe('already_credited')
+        ->and($request->refresh()->status)->toBe(FundingRequestStatus::Completed)
+        ->and(VoucherCollection::query()->sole()->provider_transaction_id)
+        ->toBe('NETBANK-INBOUND-10415-RESUME')
+        ->and((int) treasuryClientFundsLedger($requester)->balance)
+        ->toBe(10_415);
+
+    $this->travelBack();
+});
+
 it('queues active Bank Transfer requests for scheduled recovery', function () {
     $this->travelTo(new DateTimeImmutable('2026-07-27T21:15:00+08:00'));
     enableNetbankTreasuryForTests();

@@ -122,12 +122,26 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
             }
         }
         $snapshot = $attempt?->destination_snapshot_ciphertext;
+        $frozenFundingConnectionReference = data_get(
+            $collection->metadata,
+            'funding_treasury_connection_reference',
+        );
+        if ($frozenFundingConnectionReference !== null && (! is_string($frozenFundingConnectionReference) || trim($frozenFundingConnectionReference) === '')) {
+            throw new RuntimeException('The frozen funding Treasury connection is invalid.');
+        }
         if (is_array($snapshot) && data_get($snapshot, 'mode') === 'dedicated') {
             if (! $voucher->owner instanceof Model) {
                 throw new RuntimeException('The assigned account owner is unavailable.');
             }
             $connection = app(AssignedFundingTreasuryConnection::class)->resolve($voucher->owner, $provider, $currency, $snapshot);
             $fundingSnapshot = $snapshot;
+        } elseif (is_string($frozenFundingConnectionReference)) {
+            $connection = $connections->first(
+                static fn ($connection): bool => $connection->reference === trim($frozenFundingConnectionReference),
+            );
+            if ($connection === null) {
+                throw new RuntimeException('The frozen funding Treasury connection is unavailable.');
+            }
         } elseif ($connections->count() !== 1) {
             if (! is_array($snapshot) || data_get($snapshot, 'mode') !== 'shared') {
                 throw new RuntimeException('Voucher collection requires an unambiguous shared Treasury connection.');
@@ -210,6 +224,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                 'inventory_operation_reference' => $recognition->operationReference,
                 'sale_reference' => $saleReference,
                 ...($fundingSnapshot === null ? [] : ['funding_destination_snapshot' => $fundingSnapshot]),
+                ...(is_string($frozenFundingConnectionReference) ? ['funding_treasury_connection_reference' => $frozenFundingConnectionReference] : []),
             ],
         );
 

@@ -93,6 +93,20 @@ final readonly class CheckFundingRequestTransfer
         }
 
         if (
+            $request->status === FundingRequestStatus::PayCodeIssued
+            && $request->transferMatch instanceof FundingRequestTransferMatch
+            && $request->transferMatch->providerFundingObservation instanceof ProviderFundingObservation
+        ) {
+            return $this->creditAutomatically(
+                $request,
+                $request->transferMatch,
+                $request->transferMatch->providerFundingObservation,
+                $request->transferMatch->provider_code,
+                $request->transferMatch->connection_reference,
+            );
+        }
+
+        if (
             $request->status === FundingRequestStatus::AwaitingApproval
             && $request->transferMatch instanceof FundingRequestTransferMatch
         ) {
@@ -531,6 +545,7 @@ final readonly class CheckFundingRequestTransfer
                     'matching_adjustment_minor' => $prepared
                         ->transferAmountReservation?->matching_adjustment_minor,
                     'expected_amount_minor' => $prepared->approved_value_minor,
+                    'funding_treasury_connection_reference' => $connectionReference,
                 ],
             ),
         );
