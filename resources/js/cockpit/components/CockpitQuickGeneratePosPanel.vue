@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { usePoll } from '@inertiajs/vue3';
+import { store as checkPaymentAttempt } from '@/routes/x-change/cockpit/pay-codes/payment-attempts/checks';
 import {
     CheckCircle2,
     LoaderCircle,
@@ -53,6 +54,9 @@ const confirmedAt = ref<string | null>(null);
 const saleReference = ref<string | null>(null);
 const issuedPurpose = ref<string | null>(null);
 const issuedOrderReference = ref<string | null>(null);
+const paymentAttempt = ref<CockpitPosPaymentAttempt | null>(null);
+const paymentCheckBusy = ref(false);
+const paymentCheckMessage = ref('');
 
 const routeUrl = computed<string | null>(() => {
     const value = props.mutationContract?.route_url;
@@ -234,6 +238,8 @@ async function generateQr(): Promise<void> {
         qrSource.value = qrPayload.startsWith('data:')
             ? qrPayload
             : `data:${mimeType};base64,${qrPayload}`;
+        paymentAttempt.value = attempt;
+        paymentCheckMessage.value = '';
         stage.value = 'awaiting_payment';
         startStatusPoll();
     } catch (error) {
@@ -249,6 +255,53 @@ async function generateQr(): Promise<void> {
     }
 }
 
+async function checkPayment(): Promise<void> {
+    if (
+        issuedCode.value === null ||
+        paymentAttempt.value === null ||
+        !paymentAttempt.value.can_check ||
+        paymentCheckBusy.value
+    ) {
+        return;
+    }
+
+    paymentCheckBusy.value = true;
+    paymentCheckMessage.value = 'Checking payment…';
+
+    try {
+        const response = await fetch(
+            checkPaymentAttempt({
+                code: issuedCode.value,
+                attempt: paymentAttempt.value.reference,
+            }).url,
+            {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...csrfHeader(),
+                },
+            },
+        );
+        const body = await safeJson(response);
+        const attempt = nestedRecord(body, ['attempt']) as CockpitPosPaymentAttempt | null;
+
+        if (!response.ok || attempt === null) {
+            throw new Error('Payment check unavailable');
+        }
+
+        paymentAttempt.value = attempt;
+        paymentCheckMessage.value =
+            nestedString(body, ['message']) ?? 'Payment check completed.';
+    } catch {
+        paymentCheckMessage.value =
+            'Payment check is temporarily unavailable. Automatic checking continues.';
+    } finally {
+        paymentCheckBusy.value = false;
+    }
+}
+
 function newSale(): void {
     stopStatusPoll();
     amount.value = '';
@@ -261,6 +314,9 @@ function newSale(): void {
     saleReference.value = null;
     issuedPurpose.value = null;
     issuedOrderReference.value = null;
+    paymentAttempt.value = null;
+    paymentCheckBusy.value = false;
+    paymentCheckMessage.value = '';
     errorMessage.value = null;
     stage.value = 'entry';
 }
@@ -579,6 +635,31 @@ function responseMessage(
                 </span>
                 Waiting for payment · {{ consumerStatus }}
             </div>
+
+            <button
+                v-if="paymentAttempt?.can_check"
+                type="button"
+                :disabled="paymentCheckBusy"
+                class="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-white px-5 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-800 dark:bg-slate-950 dark:text-emerald-200 dark:hover:bg-emerald-950"
+                data-testid="cockpit-pos-check-payment"
+                @click="checkPayment"
+            >
+                <LoaderCircle
+                    v-if="paymentCheckBusy"
+                    class="size-4 animate-spin"
+                    aria-hidden="true"
+                />
+                {{ paymentCheckBusy ? 'Checking payment…' : 'Check payment' }}
+            </button>
+
+            <p
+                v-if="paymentCheckMessage"
+                class="text-sm text-slate-600 dark:text-slate-300"
+                role="status"
+                data-testid="cockpit-pos-payment-check-status"
+            >
+                {{ paymentCheckMessage }}
+            </p>
 
             <div v-if="saleReference" class="flex flex-wrap justify-center gap-2">
                 <CockpitManualCopyButton :value="saleReference" label="Copy sale reference" />

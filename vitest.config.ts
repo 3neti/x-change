@@ -27,6 +27,10 @@ export default defineConfig({
         import.meta.dirname,
         "tests/frontend/stubs/public-checkout-draft-route.ts",
       ),
+      "@/routes/x-change/cockpit/pay-codes/payment-attempts/checks": path.resolve(
+        import.meta.dirname,
+        "tests/frontend/stubs/cockpit-payment-attempt-check-route.ts",
+      ),
       "@/routes/x-change/checkout/refund": path.resolve(
         import.meta.dirname,
         "tests/frontend/stubs/checkout-refund-route.ts",
