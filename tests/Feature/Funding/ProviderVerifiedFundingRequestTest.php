@@ -23,6 +23,7 @@ use LBHurtado\XChange\Models\FundingRequestTransferMatch;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 
@@ -90,6 +91,25 @@ it('queries the provider history adapter before matching and crediting', functio
 it('resumes a matched processing transfer exactly once', function () {
     $this->travelTo(new DateTimeImmutable('2026-07-27T21:15:00+08:00'));
     enableNetbankTreasuryForTests();
+    $connections = config('x-change.treasury.connections');
+    $connections['netbank-secondary'] = [
+        'provider' => 'netbank',
+        'mode' => 'required',
+        'currency' => 'PHP',
+        'decimal_places' => 2,
+        'inventory_reference' => 'inventory:netbank:secondary',
+        'settlement_resource_reference' => 'resource:netbank:secondary',
+        'settlement_resource_type' => 'cash_at_bank',
+        'custody_mode' => 'provider_projection',
+        'required_capabilities' => [
+            'readiness_probe',
+            'balance_read',
+            'funding_evidence_read',
+            'funding_instruction_issue',
+        ],
+    ];
+    config()->set('x-change.treasury.connections', $connections);
+    app()->forgetInstance(TreasuryProviderConnectionCatalog::class);
     $requester = actingAsTestUser(0);
     $request = app(CreateFundingRequest::class)->handle(
         new CreateFundingRequestData(
