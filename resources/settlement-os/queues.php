@@ -16,6 +16,7 @@ use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingWebhookReceiptJob;
+use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Jobs\Onboarding\SendPublicAutoRegistrationSmsJob;
 use LBHurtado\XChange\Jobs\Payment\DeliverPartnerPaymentEvent;
 use LBHurtado\XChange\Jobs\Payment\MonitorPaymentAttemptJob;
@@ -123,6 +124,24 @@ return [
                 DeliverPartnerPaymentEvent::class => [
                     'configuration_key' => 'x-change.partner_api.payment_events.queue',
                 ],
+            ],
+        ],
+        'machine-sales' => [
+            'queue' => 'x-change-machine-sales',
+            'criticality' => 'integration',
+            'ordering' => 'subject-serialized',
+            'idempotency_required' => true,
+            'durable_recovery_required' => true,
+            'explicit_commissioning' => true,
+            'recommended' => [
+                'timeout' => 30,
+                'tries' => 0,
+                'backoff' => [30, 120, 300, 900],
+                'max_processes' => 1,
+            ],
+            'tags' => ['package:x-change', 'lane:machine-sales'],
+            'jobs' => [
+                DeliverMachineSaleAuthorizationJob::class => [],
             ],
         ],
         'issuance' => [

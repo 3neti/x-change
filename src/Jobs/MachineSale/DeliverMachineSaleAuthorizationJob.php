@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
+use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use Throwable;
 
 final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, ShouldQueue
@@ -23,6 +24,7 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
     use InteractsWithQueue;
     use Queueable;
     use SerializesModels;
+    use HasSafeQueueTags;
 
     public int $tries = 0;
 
