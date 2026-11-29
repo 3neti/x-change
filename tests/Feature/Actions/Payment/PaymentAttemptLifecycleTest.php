@@ -3015,6 +3015,11 @@ it('issues encrypted provider QR instructions once without Account funding', fun
             'transaction_type' => 'p2m',
             'embedded_amount' => true,
             'provider_generated' => true,
+            'display_content' => [
+                'format' => 'emv_payload',
+                'value' => '000201010212',
+                'provider_generated' => true,
+            ],
         ])
         ->and($issued->provider_request_id_ciphertext)->toBe('915001234567890123456')
         ->and($raw->provider_request_id_ciphertext)->not->toContain('915001234567890123456')

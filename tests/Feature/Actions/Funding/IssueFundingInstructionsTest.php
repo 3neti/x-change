@@ -298,6 +298,11 @@ it('encrypts provider instructions and advances the intent without crediting an 
             'transaction_type' => 'p2m',
             'embedded_amount' => true,
             'provider_generated' => true,
+            'display_content' => [
+                'format' => 'emv_payload',
+                'value' => '000201010212',
+                'provider_generated' => true,
+            ],
         ])
         ->and($issued->provider_reference)->toStartWith('sha256:')
         ->and($issued->provider_reference)->not->toContain('915001234567890123456')
