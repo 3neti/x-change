@@ -3,12 +3,18 @@
 declare(strict_types=1);
 
 use LBHurtado\XChange\Actions\MachineSale\CreateMachineSale;
+use LBHurtado\XChange\Actions\MachineSale\QueueMachineSaleAuthorization;
+use LBHurtado\XChange\Actions\MachineSale\RecordMachineSaleDispensingResult;
+use LBHurtado\XChange\Actions\MachineSale\RequestMachineSaleRefundReview;
+use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PartnerApiClientStatus;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\MachineSale;
+use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
 use LBHurtado\XChange\Models\PartnerApiClient;
+use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
@@ -80,6 +86,24 @@ it('issues one payable Pay Code and one provider QR for an idempotent machine sa
         ->and($sale->payment_attempt_id)->not->toBeNull();
 
     Queue::assertPushed(VerifyPaymentAttemptJob::class, 1);
+
+    app(QueueMachineSaleAuthorization::class)->handle($sale->paymentAttempt);
+    $outbox = MachineSaleAuthorizationOutbox::query()->sole();
+    $this->app->instance(MachineSaleAuthorizationDeliveryContract::class, new class implements MachineSaleAuthorizationDeliveryContract
+    {
+        public function deliver(MachineSale $sale): void {}
+    });
+    (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class));
+
+    $authorized = $sale->refresh();
+    expect($authorized->status)->toBe(MachineSaleStatus::AuthorizationDelivered)
+        ->and($outbox->refresh()->delivered_at)->not->toBeNull();
+
+    $failed = app(RecordMachineSaleDispensingResult::class)->handle($authorized, false, ['result' => 'ERROR']);
+    $refund = app(RequestMachineSaleRefundReview::class)->handle($failed, 'dispense_failed');
+
+    expect($failed->status)->toBe(MachineSaleStatus::DispenseFailed)
+        ->and($refund->status)->toBe(MachineSaleStatus::RefundPending);
 });
 
 it('rejects a changed replay for the same machine order', function (): void {

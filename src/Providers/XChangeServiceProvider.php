@@ -658,6 +658,10 @@ class XChangeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(
+            \LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract::class,
+            \LBHurtado\XChange\Services\MachineSale\UnavailableMachineSaleAuthorizationDelivery::class,
+        );
         $this->app->bind(DocumentAccess::class, ClaimDocumentAccess::class);
         $this->app->scoped(ClaimDocumentEvidence::class);
         $this->app->scoped(ClaimPayoutLocalityScope::class);

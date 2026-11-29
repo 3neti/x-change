@@ -11,6 +11,7 @@ use LBHurtado\Voucher\Data\ExecutionInstructionData;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Voucher\Services\ExecutionEngine;
 use LBHurtado\XChange\Actions\Settlement\AdvanceSettlementCampaignLifecycle;
+use LBHurtado\XChange\Actions\MachineSale\QueueMachineSaleAuthorization;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Exceptions\LatePaymentRequiresReview;
@@ -33,6 +34,7 @@ class SettleVerifiedPaymentAttempt
         private readonly LatePaymentEligibility $lateEligibility,
         private readonly ProviderEvidenceLock $evidenceLock,
         private readonly DocumentPaymentGate $documentGate,
+        private readonly QueueMachineSaleAuthorization $machineSaleAuthorization,
     ) {}
 
     public function handle(
@@ -152,6 +154,8 @@ class SettleVerifiedPaymentAttempt
 
             return $locked->refresh()->load(['events', 'voucher']);
         }, 5);
+
+        $this->machineSaleAuthorization->handle($settled);
 
         if (is_string(data_get(
             $settled->voucher->metadata,
