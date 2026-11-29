@@ -2268,6 +2268,8 @@ export type CockpitPosPaymentAttempt = {
   amount_minor: number;
   currency: string;
   expires_at: string | null;
+  last_checked_at?: string | null;
+  can_check: boolean;
   qr_code: {
     mime_type: string | null;
     base64_payload: string | null;

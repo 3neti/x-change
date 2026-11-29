@@ -95,6 +95,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayou
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutRetryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutSubmissionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeCollectionAttemptController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePaymentAttemptCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEngineeringPreviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEvidenceController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeExplorerPageController;
@@ -1110,6 +1111,11 @@ Route::prefix('x')->middleware([
                 CockpitPayCodeCollectionAttemptController::class,
             )->middleware('throttle:6,1')
                 ->name('x-change.cockpit.pay-codes.collection-attempts.store');
+            Route::post(
+                '{code}/payment-attempts/{attempt:reference}/checks',
+                CockpitPayCodePaymentAttemptCheckController::class,
+            )->middleware((array) config('x-change.payment.attempts.public_check_middleware', []))
+                ->name('x-change.cockpit.pay-codes.payment-attempts.checks.store');
             Route::get(
                 '{code}/payment-attempts/{attempt:reference}/transactions',
                 CockpitPayCodePaymentTransactionsController::class,
