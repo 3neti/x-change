@@ -98,6 +98,7 @@
         "league/flysystem-aws-s3-v3": "^3.25.1",
         "maxmind-db/reader": "^1.13",
         "spatie/laravel-data": "^4.21",
+        "spatie/laravel-settings": "^3.10",
         "symfony/yaml": "^7.4"
     },
     "suggest": {

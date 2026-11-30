@@ -89,6 +89,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiClientContro
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiClientStatusController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiProductionMandateController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitWebhookConnectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutBatchController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutReconciliationController;
@@ -536,6 +537,23 @@ Route::prefix('x')->middleware([
             ->name('x-change.cockpit.commercial.index');
         Route::get('api-partners', CockpitPartnerApiPageController::class)
             ->name('x-change.cockpit.api-partners.index');
+        Route::get('integrations', [CockpitWebhookConnectionController::class, 'index'])
+            ->name('x-change.cockpit.integrations.index');
+        Route::post('integrations', [CockpitWebhookConnectionController::class, 'store'])
+            ->middleware('throttle:12,1')
+            ->name('x-change.cockpit.integrations.store');
+        Route::post('integrations/{webhookConnection}/suspend', [CockpitWebhookConnectionController::class, 'suspend'])
+            ->middleware('throttle:12,1')
+            ->name('x-change.cockpit.integrations.suspend');
+        Route::post('integrations/{webhookConnection}/revoke', [CockpitWebhookConnectionController::class, 'revoke'])
+            ->middleware('throttle:12,1')
+            ->name('x-change.cockpit.integrations.revoke');
+        Route::post('integrations/{webhookConnection}/test', [CockpitWebhookConnectionController::class, 'test'])
+            ->middleware('throttle:6,1')
+            ->name('x-change.cockpit.integrations.test');
+        Route::post('integrations/{webhookConnection}/rotate', [CockpitWebhookConnectionController::class, 'rotate'])
+            ->middleware('throttle:12,1')
+            ->name('x-change.cockpit.integrations.rotate');
         Route::get('account-lifecycle', [CockpitAccountLifecycleController::class, 'index'])->name('x-change.cockpit.account-lifecycle.index');
         Route::post('account-lifecycle/{accountId}', [CockpitAccountLifecycleController::class, 'update'])->middleware('throttle:6,1')->name('x-change.cockpit.account-lifecycle.update');
         Route::get('api-clients', [OwnerPartnerApiClientController::class, 'index'])->name('x-change.cockpit.owner-api-clients.index');

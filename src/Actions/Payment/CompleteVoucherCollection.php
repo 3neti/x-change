@@ -14,6 +14,7 @@ use LBHurtado\XChange\Exceptions\VoucherCollectionConflict;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Execution\VoucherValueFlowPolicy;
+use LBHurtado\XChange\Services\Execution\VoucherEventOutbox;
 use LBHurtado\XChange\Services\Payment\PartnerPaymentEventOutbox;
 use LBHurtado\XChange\Services\Payment\VoucherCollectionJournal;
 use LBHurtado\XChange\Services\Payment\VoucherCollectionPostingRegistry;
@@ -32,6 +33,7 @@ final readonly class CompleteVoucherCollection
         private VoucherCollectionPostingRegistry $postings,
         private VoucherCollectionJournal $journal,
         private VoucherValueFlowPolicy $valueFlows,
+        private VoucherEventOutbox $voucherEvents,
     ) {}
 
     public function handle(
@@ -185,6 +187,7 @@ final readonly class CompleteVoucherCollection
                 ],
             ]);
             app(PartnerPaymentEventOutbox::class)->record($collection);
+            $this->voucherEvents->record($collection);
             DB::afterCommit(
                 fn () => $this->journal->record($collection->fresh()),
             );

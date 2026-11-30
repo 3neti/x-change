@@ -982,6 +982,14 @@ return [
         ],
     ],
 
+    'execution_events' => [
+        'enabled' => env('XCHANGE_EXECUTION_EVENTS_ENABLED', true),
+        'connection' => env('XCHANGE_EXECUTION_EVENTS_CONNECTION', 'database'),
+        'queue' => env('XCHANGE_EXECUTION_EVENTS_QUEUE', 'voucher-events'),
+        'lock_store' => env('XCHANGE_EXECUTION_EVENTS_LOCK_STORE', 'database'),
+        'max_attempts' => (int) env('XCHANGE_EXECUTION_EVENTS_MAX_ATTEMPTS', 8),
+    ],
+
     'services' => [
         'user_resolver' => ContextUserResolver::class,
         'voucher_access' => VoucherAccessService::class,
