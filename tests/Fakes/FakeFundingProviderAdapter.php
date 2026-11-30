@@ -14,6 +14,8 @@ use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
 use LBHurtado\EmiCore\Data\Funding\FundingInstructionRequestData;
 use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
 use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat;
 use LBHurtado\EmiCore\Data\Funding\FundingVerificationData;
 use LBHurtado\EmiCore\Data\Funding\IncomingPaymentData;
 use LBHurtado\EmiCore\Data\Funding\ProviderEventHintData;
@@ -146,6 +148,10 @@ class FakeFundingProviderAdapter implements FundingProviderAdapter, IncomingPaym
                 transactionType: 'p2m',
                 embeddedAmount: true,
                 providerGenerated: true,
+                displayContent: new FundingQrDisplayContentData(
+                    format: FundingQrDisplayContentFormat::EmvPayload,
+                    value: '000201010212',
+                ),
             ),
         );
     }

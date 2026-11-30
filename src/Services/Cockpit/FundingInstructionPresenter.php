@@ -43,6 +43,7 @@ class FundingInstructionPresenter
             'transaction_type' => $this->optionalString(data_get($instructions, 'qr_code.transaction_type')),
             'embedded_amount' => data_get($instructions, 'qr_code.embedded_amount') === true,
             'provider_generated' => data_get($instructions, 'qr_code.provider_generated') === true,
+            'display_content' => $this->displayContent(data_get($instructions, 'qr_code.display_content')),
             'balance_changed' => false,
             'simulation_only' => $simulationOnly,
             'sensitive' => ! $simulationOnly,
@@ -84,6 +85,27 @@ class FundingInstructionPresenter
         }
 
         return 'data:image/png;base64,'.$encoded;
+    }
+
+    /** @return array{format:string,value:string,provider_generated:bool}|null */
+    private function displayContent(mixed $value): ?array
+    {
+        if (! is_array($value)) {
+            return null;
+        }
+
+        $format = $this->optionalString($value['format'] ?? null);
+        $content = $this->optionalString($value['value'] ?? null);
+
+        if ($format === null || $content === null) {
+            return null;
+        }
+
+        return [
+            'format' => $format,
+            'value' => $content,
+            'provider_generated' => ($value['provider_generated'] ?? false) === true,
+        ];
     }
 
     private function safeActionUrl(mixed $value): ?string

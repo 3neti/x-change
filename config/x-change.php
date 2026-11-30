@@ -3186,6 +3186,13 @@ return [
         ],
     ],
 
+    'machine_sales' => [
+        'initial_verification_delay_seconds' => (int) env(
+            'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
+            15,
+        ),
+    ],
+
     'app_profile' => [
         'primary' => env('XCHANGE_APP_PROFILE', 'default'),
         'addons' => array_values(array_filter(array_map(

@@ -232,6 +232,11 @@ class IssuePaymentInstructions
                 'transaction_type' => $instructions->qrCode?->transactionType,
                 'embedded_amount' => $instructions->qrCode?->embeddedAmount,
                 'provider_generated' => $instructions->qrCode?->providerGenerated,
+                'display_content' => $instructions->qrCode?->displayContent === null ? null : [
+                    'format' => $instructions->qrCode->displayContent->format->value,
+                    'value' => $instructions->qrCode->displayContent->value,
+                    'provider_generated' => $instructions->qrCode->displayContent->providerGenerated,
+                ],
             ],
         ];
     }

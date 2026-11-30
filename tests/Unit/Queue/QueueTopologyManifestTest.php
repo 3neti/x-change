@@ -24,6 +24,7 @@ it('advertises and loads the versioned package queue manifest', function (): voi
             'funding',
             'feedback',
             'partner-payments',
+            'machine-sales',
             'issuance',
         ]);
 });
@@ -51,7 +52,7 @@ it('declares every package queued job exactly once', function (): void {
     sort($declared);
 
     expect($declared)->toBe($discovered)
-        ->and($declared)->toHaveCount(29);
+        ->and($declared)->toHaveCount(30);
 });
 
 it('resolves configurable queue selectors without silently merging lanes', function (): void {
@@ -63,6 +64,7 @@ it('resolves configurable queue selectors without silently merging lanes', funct
         ->and($resolved['feedback']['effective_queues'])
         ->toBe(['custom-feedback', 'x-change-feedback'])
         ->and($resolved['partner-payments']['effective_queues'])->toBe(['partner-payments'])
+        ->and($resolved['machine-sales']['effective_queues'])->toBe(['x-change-machine-sales'])
         ->and($resolved['issuance']['effective_queues'])->toBe(['x-change-issuance'])
         ->and($resolved['issuance']['status'])->toBe('active');
 });
