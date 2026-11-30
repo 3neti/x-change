@@ -36,6 +36,7 @@ use LBHurtado\XChange\Services\Commercial\CommercialCustomerChargingGuard;
 use LBHurtado\XChange\Services\Commercial\CommercialPricingAcceptanceGuard;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityIssuanceGuard;
+use LBHurtado\XChange\Services\Execution\ExecutionEventSubscriptionGuard;
 use LBHurtado\XChange\Services\Funding\PreparePayCodeAccountFundingIssuance;
 use LBHurtado\XChange\Services\InstructionRevenueAllocatorService;
 use LBHurtado\XChange\Services\PayCodeIssuanceTransaction;
@@ -114,6 +115,8 @@ class GeneratePayCode
         if (! $issuer) {
             throw new PayCodeIssuerNotResolved('Unable to resolve Pay Code issuer.');
         }
+
+        $input = app(ExecutionEventSubscriptionGuard::class)->prepare($input, $issuer);
 
         if (! app(AccountLifecycle::class)->isActive($issuer)) {
             $continuationOrder = $this->continuationOrder;

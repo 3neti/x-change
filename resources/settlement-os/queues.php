@@ -9,6 +9,7 @@ use LBHurtado\XChange\Jobs\Campaigns\DispatchCampaignFeedbackJob;
 use LBHurtado\XChange\Jobs\Campaigns\SendDemonstrationPolicySummaryJob;
 use LBHurtado\XChange\Jobs\Checkout\LinkSettledCheckoutContactJob;
 use LBHurtado\XChange\Jobs\Commercial\ReconcilePartnerCommissionPayoutBatchJob;
+use LBHurtado\XChange\Jobs\Execution\DeliverVoucherEvent;
 use LBHurtado\XChange\Jobs\Feedback\DeliverQueuedFeedbackSmsJob;
 use LBHurtado\XChange\Jobs\Funding\PayApprovedFundingRequestJob;
 use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
@@ -123,6 +124,26 @@ return [
             'jobs' => [
                 DeliverPartnerPaymentEvent::class => [
                     'configuration_key' => 'x-change.partner_api.payment_events.queue',
+                ],
+            ],
+        ],
+        'voucher-events' => [
+            'queue' => 'voucher-events',
+            'criticality' => 'integration',
+            'ordering' => 'subject-serialized',
+            'idempotency_required' => true,
+            'durable_recovery_required' => true,
+            'explicit_commissioning' => true,
+            'recommended' => [
+                'timeout' => 30,
+                'tries' => 1,
+                'backoff' => [30, 120, 300, 900],
+                'max_processes' => 1,
+            ],
+            'tags' => ['package:x-change', 'lane:voucher-events'],
+            'jobs' => [
+                DeliverVoucherEvent::class => [
+                    'configuration_key' => 'x-change.execution_events.queue',
                 ],
             ],
         ],
