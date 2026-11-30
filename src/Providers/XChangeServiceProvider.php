@@ -1814,7 +1814,7 @@ class XChangeServiceProvider extends ServiceProvider
                 ->onOneServer()
                 ->withoutOverlapping(5);
         });
-        if (config('x-change.partner_api.payment_events.enabled', false)) {
+        if (config('x-change.partner_api.payment_events.enabled', false) || config('x-change.execution_events.enabled', true)) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
                 $schedule->command('x-change:partner-payment-events:deliver --limit=20')->everyMinute()->withoutOverlapping(5);
             });
