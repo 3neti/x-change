@@ -35,6 +35,7 @@ use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\PrepareOnDemandPayCodeIssuance;
 use LBHurtado\XChange\Actions\Funding\RequestFundingReconciliation;
 use LBHurtado\XChange\Actions\Funding\RequestOnDemandPayCodeIssuanceRetry;
+use LBHurtado\XChange\Actions\Funding\RetryOnDemandFundingInstructions;
 use LBHurtado\XChange\Actions\Funding\ReserveOnDemandIssuanceAmountLease;
 use LBHurtado\XChange\Actions\Funding\ReverseSettledFundingIntent;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
@@ -57,6 +58,8 @@ use LBHurtado\XChange\Enums\FundingVerificationTrigger;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\FundingEvidenceAlreadyClaimed;
+use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
+use LBHurtado\PaymentGateway\Exceptions\NetbankFundingRequestFailed;
 use LBHurtado\XChange\Exceptions\FundingIntentConflict;
 use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
@@ -86,6 +89,8 @@ use LBHurtado\XChange\Services\Payment\ProviderEvidenceLock;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingProviderAdapter;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -286,6 +291,171 @@ it('projects an exact fixed-amount QR Ph without changing the default payment me
         ->and(data_get($selector, 'qr_ph.amount_minor'))->toBe(5_317)
         ->and(data_get($selector, 'qr_ph.image'))->toBe('data:image/png;base64,ZmFrZQ==')
         ->and(data_get($selector, 'qr_ph.provider_generated'))->toBeTrue();
+});
+
+it('records safe QR provider failure details and returns a recoverable attention order', function (): void {
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.basis', 'full_amount');
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.netbank_mode', 'direct_qr');
+    config()->set('payment-gateway.netbank.funding.reference_key', 'failure-fixture-key');
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $client = Mockery::mock(NetbankFundingApiClient::class);
+    $client->shouldReceive('generateQrCode')
+        ->once()
+        ->andThrow(NetbankFundingRequestFailed::forOperation('generate-qrph', 503));
+    $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
+
+    $exception = null;
+    try {
+        app(PrepareOnDemandPayCodeIssuance::class)->handle(
+            issuer: $user,
+            instructions: ['cash' => ['amount' => 500, 'currency' => 'PHP']],
+            pricing: new PricingEstimateData(
+                currency: 'PHP',
+                pay_code_value: 500,
+                account_debit: 508.20,
+            ),
+            idempotencyKey: 'provider-failure-fixture',
+        );
+    } catch (OnDemandFundingInstructionsUnavailable $caught) {
+        $exception = $caught;
+    }
+
+    $order = PayCodeIssuanceFundingOrder::query()->with(['fundingIntent', 'events'])->sole();
+    expect($exception)->toBeInstanceOf(OnDemandFundingInstructionsUnavailable::class)
+        ->and($exception->operation)->toBe('generate-qrph')
+        ->and($exception->httpStatus)->toBe(503)
+        ->and($exception->classification)->toBe('provider_http_failure')
+        ->and($exception->getMessage())->toBe('Payment QR temporarily unavailable. Do not pay yet.')
+        ->and($order->status)->toBe(PayCodeIssuanceFundingOrderStatus::IssuanceAttention)
+        ->and($order->voucher_id)->toBeNull()
+        ->and($order->fundingIntent->status)->toBe(FundingIntentStatus::PendingInstructions)
+        ->and(data_get($order->metadata, 'funding_instruction_failure.operation'))->toBe('generate-qrph')
+        ->and(data_get($order->metadata, 'funding_instruction_failure.http_status'))->toBe(503)
+        ->and(data_get($order->metadata, 'funding_instruction_failure.classification'))->toBe('provider_http_failure')
+        ->and(data_get($order->metadata, 'funding_instruction_failure'))->not->toHaveKey('response_body')
+        ->and($order->events->last()->event_type)->toBe('funding_instructions_failed')
+        ->and($order->events->last()->metadata)->toMatchArray([
+            'operation' => 'generate-qrph',
+            'http_status' => 503,
+            'classification' => 'provider_http_failure',
+            'retryable' => true,
+        ])
+        ->and(PayCodeIssuanceFundingOrder::query()->count())->toBe(1)
+        ->and(FundingIntent::query()->count())->toBe(1);
+
+    $projection = app(OnDemandIssuanceFundingOrderPresenter::class)->present($order->refresh());
+
+    expect(data_get($projection, 'lifecycle.message'))
+        ->toBe('Payment QR temporarily unavailable. Do not pay yet; retry when it is available.')
+        ->and(data_get($projection, 'funding_instruction_failure.operation'))->toBe('generate-qrph')
+        ->and(data_get($projection, 'funding_instruction_failure.http_status'))->toBe(503)
+        ->and(data_get($projection, 'actions.retry_funding_instructions'))->toBeString();
+});
+
+it('classifies invalid QR and OAuth failures without exposing provider responses', function (string $operation, ?int $status, string $classification): void {
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.basis', 'full_amount');
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.netbank_mode', 'direct_qr');
+    config()->set('payment-gateway.netbank.funding.reference_key', 'failure-fixture-key');
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $client = Mockery::mock(NetbankFundingApiClient::class);
+    $client->shouldReceive('generateQrCode')
+        ->once()
+        ->andThrow($status === null
+            ? NetbankFundingRequestFailed::invalidResponse($operation)
+            : NetbankFundingRequestFailed::forOperation($operation, $status));
+    $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
+
+    expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle(
+        issuer: $user,
+        instructions: ['cash' => ['amount' => 500, 'currency' => 'PHP']],
+        pricing: new PricingEstimateData(currency: 'PHP', pay_code_value: 500, account_debit: 508.20),
+        idempotencyKey: 'provider-'.$operation,
+    ))->toThrow(OnDemandFundingInstructionsUnavailable::class);
+
+    $order = PayCodeIssuanceFundingOrder::query()->with('fundingIntent')->sole();
+    expect(data_get($order->metadata, 'funding_instruction_failure.operation'))->toBe($operation)
+        ->and(data_get($order->metadata, 'funding_instruction_failure.http_status'))->toBe($status)
+        ->and(data_get($order->metadata, 'funding_instruction_failure.classification'))->toBe($classification)
+        ->and($order->voucher_id)->toBeNull()
+        ->and($order->fundingIntent->status)->toBe(FundingIntentStatus::PendingInstructions);
+})->with([
+    'invalid response' => ['generate-qrph', null, 'invalid_provider_response'],
+    'oauth failure' => ['oauth-token', 401, 'provider_http_failure'],
+]);
+
+it('replays the same failed order without reinvoking NetBank and can retry its instructions safely', function (): void {
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.basis', 'full_amount');
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.netbank_mode', 'direct_qr');
+    config()->set('payment-gateway.netbank.funding.reference_key', 'retry-fixture-key');
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $qrPayload = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lDoLpwAAAABJRU5ErkJggg==';
+    $client = Mockery::mock(NetbankFundingApiClient::class);
+    $client->shouldReceive('generateQrCode')->once()
+        ->andThrow(NetbankFundingRequestFailed::forOperation('generate-qrph', 503));
+    $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
+    $pricing = new PricingEstimateData(currency: 'PHP', pay_code_value: 500, account_debit: 508.20);
+
+    expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle(
+        issuer: $user,
+        instructions: ['cash' => ['amount' => 500, 'currency' => 'PHP']],
+        pricing: $pricing,
+        idempotencyKey: 'retryable-provider-failure',
+    ))->toThrow(OnDemandFundingInstructionsUnavailable::class);
+
+    $first = PayCodeIssuanceFundingOrder::query()->with('fundingIntent')->sole();
+    $replayed = app(PrepareOnDemandPayCodeIssuance::class)->handle(
+        issuer: $user,
+        instructions: ['cash' => ['amount' => 500, 'currency' => 'PHP']],
+        pricing: $pricing,
+        idempotencyKey: 'retryable-provider-failure',
+    );
+
+    expect($replayed->getKey())->toBe($first->getKey())
+        ->and(PayCodeIssuanceFundingOrder::query()->count())->toBe(1)
+        ->and(FundingIntent::query()->count())->toBe(1)
+        ->and($replayed->amount_lease_active_key)->toBe($first->amount_lease_active_key)
+        ->and($replayed->fundingIntent->status)->toBe(FundingIntentStatus::PendingInstructions);
+
+    $successfulClient = Mockery::mock(NetbankFundingApiClient::class);
+    $successfulClient->shouldReceive('generateQrCode')->once()->andReturn($qrPayload);
+    $this->app->instance(NetbankFundingApiClient::class, $successfulClient);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($successfulClient),
+    ]));
+
+    $retried = app(RetryOnDemandFundingInstructions::class)->handle(
+        order: $first->refresh(),
+        actorType: $user::class,
+        actorId: (string) $user->getKey(),
+    );
+
+    expect($retried->status)->toBe(PayCodeIssuanceFundingOrderStatus::AwaitingPayment)
+        ->and($retried->fundingIntent->status)->toBe(FundingIntentStatus::AwaitingFunds)
+        ->and($retried->voucher_id)->toBeNull()
+        ->and($retried->events->last()->event_type)->toBe('funding_instructions_retry_succeeded')
+        ->and($retried->treasury_hold_reference)->toBe($first->treasury_hold_reference)
+        ->and($retried->amount_lease_active_key)->toBe($first->amount_lease_active_key);
 });
 
 it('presents the corporate destination for on-demand bank transfer without replacing the QR address', function (): void {

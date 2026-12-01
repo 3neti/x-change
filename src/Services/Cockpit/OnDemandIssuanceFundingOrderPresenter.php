@@ -110,6 +110,13 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
                     ['order' => $order->reference],
                     false,
                 ),
+                'retry_funding_instructions' => $this->canRetryFundingInstructions($order)
+                    ? route(
+                        'x-change.cockpit.quick-generate.funding-orders.retry-funding-instructions',
+                        ['order' => $order->reference],
+                        false,
+                    )
+                    : null,
                 'cancel' => route(
                     'x-change.cockpit.quick-generate.funding-orders.cancel',
                     ['order' => $order->reference],
@@ -172,6 +179,7 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
                 'receipt' => $this->receipt($order),
             ],
             'monitor' => $this->monitor($order),
+            'funding_instruction_failure' => $this->failure($order),
             'retry' => $this->retry->availability($order),
             'checkout' => $public ? [
                 'reference' => $checkout?->reference,
@@ -180,6 +188,40 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
             ] : null,
             'funding_selector' => $selector,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function failure(PayCodeIssuanceFundingOrder $order): ?array
+    {
+        $failure = data_get($order->metadata, 'funding_instruction_failure');
+
+        if (! is_array($failure)) {
+            return null;
+        }
+
+        return [
+            'operation' => is_string($failure['operation'] ?? null) ? $failure['operation'] : 'unknown',
+            'http_status' => is_int($failure['http_status'] ?? null) ? $failure['http_status'] : null,
+            'classification' => is_string($failure['classification'] ?? null)
+                ? $failure['classification']
+                : 'provider_unavailable',
+            'retryable' => ($failure['retryable'] ?? false) === true,
+            'order_reference' => $order->reference,
+            'funding_intent_reference' => $order->fundingIntent?->reference,
+            'failed_at' => is_string($failure['failed_at'] ?? null) ? $failure['failed_at'] : null,
+        ];
+    }
+
+    private function canRetryFundingInstructions(PayCodeIssuanceFundingOrder $order): bool
+    {
+        return $order->status === PayCodeIssuanceFundingOrderStatus::IssuanceAttention
+            && $order->voucher_id === null
+            && $order->funded_at === null
+            && $order->fundingIntent?->status === FundingIntentStatus::PendingInstructions
+            && ($order->reserved_client_funds_minor === 0 || $order->treasury_hold_reference !== null)
+            && data_get($order->metadata, 'funding_instruction_failure.retryable') === true;
     }
 
     /**
@@ -273,7 +315,9 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
                     'expired' => $latePaymentCredited
                         ? 'Your payment arrived after this order expired and was added to Client Funds. No Pay Code was issued.'
                         : 'This order expired. Do not pay these instructions. No Pay Code was issued.',
-                    'attention' => 'This funding order needs attention. Do not make another payment.',
+                    'attention' => data_get($order->metadata, 'funding_instruction_failure') !== null
+                        ? 'Payment QR temporarily unavailable. Do not pay yet; retry when it is available.'
+                        : 'This funding order needs attention. Do not make another payment.',
                     default => 'Pay the exact amount once. We will check for it automatically.',
                 }),
             'steps' => collect([

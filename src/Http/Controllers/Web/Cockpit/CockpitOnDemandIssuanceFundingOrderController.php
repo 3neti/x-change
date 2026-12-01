@@ -14,10 +14,12 @@ use LBHurtado\Wallet\Treasury\Contracts\TreasuryHoldOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryHoldReleaseData;
 use LBHurtado\XChange\Actions\Funding\ExpireOnDemandIssuanceFundingOrder;
 use LBHurtado\XChange\Actions\Funding\RequestOnDemandPayCodeIssuanceRetry;
+use LBHurtado\XChange\Actions\Funding\RetryOnDemandFundingInstructions;
 use LBHurtado\XChange\Actions\Funding\TransitionPayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
 use LBHurtado\XChange\Enums\FundingVerificationTrigger;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
+use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Services\Cockpit\OnDemandIssuanceFundingOrderPresenter;
@@ -142,6 +144,36 @@ final class CockpitOnDemandIssuanceFundingOrderController extends Controller
                 : $request->user()::class,
             actorId: $this->actorIdentifier($request->user()),
         );
+
+        return response()->json($this->present($request, $order, $presenter), 202);
+    }
+
+    public function retryFundingInstructions(
+        Request $request,
+        PayCodeIssuanceFundingOrder $order,
+        RetryOnDemandFundingInstructions $retry,
+        OnDemandIssuanceFundingOrderPresenter $presenter,
+    ): JsonResponse {
+        $this->authorizeOwner($request, $order);
+
+        try {
+            $order = $retry->handle(
+                order: $order,
+                actorType: $request->user()::class,
+                actorId: $this->actorIdentifier($request->user()),
+            );
+        } catch (OnDemandFundingInstructionsUnavailable $failure) {
+            $order = PayCodeIssuanceFundingOrder::query()
+                ->where('reference', $failure->orderReference)
+                ->firstOrFail();
+
+            return response()->json([
+                ...$this->present($request, $order, $presenter),
+                'status' => 'issuance_attention',
+                'message' => $failure->getMessage(),
+                'failure' => $failure->safeDiagnostics(),
+            ], 202);
+        }
 
         return response()->json($this->present($request, $order, $presenter), 202);
     }

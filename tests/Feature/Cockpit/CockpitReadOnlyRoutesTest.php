@@ -1466,6 +1466,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.quick-generate.funding-orders.acknowledge',
         'x-change.cockpit.quick-generate.funding-orders.verification',
         'x-change.cockpit.quick-generate.funding-orders.retry-issuance',
+        'x-change.cockpit.quick-generate.funding-orders.retry-funding-instructions',
         'x-change.cockpit.quick-generate.funding-orders.cancel',
         'x-change.cockpit.quick-generate.claim-previews.store',
         'x-change.cockpit.quick-generate.artwork-previews.store',
