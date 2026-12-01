@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Funding;
 
-use LBHurtado\PaymentGateway\Exceptions\NetbankFundingConfigurationException;
-use LBHurtado\PaymentGateway\Exceptions\NetbankFundingRequestFailed;
+use LBHurtado\EmiCore\Contracts\ProviderFundingConfigurationFailure;
+use LBHurtado\EmiCore\Contracts\ProviderFundingRequestFailure;
 use Throwable;
 
 final readonly class FundingInstructionFailureDetails
@@ -18,10 +18,12 @@ final readonly class FundingInstructionFailureDetails
 
     public static function from(Throwable $exception): self
     {
-        if ($exception instanceof NetbankFundingRequestFailed
+        if ($exception instanceof ProviderFundingRequestFailure
             || (property_exists($exception, 'operation') && property_exists($exception, 'invalidResponse'))) {
             return new self(
-                operation: (string) $exception->operation,
+                operation: method_exists($exception, 'operation')
+                    ? (string) $exception->operation()
+                    : (string) ($exception->operation ?? 'provider-request'),
                 httpStatus: is_int($exception->status ?? null) ? $exception->status : null,
                 classification: $exception->invalidResponse
                     ? 'invalid_provider_response'
@@ -29,7 +31,7 @@ final readonly class FundingInstructionFailureDetails
             );
         }
 
-        if ($exception instanceof NetbankFundingConfigurationException) {
+        if ($exception instanceof ProviderFundingConfigurationFailure) {
             return new self('configuration', null, 'provider_configuration');
         }
 
@@ -38,8 +40,8 @@ final readonly class FundingInstructionFailureDetails
 
     public static function isProviderFailure(Throwable $exception): bool
     {
-        return $exception instanceof NetbankFundingRequestFailed
-            || $exception instanceof NetbankFundingConfigurationException
+        return $exception instanceof ProviderFundingRequestFailure
+            || $exception instanceof ProviderFundingConfigurationFailure
             || (property_exists($exception, 'operation') && property_exists($exception, 'invalidResponse'));
     }
 
