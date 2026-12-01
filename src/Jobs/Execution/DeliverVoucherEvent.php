@@ -43,6 +43,18 @@ final class DeliverVoucherEvent implements ShouldBeUnique, ShouldQueue
         return Cache::store((string) config('x-change.execution_events.lock_store', 'database'));
     }
 
+    /**
+     * @return list<string>
+     */
+    public function tags(): array
+    {
+        return [
+            'package:x-change',
+            'lane:'.app(\LBHurtado\XChange\Queue\QueueTopologyManifest::class)->laneFor(self::class),
+            'job:'.class_basename(self::class),
+        ];
+    }
+
     public function handle(DeliveryService $delivery): void
     {
         $delivery->deliver($this->deliveryId);

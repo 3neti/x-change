@@ -51,7 +51,7 @@ it('declares every package queued job exactly once', function (): void {
     sort($declared);
 
     expect($declared)->toBe($discovered)
-        ->and($declared)->toHaveCount(23);
+        ->and($declared)->toHaveCount(24);
 });
 
 it('resolves configurable queue selectors without silently merging lanes', function (): void {
@@ -62,7 +62,7 @@ it('resolves configurable queue selectors without silently merging lanes', funct
     expect($resolved['funding']['effective_queues'])->toBe(['x-change-funding'])
         ->and($resolved['feedback']['effective_queues'])
         ->toBe(['custom-feedback', 'x-change-feedback'])
-        ->and($resolved['partner-payments']['effective_queues'])->toBe(['partner-payments'])
+        ->and($resolved['partner-payments']['effective_queues'])->toBe(['partner-payments', 'voucher-events'])
         ->and($resolved['issuance']['effective_queues'])->toBe(['x-change-issuance'])
         ->and($resolved['issuance']['status'])->toBe('active');
 });

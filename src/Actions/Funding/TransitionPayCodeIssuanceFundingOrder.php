@@ -121,6 +121,7 @@ final class TransitionPayCodeIssuanceFundingOrder
                 PayCodeIssuanceFundingOrderStatus::Expired,
             ],
             PayCodeIssuanceFundingOrderStatus::IssuanceAttention => [
+                PayCodeIssuanceFundingOrderStatus::AwaitingPayment,
                 PayCodeIssuanceFundingOrderStatus::IssuanceAttention,
                 PayCodeIssuanceFundingOrderStatus::Issuing,
                 PayCodeIssuanceFundingOrderStatus::Cancelled,

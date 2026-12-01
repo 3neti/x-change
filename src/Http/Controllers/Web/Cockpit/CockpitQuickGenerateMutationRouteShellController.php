@@ -25,6 +25,7 @@ use LBHurtado\XChange\Data\Cockpit\CockpitOperatorIssuanceActivityItemData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
 use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
+use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Http\Requests\GeneratePayCodeRequest;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Services\BuildBalanceOverview;
@@ -172,32 +173,54 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
 
             if ($requirement->externalAmountMinor > 0) {
                 $batch = null;
-                $order = $publicAutoGenerate
-                    ? $prepareIssuanceBatchFunding->handle(
-                        issuer: $operator,
-                        batch: $batch = $createIssuanceBatch->handle(
+                try {
+                    $order = $publicAutoGenerate
+                        ? $prepareIssuanceBatchFunding->handle(
                             issuer: $operator,
-                            items: [[
-                                'source_row' => 1,
-                                'status' => 'valid',
-                                'amount_minor' => (int) round((float) data_get($payload, 'cash.amount', 0) * 100),
-                                'currency' => (string) data_get($payload, 'cash.currency', 'PHP'),
-                                'payload' => $payload,
-                            ]],
-                            source: 'public.auto-generate.single',
-                            uploaderMobile: is_scalar(data_get($payload, 'mobile'))
-                                ? (string) data_get($payload, 'mobile')
-                                : null,
-                        ),
-                        idempotencyKey: $key,
-                    )
-                    : $prepareOnDemandIssuance->handle(
-                        issuer: $operator,
-                        instructions: $payload,
-                        pricing: $pricing,
-                        idempotencyKey: $key,
-                        fundingBasis: null,
-                    );
+                            batch: $batch = $createIssuanceBatch->handle(
+                                issuer: $operator,
+                                items: [[
+                                    'source_row' => 1,
+                                    'status' => 'valid',
+                                    'amount_minor' => (int) round((float) data_get($payload, 'cash.amount', 0) * 100),
+                                    'currency' => (string) data_get($payload, 'cash.currency', 'PHP'),
+                                    'payload' => $payload,
+                                ]],
+                                source: 'public.auto-generate.single',
+                                uploaderMobile: is_scalar(data_get($payload, 'mobile'))
+                                    ? (string) data_get($payload, 'mobile')
+                                    : null,
+                            ),
+                            idempotencyKey: $key,
+                        )
+                        : $prepareOnDemandIssuance->handle(
+                            issuer: $operator,
+                            instructions: $payload,
+                            pricing: $pricing,
+                            idempotencyKey: $key,
+                            fundingBasis: null,
+                        );
+                } catch (OnDemandFundingInstructionsUnavailable $failure) {
+                    $attentionOrder = \LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder::query()
+                        ->where('reference', $failure->orderReference)
+                        ->firstOrFail();
+
+                    if ($publicAutoGenerate) {
+                        $token = $publicOrderAccess->bind($attentionOrder, $request);
+
+                        return response()->json(
+                            $onDemandFundingPresenter->present($attentionOrder, $token, true),
+                            202,
+                        );
+                    }
+
+                    return response()->json([
+                        ...$onDemandFundingPresenter->present($attentionOrder),
+                        'status' => 'issuance_attention',
+                        'message' => $failure->getMessage(),
+                        'failure' => $failure->safeDiagnostics(),
+                    ], 202);
+                }
 
                 if ($publicAutoGenerate) {
                     $draft = $checkoutDrafts->active($request, $operator);

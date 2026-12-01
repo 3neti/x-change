@@ -20,9 +20,11 @@ use LBHurtado\XChange\Enums\FundingIntentPurpose;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\FundingIntentConflict;
+use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Services\Commercial\CommercialCustomerChargingGuard;
+use LBHurtado\XChange\Services\Funding\FundingInstructionFailureDetails;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
 use RuntimeException;
 use Throwable;
@@ -217,16 +219,40 @@ final readonly class PrepareOnDemandPayCodeIssuance
                 (string) $issuer->getKey(),
             );
         } catch (Throwable $exception) {
+            $failure = FundingInstructionFailureDetails::from($exception);
+            $fundingIntentReference = (string) ($order->fundingIntent()->value('reference') ?? '');
+            $metadata = (array) $order->metadata;
+            $metadata['funding_instruction_failure'] = [
+                ...$failure->safeDiagnostics(),
+                'order_reference' => $order->reference,
+                'funding_intent_reference' => $fundingIntentReference,
+                'failed_at' => now()->toIso8601String(),
+            ];
             $this->transition->handle(
                 order: $order,
                 status: PayCodeIssuanceFundingOrderStatus::IssuanceAttention,
                 eventType: 'funding_instructions_failed',
                 actorType: self::class,
                 actorId: $order->reference,
-                metadata: ['failure_type' => class_basename($exception)],
+                attributes: ['metadata' => $metadata],
+                metadata: [
+                    ...$failure->safeDiagnostics(),
+                    'order_reference' => $order->reference,
+                    'funding_intent_reference' => $fundingIntentReference,
+                ],
             );
 
-            throw $exception;
+            if (! FundingInstructionFailureDetails::isProviderFailure($exception)) {
+                throw $exception;
+            }
+
+            throw new OnDemandFundingInstructionsUnavailable(
+                orderReference: $order->reference,
+                fundingIntentReference: $fundingIntentReference,
+                operation: $failure->operation,
+                httpStatus: $failure->httpStatus,
+                classification: $failure->classification,
+            );
         }
 
         return $order->refresh()->load(['fundingIntent', 'events']);

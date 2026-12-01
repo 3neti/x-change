@@ -24,6 +24,7 @@ use LBHurtado\XChange\Jobs\Payment\RecoverSettledPayerIdentityJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Jobs\Provisioning\DeliverProvisioningOfferJob;
 use LBHurtado\XChange\Jobs\Redemption\DispatchVoucherRedemptionFeedbackJob;
+use LBHurtado\XChange\Jobs\Execution\DeliverVoucherEvent;
 use LBHurtado\XChange\Jobs\SubmitValueFlowPayout;
 
 return [
@@ -113,6 +114,9 @@ return [
             'jobs' => [
                 DeliverPartnerPaymentEvent::class => [
                     'configuration_key' => 'x-change.partner_api.payment_events.queue',
+                ],
+                DeliverVoucherEvent::class => [
+                    'configuration_key' => 'x-change.execution_events.queue',
                 ],
             ],
         ],

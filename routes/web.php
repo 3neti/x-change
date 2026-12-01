@@ -965,6 +965,11 @@ Route::prefix('x')->middleware([
             [CockpitOnDemandIssuanceFundingOrderController::class, 'retryIssuance'],
         )->middleware('throttle:6,1,quick-generate-funding-order-retry:')
             ->name('x-change.cockpit.quick-generate.funding-orders.retry-issuance');
+        Route::post(
+            'quick-generate/funding-orders/{order:reference}/retry-funding-instructions',
+            [CockpitOnDemandIssuanceFundingOrderController::class, 'retryFundingInstructions'],
+        )->middleware('throttle:3,1,quick-generate-funding-order-retry:')
+            ->name('x-change.cockpit.quick-generate.funding-orders.retry-funding-instructions');
         Route::delete(
             'quick-generate/funding-orders/{order:reference}',
             [CockpitOnDemandIssuanceFundingOrderController::class, 'cancel'],
