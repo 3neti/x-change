@@ -26,16 +26,16 @@ final readonly class FundingInstructionFailureDetails
                     : (string) ($exception->operation ?? 'provider-request'),
                 httpStatus: is_int($exception->status ?? null) ? $exception->status : null,
                 classification: $exception->invalidResponse
-                    ? 'invalid_provider_response'
-                    : 'provider_http_failure',
+                    ? 'invalid_response'
+                    : self::classificationForStatus($exception->status ?? null),
             );
         }
 
         if ($exception instanceof ProviderFundingConfigurationFailure) {
-            return new self('configuration', null, 'provider_configuration');
+            return new self('configuration', null, 'provider_unavailable');
         }
 
-        return new self('unknown', null, 'provider_unavailable');
+        return new self('provider-request', null, self::classificationForException($exception));
     }
 
     public static function isProviderFailure(Throwable $exception): bool
@@ -54,5 +54,27 @@ final readonly class FundingInstructionFailureDetails
             'classification' => $this->classification,
             'retryable' => true,
         ];
+    }
+
+    private static function classificationForStatus(?int $status): string
+    {
+        return match ($status) {
+            401 => 'authentication_failed',
+            403 => 'authorization_failed',
+            408, 504 => 'timeout',
+            429, 500, 502, 503 => 'provider_unavailable',
+            default => 'provider_unavailable',
+        };
+    }
+
+    private static function classificationForException(Throwable $exception): string
+    {
+        $message = mb_strtolower($exception->getMessage());
+
+        return str_contains($message, 'timeout') || str_contains($message, 'timed out')
+            ? 'timeout'
+            : (str_contains($message, 'invalid response') || str_contains($message, 'malformed')
+                ? 'invalid_response'
+                : 'provider_unavailable');
     }
 }

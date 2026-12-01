@@ -30,6 +30,7 @@ use LBHurtado\XChange\Services\Accounts\AccountLifecycle;
 use LBHurtado\XChange\Services\Banking\SelectedAccountClientFunds;
 use LBHurtado\XChange\Services\Commercial\CommercialCustomerChargingGuard;
 use LBHurtado\XChange\Services\Funding\FundingInstructionFailureDetails;
+use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
 use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
 use RuntimeException;
@@ -49,6 +50,7 @@ final readonly class PrepareOnDemandPayCodeIssuance
         private ReserveOnDemandIssuanceAmountLease $amountLeases,
         private CommercialCustomerChargingGuard $customerCharging,
         private PartnerIssuanceReservationService $partnerReservations,
+        private FundingProviderDiagnosticJournal $diagnosticJournal,
     ) {}
 
     /**
@@ -314,6 +316,13 @@ final readonly class PrepareOnDemandPayCodeIssuance
                     'order_reference' => $order->reference,
                     'funding_intent_reference' => $fundingIntentReference,
                 ],
+            );
+            $this->diagnosticJournal->record(
+                event: 'instruction_failed',
+                requestReference: $order->reference,
+                orderReference: $order->reference,
+                intentReference: $fundingIntentReference,
+                diagnostics: $failure->safeDiagnostics(),
             );
 
             if (! FundingInstructionFailureDetails::isProviderFailure($exception)) {

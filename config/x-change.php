@@ -2808,6 +2808,7 @@ return [
             ],
             'show_progress' => (bool) env('XCHANGE_CLAIM_UI_SHOW_PROGRESS', true),
             'support_label' => env('XCHANGE_CLAIM_UI_SUPPORT_LABEL'),
+            'support_href' => env('XCHANGE_CLAIM_UI_SUPPORT_HREF'),
             'layout' => [
                 'density' => env('XCHANGE_CLAIM_UI_DENSITY', 'compact'),
                 'capture_surface' => env('XCHANGE_CLAIM_UI_CAPTURE_SURFACE', 'edge_to_edge'),

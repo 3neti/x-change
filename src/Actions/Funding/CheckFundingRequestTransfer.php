@@ -26,7 +26,9 @@ use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingRequestTransferMatch;
 use LBHurtado\XChange\Models\FundingTransferAmountReservation;
 use LBHurtado\XChange\Models\VoucherCollection;
+use LBHurtado\XChange\Services\Funding\FundingInstructionFailureDetails;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 use LBHurtado\XChange\Services\Funding\FundingRequestWorkflowPublisher;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use RuntimeException;
@@ -40,6 +42,7 @@ final readonly class CheckFundingRequestTransfer
         private StandingFundingRecognitionPolicy $recognitionPolicy,
         private CompleteVoucherCollection $completeCollection,
         private FundingRequestWorkflowPublisher $workflow,
+        private FundingProviderDiagnosticJournal $diagnosticJournal,
     ) {}
 
     public function handle(FundingRequest $fundingRequest): FundingTransferCheckResultData
@@ -172,6 +175,16 @@ final readonly class CheckFundingRequestTransfer
             observedAfter: $searchStartedAt,
             observedBefore: $searchEndedAt,
         );
+        if ($providerLookupFailure !== null) {
+            $failure = $providerLookupFailure;
+            $this->diagnosticJournal->record(
+                event: 'check_failed',
+                requestReference: $request->reference,
+                orderReference: data_get($request->metadata, 'funding_order_reference'),
+                intentReference: data_get($request->metadata, 'funding_intent_reference'),
+                diagnostics: $failure,
+            );
+        }
         $observations = ProviderFundingObservation::query()
             ->where('provider_code', $provider)
             ->where('net_amount_minor', $expectedAmountMinor)
@@ -223,7 +236,7 @@ final readonly class CheckFundingRequestTransfer
                         ?->matching_adjustment_minor,
                     'expected_amount_minor' => $expectedAmountMinor,
                     'sender_reference_used_as_authority' => false,
-                    'provider_lookup_failure_type' => $providerLookupFailure,
+                    'provider_lookup_failure_type' => $providerLookupFailure['classification'] ?? null,
                     'balance_changed' => false,
                 ],
             );
@@ -298,7 +311,7 @@ final readonly class CheckFundingRequestTransfer
         int $expectedAmountMinor,
         CarbonImmutable $observedAfter,
         CarbonImmutable $observedBefore,
-    ): ?string {
+    ): ?array {
         if (! (bool) config(
             'x-change.funding.requests.bank_transfer.provider_history_enabled',
             true,
@@ -309,7 +322,12 @@ final readonly class CheckFundingRequestTransfer
         try {
             $adapter = $this->providers->for($provider);
             if (! $adapter instanceof ProviderFundingHistoryRequestFactory) {
-                return 'ProviderHistoryNotSupported';
+                return [
+                    'operation' => 'retrieve-vca-transactions',
+                    'http_status' => null,
+                    'classification' => 'invalid_response',
+                    'retryable' => false,
+                ];
             }
             $verification = $adapter->createFundingHistoryRequest(new ProviderFundingHistoryRequestData(
                 provider: $provider,
@@ -321,7 +339,12 @@ final readonly class CheckFundingRequestTransfer
                 observedBefore: $observedBefore->toDateTimeImmutable(),
             ));
             if ($verification === null) {
-                return 'ProviderAccountNotConfigured';
+                return [
+                    'operation' => 'retrieve-vca-transactions',
+                    'http_status' => null,
+                    'classification' => 'invalid_response',
+                    'retryable' => false,
+                ];
             }
             $observation = $adapter->verifyFunding($verification);
             $observation->metadata = array_merge(
@@ -337,9 +360,16 @@ final readonly class CheckFundingRequestTransfer
         } catch (ProviderFundingNotObserved) {
             return null;
         } catch (ProviderFundingVerificationIndeterminate $exception) {
-            return class_basename($exception);
+            return [
+                'operation' => 'retrieve-vca-transactions',
+                'http_status' => null,
+                'classification' => 'matching_failure',
+                'retryable' => true,
+            ];
         } catch (Throwable $exception) {
-            return class_basename($exception);
+            $failure = FundingInstructionFailureDetails::from($exception);
+
+            return $failure->safeDiagnostics();
         }
     }
 
