@@ -5,9 +5,13 @@ declare(strict_types=1);
 use Bavix\Wallet\Models\Wallet;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
 use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
@@ -20,10 +24,13 @@ use LBHurtado\Wallet\Treasury\Models\TreasuryAllocation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Funding\ApproveFundingReconciliation;
+use LBHurtado\XChange\Actions\Funding\AssessIssuanceFundingAttribution;
 use LBHurtado\XChange\Actions\Funding\AssessPaidOnDemandIssuanceRecovery;
+use LBHurtado\XChange\Actions\Funding\CancelPaidCockpitIssuanceToClientFunds;
 use LBHurtado\XChange\Actions\Funding\ClaimFundingEvidence;
 use LBHurtado\XChange\Actions\Funding\ClassifyOnDemandIssuanceFundingMismatch;
 use LBHurtado\XChange\Actions\Funding\ExpireOnDemandIssuanceFundingOrder;
+use LBHurtado\XChange\Actions\Funding\LockIssuanceFundingAttribution;
 use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\PrepareOnDemandPayCodeIssuance;
 use LBHurtado\XChange\Actions\Funding\RequestFundingReconciliation;
@@ -34,7 +41,9 @@ use LBHurtado\XChange\Actions\Funding\ReverseSettledFundingIntent;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
 use LBHurtado\XChange\Actions\Funding\TransitionPayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Actions\Funding\VerifyFundingIntent;
+use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
+use LBHurtado\XChange\Contracts\AccountBalanceReadModelContract;
 use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
 use LBHurtado\XChange\Data\DebitData;
 use LBHurtado\XChange\Data\Funding\FundingIntentVerificationData;
@@ -51,6 +60,8 @@ use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\FundingEvidenceAlreadyClaimed;
 use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\PaymentGateway\Exceptions\NetbankFundingRequestFailed;
+use LBHurtado\XChange\Exceptions\FundingIntentConflict;
+use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
@@ -58,20 +69,30 @@ use LBHurtado\XChange\Models\FundingEvidenceClaim;
 use LBHurtado\XChange\Models\FundingEvidenceClaimSupersession;
 use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Models\FundingSettlement;
+use LBHurtado\XChange\Models\FundingSuspenseCase;
+use LBHurtado\XChange\Models\PartnerApiClient;
+use LBHurtado\XChange\Models\PartnerApiPayCodeReference;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrderEvent;
+use LBHurtado\XChange\Models\VoucherCollection;
+use LBHurtado\XChange\Services\Accounts\AccountLifecycle;
 use LBHurtado\XChange\Services\Cockpit\FundingCockpitReadModelProvider;
 use LBHurtado\XChange\Services\Cockpit\FundingInstructionPresenter;
 use LBHurtado\XChange\Services\Cockpit\FundingMethodSelectorCockpitReadModel;
 use LBHurtado\XChange\Services\Cockpit\OnDemandIssuanceFundingOrderPresenter;
+use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingPolicy;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
+use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
+use LBHurtado\XChange\Services\Payment\ProviderEvidenceLock;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingProviderAdapter;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 beforeEach(function (): void {
     config()->set('x-change.legal.eula.enabled', false);
@@ -117,6 +138,19 @@ it('does not require the issuer mobile for an externally paid on-demand order', 
     $intent = $order->fundingIntent;
 
     expect(data_get($intent->metadata, 'payer_identity_match_required'))->toBeFalse();
+
+    Gate::define('x-change.manage-account-lifecycle', fn () => true);
+    app(AccountLifecycle::class)->transition($issuer, $issuer, 'suspended', 'Test suspension');
+    $pricing = new PricingEstimateData(currency: 'PHP', pay_code_value: 50, account_debit: 50);
+    $instructions = ['cash' => ['amount' => 50, 'currency' => 'PHP']];
+    config()->set('x-change.issuance_funding.on_demand.basis', 'shortfall');
+    $replay = app(PrepareOnDemandPayCodeIssuance::class)->handle($issuer, $instructions, $pricing, 'external-payer-without-mobile');
+    expect($replay->is($order))->toBeTrue();
+    expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle($issuer, $instructions, $pricing, 'external-payer-without-mobile', OnDemandIssuanceFundingBasis::Shortfall))
+        ->toThrow(FundingIntentConflict::class);
+    config()->set('x-change.issuance_funding.on_demand.basis', 'full_amount');
+    expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle($issuer, $instructions, $pricing, 'suspended-new-order'))
+        ->toThrow(HttpException::class, 'The account is suspended.');
 
     $adapter->fundingObservation = new ProviderFundingObservationData(
         provider: 'netbank',
@@ -170,6 +204,21 @@ it('calculates full amount and shortfall funding from the authoritative balance'
         ->and($shortfall->requiredAmountMinor)->toBe(5_000)
         ->and($shortfall->reservedClientFundsMinor)->toBe(3_000)
         ->and($shortfall->externalAmountMinor)->toBe(2_000);
+});
+
+it('allows a zero issuer debit without requiring external funding', function (): void {
+    $user = actingAsTestUser(0);
+    $pricing = new PricingEstimateData(currency: 'PHP', pay_code_value: 0, account_debit: 0);
+
+    foreach ([OnDemandIssuanceFundingBasis::FullAmount, OnDemandIssuanceFundingBasis::Shortfall] as $basis) {
+        $requirement = app(OnDemandIssuanceFundingRequirement::class)->forBasis($user, $pricing, $basis);
+        expect($requirement->requiredAmountMinor)->toBe(0)
+            ->and($requirement->reservedClientFundsMinor)->toBe(0)
+            ->and($requirement->externalAmountMinor)->toBe(0);
+    }
+
+    expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle($user, [], $pricing, 'zero-funding-order'))
+        ->toThrow(RuntimeException::class, 'A funding order requires a positive authoritative amount.');
 });
 
 it('blocks a charged on-demand order before presenting payment instructions when charging is unauthorized', function (): void {
@@ -258,6 +307,9 @@ it('records safe QR provider failure details and returns a recoverable attention
         ->once()
         ->andThrow(NetbankFundingRequestFailed::forOperation('generate-qrph', 503));
     $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
 
     $exception = null;
     try {
@@ -323,6 +375,9 @@ it('classifies invalid QR and OAuth failures without exposing provider responses
             ? NetbankFundingRequestFailed::invalidResponse($operation)
             : NetbankFundingRequestFailed::forOperation($operation, $status));
     $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
 
     expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle(
         issuer: $user,
@@ -356,6 +411,9 @@ it('replays the same failed order without reinvoking NetBank and can retry its i
     $client->shouldReceive('generateQrCode')->once()
         ->andThrow(NetbankFundingRequestFailed::forOperation('generate-qrph', 503));
     $this->app->instance(NetbankFundingApiClient::class, $client);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($client),
+    ]));
     $pricing = new PricingEstimateData(currency: 'PHP', pay_code_value: 500, account_debit: 508.20);
 
     expect(fn () => app(PrepareOnDemandPayCodeIssuance::class)->handle(
@@ -382,6 +440,9 @@ it('replays the same failed order without reinvoking NetBank and can retry its i
     $successfulClient = Mockery::mock(NetbankFundingApiClient::class);
     $successfulClient->shouldReceive('generateQrCode')->once()->andReturn($qrPayload);
     $this->app->instance(NetbankFundingApiClient::class, $successfulClient);
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([
+        new NetbankFundingProviderAdapter($successfulClient),
+    ]));
 
     $retried = app(RetryOnDemandFundingInstructions::class)->handle(
         order: $first->refresh(),
@@ -691,6 +752,155 @@ it('enforces active amount ownership with a database uniqueness boundary', funct
     })->toThrow(QueryException::class);
 });
 
+it('reserves distinct transfer amounts across provider connections', function (): void {
+    $user = actingAsTestUser(0);
+    $first = issuanceFundingOrder($user, 'lease-connection-first');
+    $second = issuanceFundingOrder($user, 'lease-connection-second');
+    $second->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+
+    $leases = app(ReserveOnDemandIssuanceAmountLease::class);
+    $first = $leases->handle($first);
+    $second = $leases->handle($second);
+
+    expect($first->expected_payment_minor)->toBe(5_000)
+        ->and($second->expected_payment_minor)->toBe(5_001);
+});
+
+it('serializes concurrent cross-connection amount reservations on a row-locking database', function (): void {
+    if (! in_array(DB::connection()->getDriverName(), ['mysql', 'pgsql'], true) || ! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires a dedicated MySQL or PostgreSQL database and pcntl.');
+    }
+
+    expect(DB::connection()->transactionLevel())->toBe(0);
+    $user = actingAsTestUser(0);
+    $orders = [issuanceFundingOrder($user, 'race-connection-first'), issuanceFundingOrder($user, 'race-connection-second')];
+    $orders[1]->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+    config()->set('cache.default', 'array');
+    Cache::forgetDriver('array');
+    $children = [];
+    $channels = [];
+    $paths = [];
+
+    foreach ($orders as $order) {
+        $channel = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $path = tempnam(sys_get_temp_dir(), 'xchange-lease-race-');
+        if ($channel === false || $path === false) {
+            throw new RuntimeException('Unable to prepare the amount reservation race.');
+        }
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            throw new RuntimeException('Unable to start the amount reservation race.');
+        }
+        if ($pid === 0) {
+            fclose($channel[0]);
+            DB::purge();
+            fread($channel[1], 1);
+            try {
+                $reserved = app(ReserveOnDemandIssuanceAmountLease::class)->handle($order);
+                file_put_contents($path, (string) $reserved->expected_payment_minor);
+                exit(0);
+            } catch (Throwable $exception) {
+                file_put_contents($path, get_class($exception).': '.$exception->getMessage());
+                exit(1);
+            }
+        }
+
+        fclose($channel[1]);
+        $children[] = $pid;
+        $channels[] = $channel[0];
+        $paths[] = $path;
+    }
+
+    foreach ($channels as $channel) {
+        fwrite($channel, '1');
+        fclose($channel);
+    }
+    $exitCodes = [];
+    foreach ($children as $pid) {
+        pcntl_waitpid($pid, $status);
+        $exitCodes[] = pcntl_wexitstatus($status);
+    }
+    $results = array_map(static fn (string $path): string => (string) file_get_contents($path), $paths);
+    foreach ($paths as $path) {
+        unlink($path);
+    }
+    DB::purge();
+    sort($results);
+
+    expect($exitCodes)->toBe([0, 0], implode('; ', $results))
+        ->and($results)->toBe(['5000', '5001']);
+});
+
+it('blocks a reservation while the attribution scope is locked on a row-locking database', function (): void {
+    $driver = DB::connection()->getDriverName();
+    if (! in_array($driver, ['mysql', 'pgsql'], true) || ! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires a dedicated MySQL or PostgreSQL database and pcntl.');
+    }
+
+    $user = actingAsTestUser(0);
+    $order = issuanceFundingOrder($user, 'scope-lock-race');
+    $scopeKey = hash('sha256', 'netbank|PHP');
+    DB::transaction(fn () => app(LockIssuanceFundingAttribution::class)->handle('netbank', 'PHP'));
+    $configuration = config('database.connections.testing');
+    $dsn = sprintf('%s:host=%s;port=%d;dbname=%s', $driver, $configuration['host'], $configuration['port'], $configuration['database']);
+    $lock = new PDO($dsn, $configuration['username'], $configuration['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $lock->beginTransaction();
+    $statement = $lock->prepare('select scope_key from x_change_issuance_funding_attribution_locks where scope_key = ? for update');
+    $statement->execute([$scopeKey]);
+
+    $channel = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($channel === false) {
+        throw new RuntimeException('Unable to prepare the attribution lock test.');
+    }
+    $pid = pcntl_fork();
+    if ($pid === -1) {
+        throw new RuntimeException('Unable to start the attribution lock test.');
+    }
+    if ($pid === 0) {
+        fclose($channel[0]);
+        DB::purge();
+        fwrite($channel[1], 'S');
+        try {
+            app(ReserveOnDemandIssuanceAmountLease::class)->handle($order);
+            fwrite($channel[1], 'D');
+            exit(0);
+        } catch (Throwable $exception) {
+            fwrite($channel[1], 'E'.$exception->getMessage());
+            exit(1);
+        }
+    }
+
+    fclose($channel[1]);
+    $started = fread($channel[0], 1);
+    $read = [$channel[0]];
+    $write = null;
+    $except = null;
+    $completedWhileLocked = stream_select($read, $write, $except, 0, 500_000) > 0;
+    $lock->commit();
+    $result = stream_get_contents($channel[0]);
+    fclose($channel[0]);
+    pcntl_waitpid($pid, $status);
+    DB::purge();
+
+    expect($started)->toBe('S')
+        ->and($completedWhileLocked)->toBeFalse()
+        ->and(pcntl_wexitstatus($status))->toBe(0, $result)
+        ->and($result)->toBe('D');
+});
+
+it('respects active leases created with the previous connection-scoped key', function (): void {
+    $user = actingAsTestUser(0);
+    $legacy = issuanceFundingOrder($user, 'lease-legacy');
+    $legacy->forceFill([
+        'amount_lease_active_key' => hash('sha256', 'legacy-connection-key'),
+        'amount_lease_reserved_at' => now(),
+    ])->saveQuietly();
+    $next = issuanceFundingOrder($user, 'lease-after-legacy');
+    $next->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+
+    expect(app(ReserveOnDemandIssuanceAmountLease::class)->handle($next)->expected_payment_minor)->toBe(5_001);
+});
+
 it('keeps a cancelled amount leased until its cooling period ends and then permits reuse', function (): void {
     config()->set('x-change.issuance_funding.on_demand.amount_lease.reuse_delay_seconds', 60);
     $user = actingAsTestUser(0);
@@ -733,7 +943,7 @@ it('expires an unpaid order without releasing its identifying amount early', fun
         ->and($expired->events->last()->event_type)->toBe('funding_order_expired');
 });
 
-it('credits a late verified payment to Client Funds without reviving issuance', function (): void {
+it('does not settle a verified payment when the issuance order has since expired', function (): void {
     Queue::fake();
     enableNetbankTreasuryForTests();
     $user = actingAsTestUser(0);
@@ -749,22 +959,81 @@ it('credits a late verified payment to Client Funds without reviving issuance', 
         'expired_at' => now(),
     ])->saveQuietly();
 
-    app(SettleVerifiedFundingIntent::class)->handle($intent);
+    expect(fn () => app(SettleVerifiedFundingIntent::class)->handle($intent))
+        ->toThrow(FundingSettlementDenied::class, 'closed funding order requires payment review');
 
     $order->refresh();
     expect($order->status)->toBe(PayCodeIssuanceFundingOrderStatus::Expired)
-        ->and($order->late_payment_disposition)->toBe('client_funds')
-        ->and($order->late_payment_detected_at)->not->toBeNull()
-        ->and($order->amount_lease_active_key)->toBeNull()
-        ->and($order->amount_lease_released_at)->not->toBeNull()
+        ->and($order->late_payment_detected_at)->toBeNull()
+        ->and($order->amount_lease_active_key)->not->toBeNull()
         ->and($order->events()->where(
             'event_type',
             'late_payment_credited_to_client_funds',
-        )->exists())->toBeTrue()
-        ->and(treasuryClientFundsLedger($user)->getBalanceIntAttribute())->toBe(5_000);
+        )->exists())->toBeFalse()
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(0);
 
     Queue::assertNotPushed(ResumeOnDemandPayCodeIssuanceJob::class);
 });
+
+it('creates a review case when an order expires between verification and settlement', function (): void {
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $order = issuanceFundingOrder($owner, 'closed-after-verification');
+    $order->forceFill(['funding_intent_id' => $intent->getKey(), 'status' => PayCodeIssuanceFundingOrderStatus::Expired])->saveQuietly();
+
+    $job = new VerifyFundingIntentJob((int) $intent->getKey(), 'netbank', FundingVerificationTrigger::Schedule, 'funding-scheduler');
+    $job->handle(app(VerifyFundingIntent::class), app(SettleVerifiedFundingIntent::class));
+
+    expect($intent->refresh()->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingSuspenseCase::query()->where('funding_intent_id', $intent->getKey())->where('status', 'open')->exists())->toBeTrue()
+        ->and(FundingSettlement::query()->count())->toBe(0);
+});
+
+it('moves a verified issuance payment with a missing order to review without crediting or retrying it', function (): void {
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $job = new VerifyFundingIntentJob((int) $intent->getKey(), 'netbank', FundingVerificationTrigger::Schedule, 'funding-scheduler');
+
+    expect(fn () => app(SettleVerifiedFundingIntent::class)->handle($intent))
+        ->toThrow(FundingSettlementDenied::class, 'issuance funding order is missing');
+    $job->handle(app(VerifyFundingIntent::class), app(SettleVerifiedFundingIntent::class));
+    $job->handle(app(VerifyFundingIntent::class), app(SettleVerifiedFundingIntent::class));
+
+    expect($intent->refresh()->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingSuspenseCase::query()->where('funding_intent_id', $intent->getKey())->where('reason_code', 'issuance_funding_order_missing')->count())->toBe(1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(0);
+});
+
+it('opens a review case when new payment evidence arrives for an intent with no order', function (int $observedAmount): void {
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $intent->forceFill(['status' => FundingIntentStatus::AwaitingFunds, 'matched_observation_id' => null, 'provider_transaction_id' => null])->saveQuietly();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingObservation = new ProviderFundingObservationData(
+        provider: 'netbank', providerTransactionId: 'orphan-payment-'.$observedAmount,
+        grossAmountMinor: $observedAmount, feeAmountMinor: 0, netAmountMinor: $observedAmount,
+        currency: 'PHP', providerStatus: 'settled', verificationSource: 'netbank-test',
+        payloadHash: hash('sha256', 'orphan-payment-'.$observedAmount),
+        occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(),
+        metadata: ['destination_verified' => true],
+    );
+    app()->instance(FakeFundingProviderAdapter::class, $adapter);
+    app()->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    app()->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule, actorId: 'funding-scheduler',
+    ));
+    expect($result->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingSuspenseCase::query()->where('funding_intent_id', $intent->id)->where('reason_code', 'issuance_funding_order_missing')->count())->toBe(1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->id)->count())->toBe(0);
+})->with([5_000, 4_999]);
 
 it('classifies an authoritative underpayment without issuing or offering cancellation', function (): void {
     $user = actingAsTestUser(0);
@@ -839,6 +1108,75 @@ it('claims provider evidence once and permits an idempotent same-intent replay',
         ->and(FundingEvidenceClaim::query()->count())->toBe(1)
         ->and(fn () => $claims->handle($secondIntent, $observation))
         ->toThrow(FundingEvidenceAlreadyClaimed::class);
+});
+
+it('does not claim funding evidence already applied to a voucher collection', function (): void {
+    $user = actingAsTestUser(0);
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($user->wallet()->where('slug', 'platform')->sole()->uuid, $observation, 5_000);
+    $voucher = issueVoucher(validVoucherInstructions());
+    VoucherCollection::query()->create([
+        'voucher_id' => $voucher->getKey(), 'collection_number' => 1, 'status' => 'collected',
+        'requested_amount_minor' => 5_000, 'collected_amount_minor' => 5_000, 'currency' => 'PHP',
+        'provider' => $observation->provider_code, 'provider_transaction_id' => $observation->provider_transaction_id,
+    ]);
+
+    expect(fn () => app(ClaimFundingEvidence::class)->handle($intent, $observation))
+        ->toThrow(FundingEvidenceAlreadyClaimed::class)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0);
+});
+
+it('serializes a funding claim against a concurrent voucher collection for the same provider evidence', function (): void {
+    $driver = DB::connection()->getDriverName();
+    if (! in_array($driver, ['mysql', 'pgsql'], true) || ! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires a dedicated MySQL or PostgreSQL database and pcntl.');
+    }
+    $user = actingAsTestUser(0);
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($user->wallet()->where('slug', 'platform')->sole()->uuid, $observation, 5_000);
+    $voucher = issueVoucher(validVoucherInstructions());
+    DB::transaction(fn () => app(ProviderEvidenceLock::class)->acquire($observation->provider_code, $observation->provider_transaction_id));
+    $configuration = config('database.connections.testing');
+    $dsn = sprintf('%s:host=%s;port=%d;dbname=%s', $driver, $configuration['host'], $configuration['port'], $configuration['database']);
+    $lock = new PDO($dsn, $configuration['username'], $configuration['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $lock->beginTransaction();
+    $key = hash('sha256', implode("\0", [strtolower($observation->provider_code), $observation->provider_transaction_id]));
+    $statement = $lock->prepare('select evidence_key from x_change_provider_evidence_locks where evidence_key = ? for update');
+    $statement->execute([$key]);
+    $channel = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($channel === false) {
+        throw new RuntimeException('Unable to prepare the evidence race.');
+    }
+    $pid = pcntl_fork();
+    if ($pid === 0) {
+        fclose($channel[0]);
+        DB::purge();
+        fwrite($channel[1], 's');
+        try {
+            app(ClaimFundingEvidence::class)->handle($intent, $observation);
+            fwrite($channel[1], 'unexpected');
+        } catch (FundingEvidenceAlreadyClaimed) {
+            fwrite($channel[1], 'blocked');
+        }
+        fclose($channel[1]);
+        exit(0);
+    }
+    if ($pid < 0) {
+        throw new RuntimeException('Unable to start the evidence race.');
+    }
+    fclose($channel[1]);
+    fread($channel[0], 1);
+    usleep(250_000);
+    expect(pcntl_waitpid($pid, $status, WNOHANG))->toBe(0);
+    $insert = $lock->prepare('insert into voucher_collections (voucher_id, collection_number, status, requested_amount_minor, collected_amount_minor, currency, provider, provider_transaction_id) values (?, 1, ?, 5000, 5000, ?, ?, ?)');
+    $insert->execute([$voucher->getKey(), 'collected', 'PHP', $observation->provider_code, $observation->provider_transaction_id]);
+    $lock->commit();
+    $result = stream_get_contents($channel[0]);
+    fclose($channel[0]);
+    pcntl_waitpid($pid, $status);
+    DB::purge();
+    expect($result)->toBe('blocked')->and(pcntl_wexitstatus($status))->toBe(0)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0);
 });
 
 it('refuses queued issuance after a provider reversal marker is recorded', function (): void {
@@ -952,15 +1290,12 @@ it('restores the signed-in owner active funding order on quick generate reload',
         ->assertJsonPath('props.active_on_demand_funding_order.order.status', 'awaiting_payment');
 });
 
-it('falls back to the owning NetBank account for an on-demand bank transfer', function (): void {
+it('permits provider destination-history fallback for on-demand issuance', function (): void {
     $this->travelTo(new DateTimeImmutable('2026-09-29T14:00:00+00:00'));
     $adapter = new FakeFundingProviderAdapter;
     $adapter->fundingVerificationResolver = static function ($verification): ProviderFundingObservationData {
-        if ($verification->fundingAddress === '915008422914050308952') {
-            throw new ProviderFundingNotObserved('No incoming QR transaction was observed.');
-        }
-
-        expect($verification->fundingAddress)->toBe('113001000019');
+        expect($verification->fundingAddress)->toBe('915008422914050308952')
+            ->and($verification->allowDestinationHistoryFallback)->toBeTrue();
 
         return new ProviderFundingObservationData(
             provider: 'netbank',
@@ -970,19 +1305,21 @@ it('falls back to the owning NetBank account for an on-demand bank transfer', fu
             netAmountMinor: 6_650,
             currency: 'PHP',
             providerStatus: 'settled',
-            verificationSource: 'netbank-vca-transaction-history',
+            verificationSource: 'netbank-corporate-account-transaction-history',
             payloadHash: hash('sha256', '433061247'),
             fundingAddress: 'sha256:'.hash('sha256', '113001000019'),
             providerAccountReference: 'sha256:'.hash('sha256', '113001000019'),
             occurredAt: new DateTimeImmutable('2026-09-29T13:56:36+00:00'),
             settledAt: new DateTimeImmutable('2026-09-29T13:56:36+00:00'),
-            metadata: ['destination_verified' => true],
+            metadata: ['destination_verified' => true, 'verification_path' => 'corporate_account'],
         );
     };
     $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
     $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
     $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $owner = actingAsTestUser(0);
+    issuanceFundingOrder($owner, 'destination-history-order')->forceFill(['funding_intent_id' => $intent->id])->saveQuietly();
 
     $verified = app(VerifyFundingIntent::class)->handle(
         $intent,
@@ -994,14 +1331,12 @@ it('falls back to the owning NetBank account for an on-demand bank transfer', fu
 
     expect($verified->status)->toBe(FundingIntentStatus::Verified)
         ->and($verified->provider_transaction_id)->toBe('433061247')
-        ->and($adapter->fundingVerifications)->toHaveCount(2)
+        ->and($adapter->fundingVerifications)->toHaveCount(1)
         ->and($adapter->fundingVerifications[0]->fundingAddress)
         ->toBe('915008422914050308952')
-        ->and($adapter->fundingVerifications[1]->fundingAddress)
-        ->toBe('113001000019')
-        ->and($adapter->fundingVerifications[1]->observedAfter?->format(DATE_ATOM))
+        ->and($adapter->fundingVerifications[0]->observedAfter?->format(DATE_ATOM))
         ->toBe('2026-09-29T13:53:00+00:00')
-        ->and($adapter->fundingVerifications[1]->observedBefore?->format(DATE_ATOM))
+        ->and($adapter->fundingVerifications[0]->observedBefore?->format(DATE_ATOM))
         ->toBe('2026-09-29T14:02:00+00:00')
         ->and(ProviderFundingObservation::query()->sole()->verification_source)
         ->toBe('netbank-corporate-account-transaction-history')
@@ -1108,6 +1443,15 @@ it('recovers a paid on-demand order after expiry through independent approval ex
     app(ExpireOnDemandIssuanceFundingOrder::class)->handle($order);
 
     expect(app(AssessPaidOnDemandIssuanceRecovery::class)->eligible($case->refresh()))->toBeTrue();
+    $credential = app(CreatePartnerApiClient::class)->handle(name: 'Released reservation test', issuer: $owner, scopes: ['funded-orders:create']);
+    $partner = PartnerApiClient::query()->where('reference', $credential->reference)->sole();
+    $reservation = app(PartnerIssuanceReservationService::class)->reserve($partner, 'late-release', 'late-release-key', [
+        'cash' => ['amount' => 50, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']],
+    ], 5000, 'PHP');
+    DB::table('x_change_partner_issuance_reservations')->where('id', $reservation['id'])->update(['funding_order_id' => $order->getKey(), 'status' => 'released']);
+    expect(app(AssessPaidOnDemandIssuanceRecovery::class)->eligible($case->refresh()))->toBeFalse();
+    DB::table('x_change_partner_issuance_reservations')->where('id', $reservation['id'])->update(['status' => 'pending']);
+    expect(app(AssessPaidOnDemandIssuanceRecovery::class)->eligible($case->refresh()))->toBeTrue();
     $readModel = app(FundingCockpitReadModelProvider::class)->forOperator($owner);
     expect(collect($readModel->suspense_cases)->firstWhere('reference', $case->reference))
         ->toMatchArray([
@@ -1204,6 +1548,300 @@ it('lets the issuer complete an eligible paid order recovery in one request', fu
         ->and($intent->refresh()->status)->toBe(FundingIntentStatus::Settled)
         ->and($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Funded);
     Queue::assertPushed(ResumeOnDemandPayCodeIssuanceJob::class, 1);
+});
+
+it('holds ambiguous reused-amount provider evidence without claiming or settling it', function (): void {
+    $owner = actingAsTestUser(0);
+    $order = issuanceFundingOrder($owner, 'ambiguous-verification-first');
+    issuanceFundingOrder($owner, 'ambiguous-verification-second');
+    $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $intent->forceFill(['expected_amount_minor' => 5_000])->saveQuietly();
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: 'REUSED-AMOUNT-AMBIGUOUS',
+        grossAmountMinor: 5_000,
+        feeAmountMinor: 0,
+        netAmountMinor: 5_000,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'reused-amount-test',
+        payloadHash: hash('sha256', 'reused-amount-test'),
+        occurredAt: now()->toDateTimeImmutable(),
+        settledAt: now()->toDateTimeImmutable(),
+        metadata: ['destination_verified' => true],
+    );
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Operator,
+        actorId: 'operator-1',
+    ));
+
+    expect($result->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0)
+        ->and(FundingSettlement::query()->count())->toBe(0)
+        ->and(FundingSuspenseCase::query()->where('reason_code', 'on_demand_issuance_ambiguous_amount_reuse')->exists())->toBeTrue();
+});
+
+it('detects a settled payment for an expired issuance intent without claiming or posting it', function (): void {
+    $user = actingAsTestUser(0);
+    $order = issuanceFundingOrder($user, 'late-discovery-review');
+    $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $intent->forceFill([
+        'status' => FundingIntentStatus::Expired,
+        'expected_amount_minor' => 5_000,
+        'expires_at' => now()->subHour(),
+    ])->saveQuietly();
+    $order->forceFill([
+        'funding_intent_id' => $intent->getKey(),
+        'status' => PayCodeIssuanceFundingOrderStatus::Expired,
+    ])->saveQuietly();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: 'LATE-DISCOVERY-REVIEW-1',
+        grossAmountMinor: 5_000,
+        feeAmountMinor: 0,
+        netAmountMinor: 5_000,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'late-discovery-test',
+        payloadHash: hash('sha256', 'late-discovery-payload'),
+        occurredAt: now()->subHours(2)->toDateTimeImmutable(),
+        settledAt: now()->toDateTimeImmutable(),
+        metadata: ['destination_verified' => true],
+    );
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'funding-scheduler',
+    ));
+
+    expect($result->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0)
+        ->and(FundingSettlement::query()->count())->toBe(0)
+        ->and(FundingSuspenseCase::query()->where('funding_intent_id', $intent->getKey())->exists())->toBeTrue()
+        ->and(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('review');
+});
+
+it('automatically recovers a uniquely matched timely issuance payment discovered after expiry', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($owner, 'automatic-paid-recovery');
+    $this->travel(1)->minute();
+    $occurredAt = now()->toDateTimeImmutable();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $intent->forceFill([
+        'status' => FundingIntentStatus::Expired,
+        'created_by_type' => $owner::class,
+        'created_by_id' => (string) $owner->getKey(),
+        'instructions_created_at' => $order->created_at,
+        'expires_at' => $order->expires_at,
+    ])->saveQuietly();
+    $order->forceFill([
+        'funding_intent_id' => $intent->getKey(),
+        'status' => PayCodeIssuanceFundingOrderStatus::Expired,
+    ])->saveQuietly();
+    $this->travel(31)->minutes();
+
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: 'AUTOMATIC-LATE-RECOVERY-1',
+        grossAmountMinor: 5_000,
+        feeAmountMinor: 0,
+        netAmountMinor: 5_000,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'late-recovery-test',
+        payloadHash: hash('sha256', 'automatic-late-recovery'),
+        occurredAt: $occurredAt,
+        settledAt: $occurredAt,
+        metadata: ['destination_verified' => true],
+    );
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'funding-scheduler',
+    ));
+
+    expect($result->status)->toBe(FundingIntentStatus::Settled)
+        ->and($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Funded)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1)
+        ->and(FundingEvidenceClaim::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1)
+        ->and(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('recovered');
+    $replayed = app(VerifyFundingIntent::class)->handle($result, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'funding-scheduler',
+    ));
+    expect($replayed->status)->toBe(FundingIntentStatus::Settled)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1)
+        ->and(FundingEvidenceClaim::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+    Queue::assertPushed(ResumeOnDemandPayCodeIssuanceJob::class, 1);
+});
+
+it('does not automatically recover late-discovered payments with ambiguous or cancelled instructions', function (bool $isCancelled): void {
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($owner, 'automatic-ambiguous-first');
+    if (! $isCancelled) {
+        $other = issuanceFundingOrder($owner, 'automatic-ambiguous-second');
+        $other->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+    }
+    $this->travel(1)->minute();
+    $occurredAt = now()->toDateTimeImmutable();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $intent->forceFill([
+        'status' => $isCancelled ? FundingIntentStatus::Cancelled : FundingIntentStatus::Expired,
+        'created_by_type' => $owner::class,
+        'created_by_id' => (string) $owner->getKey(),
+        'instructions_created_at' => $order->created_at,
+        'expires_at' => $order->expires_at,
+    ])->saveQuietly();
+    $order->forceFill(['funding_intent_id' => $intent->getKey(), 'status' => PayCodeIssuanceFundingOrderStatus::Expired])->saveQuietly();
+    $this->travel(31)->minutes();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+        provider: 'netbank', providerTransactionId: 'AUTOMATIC-AMBIGUOUS-1', grossAmountMinor: 5_000,
+        feeAmountMinor: 0, netAmountMinor: 5_000, currency: 'PHP', providerStatus: 'settled',
+        verificationSource: 'late-recovery-test', payloadHash: hash('sha256', 'automatic-ambiguous'),
+        occurredAt: $occurredAt, settledAt: $occurredAt, metadata: ['destination_verified' => true],
+    );
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule, actorId: 'funding-scheduler',
+    ));
+
+    expect($result->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0)
+        ->and(FundingSettlement::query()->count())->toBe(0)
+        ->and(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('review');
+})->with(['overlapping amount' => [false], 'cancelled intent' => [true]]);
+
+it('keeps a closed issuance intent eligible for another check when no payment is observed', function (FundingIntentStatus $closedStatus): void {
+    $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $intent->forceFill(['status' => $closedStatus, 'expires_at' => now()->subHour()])->saveQuietly();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static function (): never {
+        throw new ProviderFundingNotObserved('No payment was observed.');
+    };
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'funding-scheduler',
+    ));
+
+    expect($result->status)->toBe($closedStatus)
+        ->and(FundingSuspenseCase::query()->count())->toBe(0)
+        ->and(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('not_observed');
+})->with([FundingIntentStatus::Expired, FundingIntentStatus::Cancelled]);
+
+it('allows an operator to recheck a closed issuance after the automatic reconciliation window', function (): void {
+    $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $intent->forceFill(['status' => FundingIntentStatus::Expired, 'expires_at' => now()->subDays(9)])->saveQuietly();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static function (): never {
+        throw new ProviderFundingNotObserved('No payment was observed.');
+    };
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(trigger: FundingVerificationTrigger::Schedule, actorId: 'scheduler'));
+    expect(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->exists())->toBeFalse();
+    app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(trigger: FundingVerificationTrigger::Operator, actorId: 'reviewer'));
+    expect(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('not_observed');
+});
+
+it('sends late evidence found by an operator outside the automatic window to review', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($owner, 'operator-late-review');
+    $this->travel(1)->minute();
+    $occurredAt = now()->toDateTimeImmutable();
+    $observation = onDemandFundingObservation(5000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5000);
+    $intent->forceFill(['status' => FundingIntentStatus::Expired, 'created_by_type' => $owner::class, 'created_by_id' => (string) $owner->getKey(), 'instructions_created_at' => $order->created_at, 'expires_at' => $order->expires_at])->saveQuietly();
+    $order->forceFill(['funding_intent_id' => $intent->getKey(), 'status' => PayCodeIssuanceFundingOrderStatus::Expired])->saveQuietly();
+    $this->travel(9)->days();
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+        provider: 'netbank', providerTransactionId: 'OPERATOR-LATE-TEST', grossAmountMinor: 5000, feeAmountMinor: 0,
+        netAmountMinor: 5000, currency: 'PHP', providerStatus: 'settled', verificationSource: 'test',
+        payloadHash: hash('sha256', 'operator-late-test'), occurredAt: $occurredAt, settledAt: $occurredAt,
+        metadata: ['destination_verified' => true],
+    );
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+    $result = app(VerifyFundingIntent::class)->handle($intent, new FundingIntentVerificationData(trigger: FundingVerificationTrigger::Operator, actorId: 'reviewer'));
+    expect($result->status)->toBe(FundingIntentStatus::Suspense)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(0)
+        ->and(DB::table('x_change_funding_reconciliation_checks')->where('funding_intent_id', $intent->getKey())->value('last_outcome'))->toBe('review');
+});
+
+it('rechecks reused-amount attribution before settling a previously verified intent', function (): void {
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($owner, 'attribution-settlement-first');
+    $other = issuanceFundingOrder($owner, 'attribution-settlement-second');
+    $other->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+    $observation = onDemandFundingObservation(5_000);
+    $observation->forceFill(['occurred_at' => now()])->saveQuietly();
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+
+    expect(fn () => app(SettleVerifiedFundingIntent::class)->handle($intent))
+        ->toThrow(FundingSettlementDenied::class, 'cannot be uniquely attributed')
+        ->and(FundingSettlement::query()->count())->toBe(0)
+        ->and(FundingEvidenceClaim::query()->count())->toBe(0);
+});
+
+it('requires review when a reused transfer amount has overlapping payment windows', function (): void {
+    $owner = actingAsTestUser(0);
+    $first = issuanceFundingOrder($owner, 'attribution-first');
+    $second = issuanceFundingOrder($owner, 'attribution-second');
+    $second->forceFill(['connection_reference' => 'netbank-secondary'])->saveQuietly();
+    $observation = onDemandFundingObservation(5_000);
+    $observation->forceFill(['occurred_at' => now()])->saveQuietly();
+
+    $assessment = app(AssessIssuanceFundingAttribution::class);
+
+    expect($assessment->isUnambiguous($first, $observation))->toBeFalse();
+
+    $second->forceFill([
+        'created_at' => now()->addHour(),
+        'expires_at' => now()->addHours(2),
+    ])->saveQuietly();
+
+    expect($assessment->isUnambiguous($first, $observation))->toBeTrue();
+
+    $observation->forceFill(['occurred_at' => null])->saveQuietly();
+
+    expect($assessment->isUnambiguous($first, $observation))->toBeFalse();
 });
 
 it('does not recover payment evidence that arrived after the order deadline', function (): void {
@@ -1486,23 +2124,19 @@ it('refuses to supersede evidence while either issuance order remains active', f
 
 it('rejects one provider transaction from funding two issuance orders', function (): void {
     $user = actingAsTestUser(0);
-    $firstOrder = issuanceFundingOrder($user, 'exclusive-provider-evidence-first');
     $secondOrder = issuanceFundingOrder($user, 'exclusive-provider-evidence-second');
 
-    foreach ([$firstOrder, $secondOrder] as $order) {
-        $order->forceFill([
-            'required_amount_minor' => 6_650,
-            'on_demand_amount_minor' => 6_650,
-            'expected_payment_minor' => 6_650,
-        ])->saveQuietly();
-    }
+    $secondOrder->forceFill([
+        'required_amount_minor' => 6_650,
+        'on_demand_amount_minor' => 6_650,
+        'expected_payment_minor' => 6_650,
+    ])->saveQuietly();
 
     $firstIntent = fundingIntentAwaitingOnDemandBankTransfer();
     $secondIntent = fundingIntentAwaitingOnDemandBankTransfer();
-    $firstOrder->forceFill(['funding_intent_id' => $firstIntent->getKey()])->saveQuietly();
     $secondOrder->forceFill(['funding_intent_id' => $secondIntent->getKey()])->saveQuietly();
     $adapter = new FakeFundingProviderAdapter;
-    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => new ProviderFundingObservationData(
+    $observationData = new ProviderFundingObservationData(
         provider: 'netbank',
         providerTransactionId: 'EXCLUSIVE-TX-1',
         grossAmountMinor: 6_650,
@@ -1518,6 +2152,7 @@ it('rejects one provider transaction from funding two issuance orders', function
         settledAt: now()->toDateTimeImmutable(),
         metadata: ['destination_verified' => true],
     );
+    $adapter->fundingVerificationResolver = static fn (): ProviderFundingObservationData => $observationData;
     $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
     $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
@@ -1526,11 +2161,11 @@ it('rejects one provider transaction from funding two issuance orders', function
         actorId: 'operator-1',
     );
 
-    $first = app(VerifyFundingIntent::class)->handle($firstIntent, $verification);
+    $observation = app(RecordProviderFundingObservation::class)->handle($observationData);
+    app(ClaimFundingEvidence::class)->handle($firstIntent, $observation);
     $second = app(VerifyFundingIntent::class)->handle($secondIntent, $verification);
 
-    expect($first->status)->toBe(FundingIntentStatus::Verified)
-        ->and($second->status)->toBe(FundingIntentStatus::Suspense)
+    expect($second->status)->toBe(FundingIntentStatus::Suspense)
         ->and($second->events()->where(
             'event_type',
             'on_demand_issuance_duplicate_evidence',
@@ -1566,7 +2201,196 @@ it('does not use corporate account fallback outside on-demand issuance', functio
     expect($pending->status)->toBe(FundingIntentStatus::AwaitingFunds)
         ->and($adapter->fundingVerifications)->toHaveCount(1)
         ->and($adapter->fundingVerifications[0]->fundingAddress)
-        ->toBe('915008422914050308952');
+        ->toBe('915008422914050308952')
+        ->and($adapter->fundingVerifications[0]->allowDestinationHistoryFallback)->toBeFalse();
+});
+
+it('cancels a paid cockpit order and releases its hold to the issuing Account exactly once', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $wallet = $user->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(800);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 800);
+    $order = issuanceFundingOrder($user);
+    $order->forceFill([
+        'account_reference' => 'wallet:'.$wallet->uuid,
+        'required_amount_minor' => 800,
+        'on_demand_amount_minor' => 800,
+        'expected_payment_minor' => 800,
+        'metadata' => ['source' => 'cockpit.quick-generate'],
+    ])->saveQuietly();
+    $order = app(ReserveOnDemandIssuanceAmountLease::class)->handle($order);
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($intent);
+    (new ResumeOnDemandPayCodeIssuanceJob($order->getKey()))->failed(new RuntimeException('failed'));
+    $action = app(CancelPaidCockpitIssuanceToClientFunds::class);
+    $other = actingAsTestUser(0);
+    expect(fn () => $action->handle($order, $other))->toThrow(RuntimeException::class, 'issuing Account');
+    $order->refresh()->forceFill(['metadata' => ['source' => 'cockpit.quick-generate', 'issuance_retry' => ['pending' => true]]])->saveQuietly();
+    expect(fn () => $action->handle($order, $user))->toThrow(RuntimeException::class, 'not eligible');
+    $order->forceFill(['metadata' => ['source' => 'cockpit.quick-generate']])->saveQuietly();
+    expect(treasuryClientFundsLedger($user)->getBalanceIntAttribute())->toBe(0);
+    expect(fn () => app(TransitionPayCodeIssuanceFundingOrder::class)->handle(
+        order: $order,
+        status: PayCodeIssuanceFundingOrderStatus::Cancelled,
+        eventType: 'funded_order_cancelled_to_client_funds',
+        actorType: $user::class,
+        actorId: (string) $user->getKey(),
+        approvedFundedCancellation: true,
+    ))->toThrow(RuntimeException::class, 'governed recovery');
+
+    expect(fn () => DB::transaction(function () use ($action, $order, $user): void {
+        $action->handle($order, $user);
+        throw new RuntimeException('simulate rollback');
+    }))->toThrow(RuntimeException::class, 'simulate rollback');
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::IssuanceAttention)
+        ->and(treasuryClientFundsLedger($user)->fresh()->getBalanceIntAttribute())->toBe(0)
+        ->and(TreasuryAllocation::query()->where('allocation_reference', $order->treasury_hold_reference)->sole()->balance_minor)->toBe(800);
+
+    $cancelled = $action->handle($order, $user);
+    $action->handle($order, $user);
+    expect($cancelled->status)->toBe(PayCodeIssuanceFundingOrderStatus::Cancelled)
+        ->and($cancelled->voucher_id)->toBeNull()
+        ->and(treasuryClientFundsLedger($user)->fresh()->getBalanceIntAttribute())->toBe(800)
+        ->and(TreasuryAllocation::query()->where('allocation_reference', $order->treasury_hold_reference)->sole()->status)->toBe('released')
+        ->and($order->events()->where('event_type', 'funded_order_cancelled_to_client_funds')->count())->toBe(1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+    expect(fn () => app()->call([new ResumeOnDemandPayCodeIssuanceJob($order->getKey()), 'handle']))
+        ->toThrow(RuntimeException::class, 'not ready');
+});
+
+it('settles simulated partner funding and completes the reserved issuance once', function (): void {
+    Queue::fake();
+    Http::preventStrayRequests();
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $credential = app(CreatePartnerApiClient::class)->handle(
+        name: 'Funded lifecycle', issuer: $user, scopes: ['funded-orders:create', 'pay-codes:issue'],
+    );
+    $client = PartnerApiClient::query()->where('reference', $credential->reference)->sole();
+    $instructions = [
+        'cash' => ['amount' => 50, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']],
+        'metadata' => ['custom' => ['external_reference' => 'funded-worker-1']],
+        '_meta' => [],
+    ];
+    $reservations = app(PartnerIssuanceReservationService::class);
+    $reservation = $reservations->reserve($client, 'funded-worker-1', 'funded-worker-key', $instructions, 5000, 'PHP');
+    data_set($instructions, '_meta.partner_issuance_reservation_id', $reservation['id']);
+    $wallet = $user->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(5000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5000);
+    $order = issuanceFundingOrder($user);
+    $order->forceFill(['instructions_ciphertext' => $instructions])->saveQuietly();
+    $reservations->bindToOrder($reservation['id'], $order->refresh());
+    $order = app(ReserveOnDemandIssuanceAmountLease::class)->handle($order);
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($intent);
+
+    $voucher = new Voucher(['code' => 'PARTNER-WORKER', 'metadata' => ['instructions' => $instructions]]);
+    $voucher->owner()->associate($user);
+    $voucher->save();
+    $result = new GeneratePayCodeResultData(
+        voucher_id: $voucher->getKey(), code: $voucher->code, amount: 50, currency: 'PHP',
+        issuer: new IssuerData(id: $user->getKey()),
+        cost: new PricingEstimateData(currency: 'PHP', pay_code_value: 50, account_debit: 50),
+        wallet: [], debit: new DebitData(id: 99, amount: 50),
+        links: new PayCodeLinksData(redeem: 'https://example.test/x/claim/PARTNER-WORKER', redeem_path: '/x/claim/PARTNER-WORKER'),
+    );
+    $generate = Mockery::mock(GeneratePayCode::class);
+    $generate->shouldReceive('handleFunded')->once()->andReturn($result);
+    app()->instance(GeneratePayCode::class, $generate);
+    $balances = Mockery::mock(AccountBalanceReadModelContract::class);
+    $balances->shouldReceive('providerBalanceMinor')->andReturn(5000);
+    app()->instance(AccountBalanceReadModelContract::class, $balances);
+    Gate::define('x-change.manage-account-lifecycle', fn () => true);
+    app(AccountLifecycle::class)->transition($user, $user, 'suspended', 'Test suspension after funding');
+    $job = new ResumeOnDemandPayCodeIssuanceJob($order->getKey());
+    app()->call([$job, 'handle']);
+    app()->call([$job, 'handle']);
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued)
+        ->and(DB::table('x_change_partner_issuance_reservations')->where('id', $reservation['id'])->value('status'))->toBe('completed')
+        ->and(PartnerApiPayCodeReference::query()->where('external_reference', 'funded-worker-1')->count())->toBe(1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+});
+
+it('recovers an underquoted paid settlement only after the missing principal is available', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $wallet = $user->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(800);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 800);
+    $order = issuanceFundingOrder($user);
+    $order->forceFill([
+        'instructions_ciphertext' => ['cash' => ['amount' => 50, 'currency' => 'PHP'], 'voucher_type' => 'settlement', 'target_amount' => 60, 'fee_bearer' => 'issuer'],
+        'pricing_snapshot_ciphertext' => ['account_debit' => 8, 'customer_charge_minor' => 800],
+        'required_amount_minor' => 800,
+        'on_demand_amount_minor' => 800,
+        'expected_payment_minor' => 800,
+    ])->saveQuietly();
+    $order = app(ReserveOnDemandIssuanceAmountLease::class)->handle($order);
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($intent);
+    (new ResumeOnDemandPayCodeIssuanceJob($order->getKey()))->failed(new RuntimeException('insufficient funds'));
+
+    $available = 0;
+    $balances = Mockery::mock(AccountBalanceReadModelContract::class);
+    $balances->shouldReceive('providerBalanceMinor')->andReturnUsing(function () use (&$available): ?int {
+        return $available;
+    });
+    app()->instance(AccountBalanceReadModelContract::class, $balances);
+    $retry = app(RequestOnDemandPayCodeIssuanceRetry::class);
+    $status = $retry->availability($order->refresh());
+    expect($status['eligible'])->toBeFalse()
+        ->and($status['additional_client_funds_minor'])->toBe(5000)
+        ->and($status['attempts_remaining'])->toBe(2);
+    expect(fn () => $retry->handle($order, 'issuer', (string) $user->getKey()))->toThrow(ConflictHttpException::class);
+    expect(data_get($order->refresh()->metadata, 'issuance_retry.count', 0))->toBe(0);
+
+    $available = null;
+    expect($retry->availability($order->refresh()))->toMatchArray([
+        'eligible' => false,
+        'funding_balance_unavailable' => true,
+        'additional_client_funds_minor' => null,
+    ]);
+
+    $available = 5000;
+    expect($retry->availability($order->refresh())['eligible'])->toBeTrue();
+    $retry->handle($order, 'issuer', (string) $user->getKey());
+    expect(data_get($order->refresh()->metadata, 'issuance_retry.pending'))->toBeTrue()
+        ->and($order->events()->where('event_type', 'manual_issuance_retry_requested')->count())->toBe(1)
+        ->and(TreasuryAllocation::query()->where('allocation_reference', $order->treasury_hold_reference)->sole()->balance_minor)->toBe(800);
+    expect(fn () => $retry->handle($order, 'issuer', (string) $user->getKey()))->toThrow(ConflictHttpException::class);
+
+    $job = new ResumeOnDemandPayCodeIssuanceJob($order->getKey());
+    $available = 800;
+    expect(fn () => app()->call([$job, 'handle']))->toThrow(RuntimeException::class, 'required=5800');
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::IssuanceAttention)
+        ->and(TreasuryAllocation::query()->where('allocation_reference', $order->treasury_hold_reference)->sole()->balance_minor)->toBe(800);
+
+    $voucher = Voucher::query()->create(['code' => 'RECOVERY-TEST', 'metadata' => ['instructions' => []]]);
+    $result = new GeneratePayCodeResultData(
+        voucher_id: $voucher->getKey(),
+        code: $voucher->code,
+        amount: 50,
+        currency: 'PHP',
+        issuer: new IssuerData(id: $user->getKey()),
+        cost: new PricingEstimateData(currency: 'PHP', pay_code_value: 50, account_debit: 58),
+        wallet: ['balance_before' => 58, 'balance_after' => 0],
+        debit: new DebitData(id: 99, amount: 58),
+        links: new PayCodeLinksData(redeem: 'https://example.test/x/claim/RECOVERY-TEST', redeem_path: '/x/claim/RECOVERY-TEST'),
+    );
+    $generate = Mockery::mock(GeneratePayCode::class);
+    $generate->shouldReceive('handleFunded')->once()->andReturn($result);
+    app()->instance(GeneratePayCode::class, $generate);
+    $available = 5800;
+    app()->call([$job, 'handle']);
+    app()->call([$job, 'handle']);
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued)
+        ->and($order->voucher_id)->toBe($voucher->getKey())
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1)
+        ->and($order->events()->where('event_type', 'pay_code_issued')->count())->toBe(1);
 });
 
 it('admits one durable payer retry after terminal issuance failure and enforces the retry budget', function (): void {
@@ -1643,7 +2467,15 @@ it('resumes an expired issuance-attention order whose provider payment was alrea
     $order = app(ReserveOnDemandIssuanceAmountLease::class)->handle(
         issuanceFundingOrder($user),
     );
-    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    $instructions = $order->instructions_ciphertext;
+    $instructions['issuer_invoice_draft'] = 'test-invoice-draft';
+    $instructions['issuer_invoice_drafts'] = ['test-draft-1', 'test-draft-2'];
+    $instructions['payment_details'] = ['description' => 'Order', 'documents' => [['id' => 'doc-1'], ['id' => 'doc-2']]];
+    $instructions['_meta']['idempotency_key'] = 'test-invoice-order';
+    $order->forceFill([
+        'funding_intent_id' => $intent->getKey(),
+        'instructions_ciphertext' => $instructions,
+    ])->saveQuietly();
 
     app(SettleVerifiedFundingIntent::class)->handle($intent);
 
@@ -1699,12 +2531,16 @@ it('resumes an expired issuance-attention order whose provider payment was alrea
         ),
     );
     $generate = Mockery::mock(GeneratePayCode::class);
-    $generate->shouldReceive('handle')
+    $generate->shouldReceive('handleFunded')
         ->once()
         ->with(Mockery::on(
             fn (array $instructions): bool => data_get($instructions, '_meta.on_demand_funding_order') === $order->reference
-                && data_get($instructions, 'metadata.issuer_id') === (string) $user->getKey(),
-        ))
+                && data_get($instructions, 'metadata.issuer_id') === (string) $user->getKey()
+                && data_get($instructions, 'issuer_invoice_draft') === 'test-invoice-draft'
+                && data_get($instructions, 'issuer_invoice_drafts') === ['test-draft-1', 'test-draft-2']
+                && data_get($instructions, 'payment_details.documents.1.id') === 'doc-2'
+                && data_get($instructions, '_meta.idempotency_key') === 'test-invoice-order',
+        ), Mockery::type(PayCodeIssuanceFundingOrder::class))
         ->andReturn($result);
     app()->instance(GeneratePayCode::class, $generate);
 
@@ -1832,7 +2668,7 @@ it('contains a leased transfer amount adjustment outside spendable client funds'
         ),
     );
     $generate = Mockery::mock(GeneratePayCode::class);
-    $generate->shouldReceive('handle')->once()->andReturn($result);
+    $generate->shouldReceive('handleFunded')->once()->andReturn($result);
     app()->instance(GeneratePayCode::class, $generate);
     $job = new ResumeOnDemandPayCodeIssuanceJob($order->getKey());
 
@@ -2120,3 +2956,32 @@ function onDemandFundingIntent(
         'metadata' => ['source' => 'on_demand_issuance_test'],
     ]);
 }
+
+it('continues real issuance once after verified funding and account suspension', function (): void {
+    Queue::fake();
+    Http::preventStrayRequests();
+    enableNetbankTreasuryForTests();
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:suspension-funded-acceptance');
+    $user = actingAsTestUser(100_000);
+    $wallet = $user->wallet()->where('slug', 'platform')->sole();
+    $observation = onDemandFundingObservation(5000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5000);
+    $order = app(ReserveOnDemandIssuanceAmountLease::class)->handle(issuanceFundingOrder($user));
+    $instructions = validPayCodePayload();
+    data_set($instructions, 'cash.amount', 50);
+    data_set($instructions, 'metadata.issuer_id', (string) $user->getKey());
+    $order->forceFill(['funding_intent_id' => $intent->getKey(), 'instructions_ciphertext' => $instructions])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($intent);
+    Gate::define('x-change.manage-account-lifecycle', fn () => true);
+    app(AccountLifecycle::class)->transition($user, $user, 'suspended', 'Acceptance test');
+    $before = Voucher::query()->count();
+    $job = new ResumeOnDemandPayCodeIssuanceJob($order->getKey());
+    app()->call([$job, 'handle']);
+    app()->call([$job, 'handle']);
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued)
+        ->and($order->voucher_id)->not->toBeNull()
+        ->and(Voucher::query()->count())->toBe($before + 1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+});

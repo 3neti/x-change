@@ -16,14 +16,17 @@ use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimCompleteController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimExperienceController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimRedirectController;
+use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSettlementReviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimShareCardController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimStartController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSubmitController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSuccessPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\DemonstrationPolicySummaryController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountLifecycleController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountScenarioController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAuiDemonstrationPolicyOutcomeController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitBankAccountController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCampaignApprovalDeliveryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCampaignDisplaySessionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCampaignEndpointController;
@@ -53,11 +56,13 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCommercialPartnerDesti
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCommercialPartnerDestinationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCommercialPayCodeScenarioRunnerController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCommercialProviderCostBatchController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitContributionInvitationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitDashboardPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitDistributionWorkspacePageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitDocumentationPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitEnrollmentOfferController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitEntryPageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitEnvelopeDocumentReviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingDestinationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingInstructionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingIntentController;
@@ -74,6 +79,8 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingRequestTransfer
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingVerificationCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitInstanceKeepsakeDownloadController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitInstanceKeepsakeDownloadShowController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitIssuanceDiagnosticController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitIssuerInvoiceDraftController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitLeadCampaignScenarioRunnerController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitNetbankStandingFundingAddressController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitOnDemandIssuanceFundingOrderController;
@@ -89,6 +96,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayou
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutRetryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutSubmissionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeCollectionAttemptController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePaymentAttemptCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEngineeringPreviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEvidenceController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeExplorerPageController;
@@ -100,6 +108,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeStampController
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeTemplateStoreController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeTemplateUpdateController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeTerminalStateController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPaymentRecoveryReportsController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitProvisioningActivationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitProvisioningApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitProvisioningOfferController;
@@ -121,6 +130,9 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateFundingPr
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateInterpretController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateMutationRouteShellController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGeneratePageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceIndexController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceRecoveryController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceStatusController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReviewedFundingPayCodeClaimController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRiderArtworkPreviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRiderLibraryForgetController;
@@ -138,8 +150,17 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFun
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunExecutionController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitValueFlowPayoutRecoveryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitVoucherDetailPageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\OwnerPartnerApiClientController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionContextController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionPageController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\UploadInvitedDocumentController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\UploadParticipantDocumentController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\VerifyContributionPasswordController;
+use LBHurtado\XChange\Http\Controllers\Web\Contribution\ViewContributionDocumentController;
 use LBHurtado\XChange\Http\Controllers\Web\DashboardPageController;
+use LBHurtado\XChange\Http\Controllers\Web\DeveloperAccessPageController;
 use LBHurtado\XChange\Http\Controllers\Web\EnrollmentController;
 use LBHurtado\XChange\Http\Controllers\Web\Leads\LeadCampaignEndpointController;
 use LBHurtado\XChange\Http\Controllers\Web\Legal\AcceptAgreementController;
@@ -150,13 +171,16 @@ use LBHurtado\XChange\Http\Controllers\Web\Onboarding\InitialPinSetupController;
 use LBHurtado\XChange\Http\Controllers\Web\Onboarding\MobileVerificationChallengeController;
 use LBHurtado\XChange\Http\Controllers\Web\Onboarding\MobileVerificationPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Onboarding\MobileVerificationSubmissionController;
+use LBHurtado\XChange\Http\Controllers\Web\Operations\PaymentRecoveryController;
 use LBHurtado\XChange\Http\Controllers\Web\PayCodeCreatePageController;
 use LBHurtado\XChange\Http\Controllers\Web\PayCodeIndexPageController;
 use LBHurtado\XChange\Http\Controllers\Web\PayCodeShowPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Payment\PaymentAttemptController;
 use LBHurtado\XChange\Http\Controllers\Web\Payment\PaymentPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Payment\PaymentQrCodeDownloadController;
+use LBHurtado\XChange\Http\Controllers\Web\Payment\PaymentRecoveryReportController;
 use LBHurtado\XChange\Http\Controllers\Web\Payment\PaymentVerificationCheckController;
+use LBHurtado\XChange\Http\Controllers\Web\Payment\SharedInvoiceController;
 use LBHurtado\XChange\Http\Controllers\Web\Provisioning\ProvisioningInvitationAcceptanceController;
 use LBHurtado\XChange\Http\Controllers\Web\Provisioning\ProvisioningInvitationPageController;
 use LBHurtado\XChange\Http\Controllers\Web\PublicAnalyticsPageController;
@@ -180,6 +204,7 @@ use LBHurtado\XChange\Http\Controllers\Web\StoredValueCollectionController;
 use LBHurtado\XChange\Http\Controllers\Web\StoredValueInstrumentPageController;
 use LBHurtado\XChange\Http\Middleware\AuthorizePublicIssuanceOrderAccess;
 use LBHurtado\XChange\Http\Middleware\GuardPairedCampaignClaim;
+use LBHurtado\XChange\Http\Middleware\JournalIssuanceAttempt;
 use LBHurtado\XChange\Http\Middleware\RequireCurrentAgreementAcceptance;
 use LBHurtado\XChange\Http\Middleware\RequireVerifiedMobile;
 use LBHurtado\XChange\Http\Middleware\ShareCockpitHeaderReadModel;
@@ -210,6 +235,11 @@ Route::get('x/claim/{code}/share-card.png', ClaimShareCardController::class)
     ->name('x-change.claim.share-card');
 
 Route::middleware(['web', ShareXChangeBranding::class])->group(function (): void {
+    Route::get('docs/api', [DeveloperAccessPageController::class, 'legacy'])
+        ->name('x-change.developer-access.legacy');
+    Route::get('x/developers', DeveloperAccessPageController::class)
+        ->middleware('throttle:60,1,developer-access:')
+        ->name('x-change.developer-access.show');
     Route::get('x/pricing', PublicPricingPageController::class)
         ->middleware('throttle:60,1,public-pricing-page:')
         ->name('x-change.pricing.show');
@@ -229,6 +259,31 @@ Route::middleware(['web', ShareXChangeBranding::class])->group(function (): void
 });
 
 Route::prefix('x/operations')->middleware(['web', ShareXChangeBranding::class])->group(function (): void {
+    Route::middleware(['auth', 'can:x-change.recovery.manage'])->group(function (): void {
+        Route::get('recovery', [PaymentRecoveryController::class, 'index'])->name('x-change.operations.recovery.index');
+        Route::get('recovery/partner-reservations', [PaymentRecoveryController::class, 'partnerReservations'])
+            ->middleware('throttle:30,1')->name('x-change.operations.recovery.partner-reservation.index');
+        Route::post('recovery/partner-reservations/{reservation}/release', [PaymentRecoveryController::class, 'releasePartnerReservation'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.partner-reservation.release');
+        Route::post('recovery/partner-reservations/{reservation}/verify', [PaymentRecoveryController::class, 'verifyPartnerReservation'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.partner-reservation.verify');
+        Route::post('recovery/treasury-payouts/{outbox}/review', [PaymentRecoveryController::class, 'reviewTreasuryPayout'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.treasury-payout.review');
+        Route::post('recovery/treasury-payouts/{outbox}/investigate', [PaymentRecoveryController::class, 'investigateTreasuryPayout'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.treasury-payout.investigate');
+        Route::post('recovery/payouts/{payout}/retry', [PaymentRecoveryController::class, 'retry'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.payout.retry');
+        Route::post('recovery/reports/{reference}/review', [PaymentRecoveryController::class, 'reviewReport'])
+            ->middleware('throttle:10,1')->name('x-change.operations.recovery.report.review');
+        Route::post('recovery/payments/{review}/accounted', [PaymentRecoveryController::class, 'markAccounted'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.payment.accounted');
+        Route::post('recovery/payments/{review}/credit-excess', [PaymentRecoveryController::class, 'creditExcess'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.payment.credit-excess');
+        Route::post('recovery/payments/{review}/apply', [PaymentRecoveryController::class, 'applyPayment'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.payment.apply');
+        Route::post('recovery/payments/{review}/split', [PaymentRecoveryController::class, 'splitPayment'])
+            ->middleware('throttle:5,1')->name('x-change.operations.recovery.payment.split');
+    });
     Route::prefix('stored-value-collections')->group(function (): void {
         Route::get('/', [StoredValueCollectionController::class, 'page'])->defaults('collection_channel', 'operations')->name('x-change.operations.stored-value-collections.index');
         Route::post('/', [StoredValueCollectionController::class, 'start'])->defaults('collection_channel', 'operations')->middleware('throttle:6,1')->name('x-change.operations.stored-value-collections.store');
@@ -499,6 +554,12 @@ Route::prefix('x')->middleware([
         Route::post('integrations/{webhookConnection}/rotate', [CockpitWebhookConnectionController::class, 'rotate'])
             ->middleware('throttle:12,1')
             ->name('x-change.cockpit.integrations.rotate');
+        Route::get('account-lifecycle', [CockpitAccountLifecycleController::class, 'index'])->name('x-change.cockpit.account-lifecycle.index');
+        Route::post('account-lifecycle/{accountId}', [CockpitAccountLifecycleController::class, 'update'])->middleware('throttle:6,1')->name('x-change.cockpit.account-lifecycle.update');
+        Route::get('api-clients', [OwnerPartnerApiClientController::class, 'index'])->name('x-change.cockpit.owner-api-clients.index');
+        Route::post('api-clients', [OwnerPartnerApiClientController::class, 'store'])->middleware('throttle:6,1')->name('x-change.cockpit.owner-api-clients.store');
+        Route::post('api-clients/{client}/suspend', [OwnerPartnerApiClientController::class, 'suspend'])->middleware('throttle:6,1')->name('x-change.cockpit.owner-api-clients.suspend');
+        Route::post('api-clients/{client}/revoke', [OwnerPartnerApiClientController::class, 'revoke'])->middleware('throttle:6,1')->name('x-change.cockpit.owner-api-clients.revoke');
         Route::get('provisioning', CockpitProvisioningPageController::class)
             ->name('x-change.cockpit.provisioning.index');
         Route::post('provisioning/requests', [CockpitProvisioningRequestController::class, 'store'])
@@ -809,6 +870,10 @@ Route::prefix('x')->middleware([
         )->middleware((array) config('x-change.cockpit.account_scenario.middleware', []))
             ->name('x-change.cockpit.accounts.scenarios.funding-destinations.store');
         Route::middleware((array) config('x-change.cockpit.account_mutation_middleware', []))->group(function (): void {
+            Route::post('accounts/bank-accounts', [CockpitBankAccountController::class, 'store'])
+                ->name('x-change.cockpit.accounts.bank-accounts.store');
+            Route::patch('accounts/bank-accounts/{assignment}', [CockpitBankAccountController::class, 'update'])
+                ->whereNumber('assignment')->name('x-change.cockpit.accounts.bank-accounts.update');
             Route::patch(
                 'accounts/providers/{provider}/funding-destination',
                 CockpitFundingDestinationController::class,
@@ -917,6 +982,7 @@ Route::prefix('x')->middleware([
             'funding/reconciliations/{reconciliationRequest:reference}/approve',
             CockpitFundingReconciliationApprovalController::class,
         )->name('x-change.cockpit.funding.reconciliations.approve');
+        Route::post('quick-generate/diagnostics', CockpitIssuanceDiagnosticController::class)->middleware('throttle:12,1,issuance-diagnostics:')->name('x-change.cockpit.quick-generate.diagnostics');
         Route::get('quick-generate', CockpitQuickGeneratePageController::class)->name('x-change.cockpit.quick-generate');
         Route::post('quick-generate/interpret', CockpitQuickGenerateInterpretController::class)
             ->middleware('throttle:30,1,quick-generate-interpret:')
@@ -944,7 +1010,18 @@ Route::prefix('x')->middleware([
         )->where('reference', '[A-Za-z0-9][A-Za-z0-9._-]{5,95}')
             ->middleware('throttle:3,1')
             ->name('x-change.cockpit.instance-keepsakes.download');
-        Route::post('quick-generate', CockpitQuickGenerateMutationRouteShellController::class)->name('x-change.cockpit.quick-generate.store');
+        Route::post('quick-generate', CockpitQuickGenerateMutationRouteShellController::class)->middleware(JournalIssuanceAttempt::class)->name('x-change.cockpit.quick-generate.store');
+        Route::get('quick-generate/reserve-issuances', CockpitReserveIssuanceIndexController::class)
+            ->middleware('throttle:60,1,quick-generate-reserve-index:')
+            ->name('x-change.cockpit.quick-generate.reserve-issuances.index');
+        Route::post('quick-generate/reserve-issuances/{reference}/recover', CockpitReserveIssuanceRecoveryController::class)
+            ->middleware('throttle:6,1,quick-generate-reserve-recovery:')
+            ->name('x-change.cockpit.quick-generate.reserve-issuances.recover');
+        Route::get('quick-generate/reserve-issuances/{reference}', CockpitReserveIssuanceStatusController::class)
+            ->middleware('throttle:60,1,quick-generate-reserve-status:')
+            ->name('x-change.cockpit.quick-generate.reserve-issuances.show');
+        Route::post('quick-generate/invoice-drafts', CockpitIssuerInvoiceDraftController::class)
+            ->middleware('throttle:12,1')->name('x-change.cockpit.quick-generate.invoice-drafts.store');
         Route::get(
             'quick-generate/funding-orders/{order:reference}',
             [CockpitOnDemandIssuanceFundingOrderController::class, 'show'],
@@ -1029,6 +1106,12 @@ Route::prefix('x')->middleware([
         Route::get('diagnostics/runtime-profile', CockpitRuntimeProfilePageController::class)->name('x-change.cockpit.diagnostics.runtime-profile');
         Route::prefix('pay-codes')->group(function (): void {
             Route::get('/', CockpitPayCodeExplorerPageController::class)->name('x-change.cockpit.pay-codes.index');
+            Route::post('{code}/documents/{attachment}/review', CockpitEnvelopeDocumentReviewController::class)
+                ->whereNumber('attachment')->middleware('throttle:20,1,contribution-review:')->name('x-change.cockpit.documents.review');
+            Route::post('{code}/contribution-invitations', [CockpitContributionInvitationController::class, 'store'])
+                ->middleware('throttle:20,1,contribution-invite:')->name('x-change.cockpit.contribution-invitations.store');
+            Route::delete('{code}/contribution-invitations/{invitation}', [CockpitContributionInvitationController::class, 'destroy'])
+                ->whereNumber('invitation')->middleware('throttle:20,1,contribution-revoke:')->name('x-change.cockpit.contribution-invitations.destroy');
             Route::get('{code}/stamp/{size}/{sha256}.png', CockpitPayCodeStampController::class)
                 ->whereIn('size', ['full', 'thumbnail'])
                 ->where('sha256', '(?:[a-f0-9]{64}|current)')
@@ -1051,11 +1134,26 @@ Route::prefix('x')->middleware([
                 CockpitPayCodeCollectionAttemptController::class,
             )->middleware('throttle:6,1')
                 ->name('x-change.cockpit.pay-codes.collection-attempts.store');
+            Route::post(
+                '{code}/payment-attempts/{attempt:reference}/checks',
+                CockpitPayCodePaymentAttemptCheckController::class,
+            )->middleware((array) config('x-change.payment.attempts.public_check_middleware', []))
+                ->name('x-change.cockpit.pay-codes.payment-attempts.checks.store');
             Route::get(
                 '{code}/payment-attempts/{attempt:reference}/transactions',
                 CockpitPayCodePaymentTransactionsController::class,
             )->middleware('throttle:30,1')
                 ->name('x-change.cockpit.pay-codes.payment-transactions.index');
+            Route::get('{code}/payment-recovery-reports', [CockpitPaymentRecoveryReportsController::class, 'index'])
+                ->middleware('throttle:30,1')->name('x-change.cockpit.pay-codes.payment-recovery-reports.index');
+            Route::post('{code}/payment-recovery-reports/{reference}/review', [CockpitPaymentRecoveryReportsController::class, 'review'])
+                ->whereUlid('reference')->middleware('throttle:10,1')->name('x-change.cockpit.pay-codes.payment-recovery-reports.review');
+            Route::get('{code}/value-flow-payouts', [CockpitValueFlowPayoutRecoveryController::class, 'index'])
+                ->middleware('throttle:30,1')->name('x-change.cockpit.pay-codes.value-flow-payouts.index');
+            Route::post('{code}/value-flow-payouts/check', [CockpitValueFlowPayoutRecoveryController::class, 'check'])
+                ->middleware('throttle:5,1')->name('x-change.cockpit.pay-codes.value-flow-payouts.check');
+            Route::post('{code}/value-flow-payouts/{payout}/retry', CockpitValueFlowPayoutRecoveryController::class)
+                ->whereNumber('payout')->middleware('throttle:5,1')->name('x-change.cockpit.pay-codes.value-flow-payouts.retry');
             Route::post(
                 '{code}/payout-corrections',
                 CockpitPayCodePayoutCorrectionController::class,
@@ -1092,6 +1190,19 @@ Route::get('x/demo/policies/{outcome:reference}', DemonstrationPolicySummaryCont
 
 // Public claim routes (no auth required)
 Route::prefix('x')->middleware(['web', ShareXChangeBranding::class, GuardPairedCampaignClaim::class])->group(function (): void {
+    Route::get('contribute', ContributionPageController::class)
+        ->name('x-change.contributions.show');
+    Route::post('contributions/context', ContributionContextController::class)
+        ->middleware('throttle:30,1,contribution-context:')->name('x-change.contributions.context');
+    Route::post('contributions/password', VerifyContributionPasswordController::class)
+        ->middleware('throttle:6,1,contribution-password:')
+        ->name('x-change.contributions.password.verify');
+    Route::post('contributions/documents', UploadInvitedDocumentController::class)
+        ->middleware('throttle:12,1,contribution-upload:')->name('x-change.contributions.documents.store');
+    Route::post('contributions/documents/{attachment}', ViewContributionDocumentController::class)
+        ->whereNumber('attachment')
+        ->middleware('throttle:30,1,contribution-view:')
+        ->name('x-change.contributions.documents.show');
     Route::get('enroll/{reference}', [EnrollmentController::class, 'show'])
         ->whereUlid('reference')
         ->name('x-change.enrollment.show');
@@ -1102,6 +1213,14 @@ Route::prefix('x')->middleware(['web', ShareXChangeBranding::class, GuardPairedC
     Route::get('pay/{code}', PaymentPageController::class)
         ->middleware((array) config('x-change.payment.attempts.public_read_middleware', []))
         ->name('x-change.pay.show');
+    Route::post('pay/{code}/recovery-reports', PaymentRecoveryReportController::class)
+        ->middleware('throttle:5,10')->name('x-change.pay.recovery-reports.store');
+    Route::post('pay/{code}/documents', UploadParticipantDocumentController::class)
+        ->defaults('participant_role', 'payer')->middleware('throttle:12,1,participant-payer-upload:')->name('x-change.pay.documents.store');
+    Route::get('pay/{code}/invoice/{attachment}', SharedInvoiceController::class)
+        ->whereNumber('attachment')->middleware('throttle:30,1')->name('x-change.pay.invoice.show');
+    Route::post('claim/{code}/documents', UploadParticipantDocumentController::class)
+        ->defaults('participant_role', 'claimant')->middleware('throttle:12,1,participant-claimant-upload:')->name('x-change.claim.documents.store');
     Route::post('pay/{code}/attempts', PaymentAttemptController::class)
         ->middleware((array) config('x-change.payment.attempts.public_start_middleware', []))
         ->name('x-change.pay.attempts.store');
@@ -1130,6 +1249,10 @@ Route::prefix('x')->middleware(['web', ShareXChangeBranding::class, GuardPairedC
     Route::get('claim/{code}', ClaimPageController::class)
         ->middleware((array) config('x-change.claim.public_read_middleware', []))
         ->name('x-change.claim.show');
+    Route::get('claim/{code}/settlement-review', [ClaimSettlementReviewController::class, 'show'])
+        ->middleware('auth')->name('x-change.claim.settlement-review.show');
+    Route::post('claim/{code}/settlement-review', [ClaimSettlementReviewController::class, 'store'])
+        ->middleware('auth')->name('x-change.claim.settlement-review.store');
     Route::get('claim/{code}/authorization-required', ClaimAuthorizationRequiredController::class)
         ->middleware((array) config('x-change.claim.public_read_middleware', []))
         ->name('x-change.claim.authorization-required');

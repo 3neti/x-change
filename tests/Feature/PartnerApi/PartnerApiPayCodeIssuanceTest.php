@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Laravel\Passport\Client;
 use Laravel\Passport\Passport;
 use LBHurtado\Voucher\Models\Voucher;
+use LBHurtado\XChange\Actions\PartnerApi\CreateOwnerPartnerApiClient;
 use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
@@ -14,8 +16,11 @@ use LBHurtado\XChange\Data\IssuerData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
 use LBHurtado\XChange\Data\PayCodeLinksData;
 use LBHurtado\XChange\Data\PricingEstimateData;
+use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PartnerApiOperation;
+use LBHurtado\XChange\Models\VoucherClaim;
+use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Tests\Fakes\User;
 
 function partnerApiIssuer(array $scopes, array $mandate = []): array
@@ -57,6 +62,25 @@ function partnerApiPayCodePayload(float $amount = 100.00): array
     return $payload;
 }
 
+it('rejects invalid monetary values without an internal error', function (string $path): void {
+    partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue']);
+    $payload = partnerApiPayCodePayload();
+    data_set($payload, 'cash.amount', 1.001);
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-amount'])->assertUnprocessable();
+    data_set($payload, 'cash.amount', 1);
+    data_set($payload, 'cash.currency', 'INVALID');
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-currency'])->assertUnprocessable();
+    data_set($payload, 'cash.currency', 'PHP');
+    data_set($payload, 'cash.amount', 0);
+    $payload['voucher_type'] = 'payable';
+    $payload['target_amount'] = '999999999999999999999999999';
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-target'])->assertUnprocessable();
+    unset($payload['voucher_type'], $payload['target_amount']);
+    data_set($payload, 'cash.amount', 1);
+    $payload['count'] = PHP_INT_MAX;
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-total'])->assertUnprocessable();
+})->with(['/api/partner/v1/pay-code-estimates', '/api/partner/v1/pay-codes']);
+
 function partnerApiIssueResult(int|string $issuerId, string $externalReference): GeneratePayCodeResultData
 {
     $issuer = User::query()->findOrFail($issuerId);
@@ -96,6 +120,112 @@ function partnerApiIssueResult(int|string $issuerId, string $externalReference):
         ),
     );
 }
+
+it('enforces the per-issuance mandate on collection targets without replacing principal accounting', function (string $type, float $principal): void {
+    partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue'], ['maximum_amount_minor' => 5000]);
+    $action = Mockery::mock(EstimatePayCodeCost::class);
+    $action->shouldNotReceive('handle');
+    $this->app->instance(EstimatePayCodeCost::class, $action);
+
+    $payload = partnerApiPayCodePayload($principal);
+    $payload['voucher_type'] = $type;
+    $payload['target_amount'] = 50.01;
+
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('target_amount');
+
+    $issue = Mockery::mock(GeneratePayCode::class);
+    $issue->shouldNotReceive('handle');
+    $this->app->instance(GeneratePayCode::class, $issue);
+    $this->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'limit-test'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('target_amount');
+})->with([
+    'payable' => ['payable', 0.0],
+    'settlement' => ['settlement', 25.0],
+]);
+
+it('rejects collection targets with fractional centavos before mandate evaluation', function (): void {
+    partnerApiIssuer(['pay-codes:estimate']);
+    $payload = partnerApiPayCodePayload(0.0);
+    $payload['voucher_type'] = 'payable';
+    $payload['target_amount'] = 50.001;
+
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('target_amount');
+});
+
+it('accepts a zero principal for the v2 collect-for-settlement estimate and rejects contradictory amounts', function (): void {
+    partnerApiIssuer(['pay-codes:estimate']);
+    $action = Mockery::mock(EstimatePayCodeCost::class);
+    $action->shouldReceive('handle')->once()->with(Mockery::on(fn (array $payload): bool => (float) data_get($payload, 'cash.amount') === 0.0
+        && data_get($payload, 'execution.metadata.settlement_workflow') === 'collect_for_settlement'
+    ))->andReturn(new PricingEstimateData(currency: 'PHP', total: 5.0));
+    $this->app->instance(EstimatePayCodeCost::class, $action);
+    $payload = partnerApiPayCodePayload(0.0);
+    $payload['voucher_type'] = 'settlement';
+    $payload['target_amount'] = 100;
+    $payload['execution'] = [
+        'schema' => 'voucher.execution.v2',
+        'driver' => 'default',
+        'metadata' => ['settlement_workflow' => 'collect_for_settlement'],
+    ];
+
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertOk();
+    data_set($payload, 'cash.amount', 1);
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)
+        ->assertUnprocessable()->assertJsonValidationErrors('cash.amount');
+});
+
+it('issues and replays an account-bound zero principal settlement instruction', function (): void {
+    [$issuer] = partnerApiIssuer(['pay-codes:issue']);
+    $payload = partnerApiPayCodePayload(0.0);
+    $payload['voucher_type'] = 'settlement';
+    $payload['target_amount'] = 100;
+    $payload['execution'] = [
+        'schema' => 'voucher.execution.v2',
+        'driver' => 'default',
+        'metadata' => ['settlement_workflow' => 'collect_for_settlement'],
+    ];
+    $result = partnerApiIssueResult($issuer->getKey(), $payload['external_reference']);
+    $action = Mockery::mock(GeneratePayCode::class);
+    $action->shouldReceive('handle')->once()->with(Mockery::on(fn (array $instructions): bool => (float) data_get($instructions, 'cash.amount') === 0.0
+        && data_get($instructions, 'metadata.issuer_id') === (string) $issuer->getKey()
+        && data_get($instructions, 'execution.metadata.settlement_workflow') === 'collect_for_settlement'
+    ))->andReturn($result);
+    $this->app->instance(GeneratePayCode::class, $action);
+
+    $headers = ['Idempotency-Key' => 'settlement-zero-principal'];
+    $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)->assertCreated();
+    $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)
+        ->assertOk()->assertJsonPath('meta.idempotency.replayed', true);
+    expect(PartnerApiOperation::query()->sole()->principal_minor)->toBe(0);
+});
+
+it('persists a zero principal settlement through the real account-backed issuance action', function (): void {
+    Http::preventStrayRequests();
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:partner-settlement-test');
+    partnerApiIssuer(['pay-codes:issue', 'pay-codes:read']);
+    $payload = partnerApiPayCodePayload(0.0);
+    $payload['voucher_type'] = 'settlement';
+    $payload['target_amount'] = 100;
+    $payload['execution'] = [
+        'schema' => 'voucher.execution.v2',
+        'driver' => 'default',
+        'metadata' => ['settlement_workflow' => 'collect_for_settlement'],
+    ];
+
+    $response = $this->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'real-zero-settlement'])
+        ->assertCreated();
+    $voucher = Voucher::query()->where('code', $response->json('data.code'))->sole();
+    expect((float) data_get($voucher->metadata, 'instructions.cash.amount'))->toBe(0.0)
+        ->and((float) data_get($voucher->metadata, 'instructions.target_amount'))->toBe(100.0)
+        ->and(data_get($voucher->metadata, 'instructions.execution.metadata.settlement_workflow'))->toBe('collect_for_settlement');
+});
 
 it('estimates through the production pricing action with token-bound issuer identity', function () {
     [$issuer] = partnerApiIssuer(['pay-codes:estimate']);
@@ -144,7 +274,7 @@ it('issues idempotently and never accepts caller-controlled issuer identity', fu
         ->assertJsonPath('data.links.pay', 'https://example.test/x/pay/SARS-1234')
         ->assertJsonPath('data.links.pay_path', '/x/pay/SARS-1234')
         ->assertJsonPath('data.external_reference', $payload['external_reference'])
-        ->assertJsonPath('data.consumer_status', 'payable')
+        ->assertJsonPath('data.consumer_status', null)
         ->assertJsonPath('meta.correlation_id', 'saras-run-001')
         ->assertJsonPath('meta.idempotency.replayed', false);
 
@@ -162,6 +292,65 @@ it('issues idempotently and never accepts caller-controlled issuer identity', fu
     $this->postJson('/api/partner/v1/pay-codes', $impersonation, ['Idempotency-Key' => 'saras-issue-002'])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('metadata.issuer_id');
+});
+
+it('reports a disburse-then-collect voucher as pending until its principal is disbursed', function (): void {
+    [$issuer] = partnerApiIssuer(['pay-codes:issue', 'pay-codes:read']);
+    $payload = partnerApiPayCodePayload(50);
+    $payload['voucher_type'] = 'settlement';
+    $payload['target_amount'] = 60;
+    $payload['rules'] = ['settlement_mode' => 'disburse_then_repay', 'min_payment' => 30, 'max_payment' => 30];
+    $payload['execution'] = ['schema' => 'voucher.execution.v2', 'driver' => 'default'];
+    $result = partnerApiIssueResult($issuer->getKey(), (string) $payload['external_reference']);
+    $voucher = Voucher::query()->findOrFail($result->voucher_id);
+    $voucher->voucher_type = 'settlement';
+    $voucher->target_amount = 60;
+    $metadata = $voucher->metadata;
+    data_set($metadata, 'instructions.voucher_type', 'settlement');
+    data_set($metadata, 'instructions.target_amount', 60);
+    data_set($metadata, 'instructions.rules', $payload['rules']);
+    $voucher->metadata = $metadata;
+    $voucher->save();
+    $action = Mockery::mock(GeneratePayCode::class);
+    $action->shouldReceive('handle')->once()->andReturn($result);
+    $this->app->instance(GeneratePayCode::class, $action);
+
+    $this->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'settlement-stage'])
+        ->assertCreated()->assertJsonPath('data.consumer_status', 'pending');
+    $this->getJson('/api/partner/v1/pay-codes/'.$voucher->code)
+        ->assertOk()->assertJsonPath('data.consumer_status', 'pending')
+        ->assertJsonPath('data.collection_state.next_action', 'claim');
+
+    VoucherClaim::query()->create([
+        'voucher_id' => $voucher->id, 'claim_number' => 1, 'claim_type' => 'withdraw',
+        'status' => 'pending', 'requested_amount_minor' => 5000, 'currency' => 'PHP',
+        'idempotency_key' => 'settlement-stage-claim',
+    ]);
+    $this->getJson('/api/partner/v1/pay-codes/'.$voucher->code)
+        ->assertOk()->assertJsonPath('data.consumer_status', 'pending')
+        ->assertJsonPath('data.collection_state.next_action', 'none');
+
+    $voucher->forceFill(['redeemed_at' => now()])->save();
+    $payout = DisbursementReconciliation::query()->create([
+        'voucher_id' => $voucher->id, 'voucher_code' => $voucher->code, 'claim_type' => 'withdraw',
+        'provider' => 'netbank', 'provider_reference' => 'settlement-principal',
+        'status' => 'pending', 'internal_status' => 'recorded', 'amount' => 50, 'currency' => 'PHP',
+        'provider_transaction_id' => 'bank-123',
+        'meta' => ['provider_response' => ['received' => true, 'status' => 'pending']],
+    ]);
+    $this->getJson('/api/partner/v1/pay-codes/'.$voucher->code)
+        ->assertOk()->assertJsonPath('data.consumer_status', 'payable')
+        ->assertJsonPath('data.collection_state.next_action', 'pay');
+
+    $payout->update(['status' => 'failed']);
+    $this->getJson('/api/partner/v1/pay-codes/'.$voucher->code)
+        ->assertOk()->assertJsonPath('data.consumer_status', 'pending')
+        ->assertJsonPath('data.collection_state.next_action', 'none');
+
+    $voucher->update(['expires_at' => now()->subMinute()]);
+    $this->getJson('/api/partner/v1/pay-codes/'.$voucher->code)
+        ->assertOk()->assertJsonPath('data.consumer_status', 'expired')
+        ->assertJsonPath('data.collection_state.next_action', 'none');
 });
 
 it('enforces the append-only daily principal ceiling before issuance', function () {
@@ -274,4 +463,85 @@ it('requires an idempotency key and the exact OAuth scope', function () {
     $this->postJson('/api/partner/v1/pay-codes', partnerApiPayCodePayload())
         ->assertUnprocessable()
         ->assertJsonValidationErrors('_partner.idempotency_key');
+});
+
+it('issues and replays an actual pay code for a simulated partner account', function (): void {
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:partner-api-simulation');
+    [$issuer] = partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue', 'pay-codes:read', 'pay-codes:cancel']);
+    $payload = [
+        'external_reference' => 'documented-example-001',
+        'cash' => ['amount' => 100, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']],
+        'inputs' => ['fields' => []],
+        'feedback' => ['mobile' => null],
+        'rider' => ['message' => null],
+        'count' => 1,
+    ];
+    $headers = ['Idempotency-Key' => 'simulated-real-issuance'];
+
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertSuccessful();
+    $issued = $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)->assertCreated();
+    $code = $issued->json('data.code');
+    expect($code)->toBeString()->not->toBeEmpty();
+    $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)
+        ->assertOk()->assertJsonPath('data.code', $code)->assertJsonPath('meta.idempotency.replayed', true);
+    $this->getJson('/api/partner/v1/pay-codes/'.$code)->assertOk();
+    $payload['cash']['amount'] = 101;
+    $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)->assertStatus(409);
+    $this->postJson('/api/partner/v1/pay-codes/'.$code.'/cancellation', ['reason' => 'Simulation complete'], ['Idempotency-Key' => 'simulated-cancellation'])->assertOk();
+});
+
+it('obtains a real OAuth token and issues a pay code against simulated funds', function (): void {
+    $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    expect($key)->not->toBeFalse();
+    openssl_pkey_export($key, $privateKey);
+    $details = openssl_pkey_get_details($key);
+    config()->set('passport.private_key', $privateKey);
+    config()->set('passport.public_key', $details['key']);
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:partner-oauth-simulation');
+    $issuer = User::query()->create(['name' => 'Test Issuer', 'email' => 'oauth-'.str()->uuid().'@example.test', 'password' => Hash::make('test-password')]);
+    fundTestUserWallet($issuer);
+    $credential = app(CreatePartnerApiClient::class)->handle(
+        name: 'OAuth Simulation', issuer: $issuer, scopes: ['capabilities:read', 'pay-codes:estimate', 'pay-codes:issue', 'pay-codes:read', 'pay-codes:cancel'],
+    );
+    $token = $this->postJson('/oauth/token', [
+        'grant_type' => 'client_credentials', 'client_id' => $credential->client_id,
+        'client_secret' => $credential->client_secret, 'scope' => implode(' ', $credential->scopes),
+    ])->assertOk()->json('access_token');
+    expect($token)->toBeString()->not->toBeEmpty();
+    $this->withToken($token)->getJson('/api/partner/v1/capabilities')->assertOk();
+    $payload = [
+        'external_reference' => 'oauth-simulation-001', 'cash' => ['amount' => 100, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']],
+        'inputs' => ['fields' => []], 'feedback' => ['mobile' => null], 'rider' => ['message' => null], 'count' => 1,
+    ];
+    $this->withToken($token)->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertOk();
+    $response = $this->withToken($token)->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'oauth-simulation-001'])->assertCreated();
+    $code = $response->json('data.code');
+    $this->withToken($token)->getJson('/api/partner/v1/pay-codes/'.$code)->assertOk();
+    $this->withToken($token)->postJson('/api/partner/v1/pay-codes/'.$code.'/cancellation', ['reason' => 'Simulation complete'], ['Idempotency-Key' => 'oauth-cancel-001'])->assertOk();
+});
+
+it('uses owner-created credentials to estimate and issue with simulated funds', function (): void {
+    $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    openssl_pkey_export($key, $privateKey);
+    $details = openssl_pkey_get_details($key);
+    config()->set('passport.private_key', $privateKey);
+    config()->set('passport.public_key', $details['key']);
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:owner-oauth-simulation');
+    $system = User::query()->create(['name' => 'System', 'email' => 'owner-oauth-system@example.test', 'password' => 'password']);
+    config()->set('account.system_user.candidates', ['x-change' => ['model' => User::class, 'identifier' => $system->email, 'identifier_column' => 'email']]);
+    $owner = User::query()->create(['name' => 'Owner', 'email' => 'owner-oauth@example.test', 'password' => 'password']);
+    fundTestUserWallet($owner);
+    $credential = app(CreateOwnerPartnerApiClient::class)->handle($owner, 'Owner simulation', ['capabilities:read', 'pay-codes:estimate', 'pay-codes:issue', 'pay-codes:read'], []);
+    $token = $this->postJson('/oauth/token', ['grant_type' => 'client_credentials', 'client_id' => $credential->client_id, 'client_secret' => $credential->client_secret, 'scope' => implode(' ', $credential->scopes)])->assertOk()->json('access_token');
+    $payload = ['external_reference' => 'owner-oauth-simulation', 'cash' => ['amount' => 100, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']], 'inputs' => ['fields' => []], 'feedback' => ['mobile' => null], 'rider' => ['message' => null], 'count' => 1];
+    $this->withToken($token)->getJson('/api/partner/v1/capabilities')->assertOk();
+    $this->withToken($token)->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertOk();
+    $response = $this->withToken($token)->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'owner-oauth-simulation'])->assertCreated();
+    $this->withToken($token)->getJson('/api/partner/v1/pay-codes/'.$response->json('data.code'))->assertOk();
 });

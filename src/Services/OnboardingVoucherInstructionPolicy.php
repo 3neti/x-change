@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services;
 
 use Illuminate\Support\Arr;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use LBHurtado\Voucher\Data\ExecutionInstructionData;
 
@@ -31,6 +32,15 @@ final class OnboardingVoucherInstructionPolicy
 
         $this->assertCompatibleExecutionDriver($input);
 
+        if ((float) data_get($input, 'cash.amount', 0) > 0
+            && is_array(data_get($input, 'claim'))
+            && array_key_exists('default_outcome', $input['claim'])
+            && data_get($input, 'claim.default_outcome') !== 'account_funding') {
+            throw ValidationException::withMessages([
+                'claim.default_outcome' => 'Funded invitations must use the Account Funds outcome.',
+            ]);
+        }
+
         $requiresOtp = $this->requiresOtp($input);
         $requiredFields = ['name', 'email', 'mobile'];
 
@@ -52,7 +62,8 @@ final class OnboardingVoucherInstructionPolicy
                 ->values()
                 ->all(),
         );
-        Arr::set($input, 'execution.schema', ExecutionInstructionData::SCHEMA);
+        Arr::set($input, 'execution.schema', data_get($input, 'execution.schema') === ExecutionInstructionData::SCHEMA_V2
+            ? ExecutionInstructionData::SCHEMA_V2 : ExecutionInstructionData::SCHEMA);
         Arr::set($input, 'execution.driver', self::ExecutionDriver);
         Arr::set($input, 'execution.metadata.onboarding', [
             'workflow_key' => self::WorkflowKey,

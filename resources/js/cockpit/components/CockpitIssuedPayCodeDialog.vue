@@ -18,6 +18,8 @@ import type {
     RiderStampPreview,
     RiderStampPreviewSource,
 } from '../riderStampPreview';
+import type { CockpitPosPaymentAttempt } from '../types';
+import { store as checkPaymentAttempt } from '@/routes/x-change/cockpit/pay-codes/payment-attempts/checks';
 import CockpitPayCodeCanvas from './CockpitPayCodeCanvas.vue';
 import CockpitExpandedStampQr from './CockpitExpandedStampQr.vue';
 import CockpitPayCodeShareCard from './CockpitPayCodeShareCard.vue';
@@ -98,6 +100,10 @@ const expandedQrMode = ref<'direct_claim' | 'claim_entry'>('direct_claim');
 const paymentQr = ref<string | null>(null);
 const paymentQrStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle');
 const paymentQrMessage = ref('');
+const paymentAttempt = ref<CockpitPosPaymentAttempt | null>(null);
+const paymentCheckBusy = ref(false);
+const paymentCheckMessage = ref('');
+const shareCardFailed = ref(false);
 const loadedPaymentCode = ref<string | null>(null);
 let returnFocus: HTMLElement | null = null;
 let qrTriggerTestId: string | null = null;
@@ -144,6 +150,7 @@ const normalizedShareCardUrl = computed<string | null>(() => {
 
     return value ? value : null;
 });
+watch(normalizedShareCardUrl, () => { shareCardFailed.value = false; });
 const formattedAmount = computed<string>(() => {
     const amount = Number(props.amount);
 
@@ -207,6 +214,8 @@ async function loadPaymentQr(): Promise<void> {
 
     paymentQrStatus.value = 'loading';
     paymentQrMessage.value = '';
+    paymentAttempt.value = null;
+    paymentCheckMessage.value = '';
 
     try {
         const response = await fetch(props.collectionAttemptUrl, {
@@ -227,11 +236,12 @@ async function loadPaymentQr(): Promise<void> {
             'qr_code',
             'base64_payload',
         ]);
+        const attempt = nestedRecord(body, ['attempt']) as CockpitPosPaymentAttempt | null;
         const mimeType =
             nestedString(body, ['attempt', 'qr_code', 'mime_type']) ??
             'image/png';
 
-        if (!response.ok || !payload) {
+        if (!response.ok || !payload || attempt === null) {
             throw new Error('Payment QR unavailable');
         }
 
@@ -239,11 +249,58 @@ async function loadPaymentQr(): Promise<void> {
             ? payload
             : `data:${mimeType};base64,${payload}`;
         loadedPaymentCode.value = normalizedCode.value;
+        paymentAttempt.value = attempt;
         paymentQrStatus.value = 'ready';
     } catch {
         paymentQrStatus.value = 'failed';
         paymentQrMessage.value =
             'Payment QR is temporarily unavailable. The public payment page remains available.';
+    }
+}
+
+async function checkPayment(): Promise<void> {
+    if (
+        paymentAttempt.value === null ||
+        !paymentAttempt.value.can_check ||
+        paymentCheckBusy.value
+    ) {
+        return;
+    }
+
+    paymentCheckBusy.value = true;
+    paymentCheckMessage.value = 'Checking payment…';
+
+    try {
+        const response = await fetch(
+            checkPaymentAttempt({
+                code: normalizedCode.value,
+                attempt: paymentAttempt.value.reference,
+            }).url,
+            {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...csrfHeader(),
+                },
+            },
+        );
+        const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+        const attempt = nestedRecord(body, ['attempt']) as CockpitPosPaymentAttempt | null;
+
+        if (!response.ok || attempt === null) {
+            throw new Error('Payment check unavailable');
+        }
+
+        paymentAttempt.value = attempt;
+        paymentCheckMessage.value =
+            nestedString(body, ['message']) ?? 'Payment check completed.';
+    } catch {
+        paymentCheckMessage.value =
+            'Payment check is temporarily unavailable. Automatic checking continues.';
+    } finally {
+        paymentCheckBusy.value = false;
     }
 }
 
@@ -271,6 +328,25 @@ function nestedString(
 
     return typeof current === 'string' && current.trim() !== ''
         ? current.trim()
+        : null;
+}
+
+function nestedRecord(
+    value: Record<string, unknown>,
+    path: string[],
+): Record<string, unknown> | null {
+    let current: unknown = value;
+
+    for (const key of path) {
+        if (typeof current !== 'object' || current === null) {
+            return null;
+        }
+
+        current = (current as Record<string, unknown>)[key];
+    }
+
+    return typeof current === 'object' && current !== null
+        ? (current as Record<string, unknown>)
         : null;
 }
 
@@ -453,7 +529,7 @@ function handleEscape(): void {
                         </template>
                     </CockpitExpandedStampQr>
                     <div
-                        v-else-if="normalizedShareCardUrl"
+                        v-else-if="normalizedShareCardUrl && !shareCardFailed"
                         class="rounded-3xl border border-slate-200 bg-slate-100/80 p-3 shadow-inner dark:border-slate-800 dark:bg-slate-900/80"
                         data-testid="cockpit-issued-pay-code-artifact"
                     >
@@ -486,6 +562,7 @@ function handleEscape(): void {
                                 height="630"
                                 loading="eager"
                                 decoding="async"
+                                @error="shareCardFailed = true"
                                 data-testid="cockpit-issued-pay-code-artifact-image"
                             />
                             <span
@@ -504,6 +581,7 @@ function handleEscape(): void {
                             height="630"
                             loading="eager"
                             decoding="async"
+                            @error="shareCardFailed = true"
                             data-testid="cockpit-issued-pay-code-artifact-image"
                         />
                     </div>
@@ -585,6 +663,29 @@ function handleEscape(): void {
                                 data-testid="cockpit-issued-pay-code-payment-error"
                             >
                                 {{ paymentQrMessage }}
+                            </p>
+                            <button
+                                v-if="paymentAttempt?.can_check"
+                                type="button"
+                                :disabled="paymentCheckBusy"
+                                class="mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-sky-700 px-3 text-xs font-semibold text-white transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+                                data-testid="cockpit-issued-pay-code-check-payment"
+                                @click="checkPayment"
+                            >
+                                <LoaderCircle
+                                    v-if="paymentCheckBusy"
+                                    class="size-3.5 animate-spin"
+                                    aria-hidden="true"
+                                />
+                                {{ paymentCheckBusy ? 'Checking payment…' : 'Check payment' }}
+                            </button>
+                            <p
+                                v-if="paymentCheckMessage"
+                                class="mt-2 text-xs leading-5 text-sky-900 dark:text-sky-100"
+                                role="status"
+                                data-testid="cockpit-issued-pay-code-payment-check-status"
+                            >
+                                {{ paymentCheckMessage }}
                             </p>
                             <a
                                 v-if="paymentUrl"

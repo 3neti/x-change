@@ -172,6 +172,7 @@ describe('Cockpit Quick Generate POS mode', () => {
                         amount_minor: 5075,
                         currency: 'PHP',
                         expires_at: '2026-08-27T04:00:00Z',
+                        can_check: true,
                         qr_code: {
                             mime_type: 'image/png',
                             base64_payload: 'POSQR',
@@ -247,6 +248,9 @@ describe('Cockpit Quick Generate POS mode', () => {
                 .get('[data-testid="cockpit-pos-payment-qr"]')
                 .attributes('src'),
         ).toBe('data:image/png;base64,POSQR');
+        expect(
+            wrapper.find('[data-testid="cockpit-pos-check-payment"]').exists(),
+        ).toBe(true);
         expect(wrapper.get('[data-testid="cockpit-pos-sale-reference"]').text()).toContain('POS-20260827');
         expect(wrapper.get('[data-testid="cockpit-pos-issued-order-reference"]').text()).toContain('ORDER-2048');
         expect(wrapper.get('[data-testid="cockpit-pos-issued-purpose"]').text()).toBe('Merienda');
@@ -303,6 +307,86 @@ describe('Cockpit Quick Generate POS mode', () => {
         ).toBe('');
         expect(
             wrapper.find('[data-testid="cockpit-pos-payment-qr"]').exists(),
+        ).toBe(false);
+    });
+
+    it('checks a POS QR payment without waiting for the background poll', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    result: {
+                        code: 'POS-CHECK',
+                        links: {
+                            collection_attempt:
+                                '/x/cockpit/pay-codes/POS-CHECK/collection-attempts',
+                            payment: '/x/pay/POS-CHECK',
+                        },
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    attempt: {
+                        reference: '01POSCHECK',
+                        status: 'awaiting_payment',
+                        provider: 'netbank',
+                        amount_minor: 5000,
+                        currency: 'PHP',
+                        expires_at: null,
+                        can_check: true,
+                        qr_code: {
+                            mime_type: 'image/png',
+                            base64_payload: 'POSCHECKQR',
+                            qr_mode: 'dynamic',
+                            transaction_type: 'P2M',
+                            embedded_amount: true,
+                        },
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    attempt: {
+                        reference: '01POSCHECK',
+                        status: 'settled',
+                        provider: 'netbank',
+                        amount_minor: 5000,
+                        currency: 'PHP',
+                        expires_at: null,
+                        can_check: false,
+                        qr_code: null,
+                    },
+                    message: 'Payment confirmed.',
+                }),
+            });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const wrapper = mount(CockpitQuickGeneratePosPanel, {
+            props: { mutationContract },
+        });
+
+        await wrapper.get('[data-testid="cockpit-pos-amount"]').setValue('50');
+        await wrapper
+            .get('[data-testid="cockpit-pos-generate"]')
+            .trigger('submit');
+        await flushPromises();
+        await wrapper
+            .get('[data-testid="cockpit-pos-check-payment"]')
+            .trigger('click');
+        await flushPromises();
+
+        expect(fetchMock.mock.calls[2][0]).toBe(
+            '/x/cockpit/pay-codes/POS-CHECK/payment-attempts/01POSCHECK/checks',
+        );
+        expect(
+            wrapper.get('[data-testid="cockpit-pos-payment-check-status"]').text(),
+        ).toBe('Payment confirmed.');
+        expect(
+            wrapper.find('[data-testid="cockpit-pos-check-payment"]').exists(),
         ).toBe(false);
     });
 

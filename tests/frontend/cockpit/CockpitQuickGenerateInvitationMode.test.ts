@@ -22,48 +22,16 @@ function quickGenerateEngineeringPreview(
 }
 
 describe('Cockpit Quick Generate Invitation mode', () => {
-    it('selects the visible issue action from an accessible split-button menu', async () => {
-        const wrapper = mount(CockpitQuickGenerateSubmitPanel, {
-            props: { templates: cockpitQuickGenerateTemplates },
-            attachTo: document.body,
-        });
-        const menu = wrapper.get(
-            '[data-testid="cockpit-quick-generate-issue-action-menu"]',
-        );
-        const toggle = wrapper.get(
-            '[data-testid="cockpit-quick-generate-issue-action-toggle"]',
-        );
-        const invitation = wrapper.get(
-            '[data-testid="cockpit-quick-generate-mode-invitation"]',
-        );
-
-        expect(toggle.attributes('aria-label')).toBe('Choose issue action');
-        expect(
-            wrapper
-                .get(
-                    '[data-testid="cockpit-quick-generate-issue-action-options"]',
-                )
-                .attributes('role'),
-        ).toBe('menu');
-        expect(invitation.attributes('role')).toBe('menuitemradio');
-
-        await toggle.trigger('click');
-        expect((menu.element as HTMLDetailsElement).open).toBe(true);
-
+    it('selects issuance type separately from the final action', async () => {
+        const wrapper = mount(CockpitQuickGenerateSubmitPanel, { props: { templates: cockpitQuickGenerateTemplates } });
+        const invitation = wrapper.get('[data-testid="cockpit-quick-generate-mode-invitation"]');
+        const payCode = wrapper.get('[data-testid="cockpit-quick-generate-mode-paycode"]');
+        expect(payCode.attributes('aria-pressed')).toBe('true');
         await invitation.trigger('click');
-        expect((menu.element as HTMLDetailsElement).open).toBe(false);
-        expect(invitation.attributes('aria-checked')).toBe('true');
-        expect(
-            wrapper
-                .get('[data-testid="cockpit-quick-generate-submit-button"]')
-                .attributes('aria-label'),
-        ).toBe('Issue Invitation');
-
-        await toggle.trigger('click');
-        await menu.trigger('keydown', { key: 'Escape' });
-        expect((menu.element as HTMLDetailsElement).open).toBe(false);
-
-        wrapper.unmount();
+        expect(invitation.attributes('aria-pressed')).toBe('true');
+        expect(wrapper.get('[data-testid="cockpit-quick-generate-submit-button"]').attributes('aria-label')).toBe('Issue Invitation');
+        await payCode.trigger('click');
+        expect(payCode.attributes('aria-pressed')).toBe('true');
     });
 
     it('is visible near the Order header without expanding any collapsed section', () => {
@@ -74,7 +42,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
             '[data-testid="cockpit-quick-generate-order-card"]',
         );
         const modeControl = orderCard.get(
-            '[data-testid="cockpit-quick-generate-mode-control"]',
+            '[data-testid="cockpit-quick-generate-issuance-type"]',
         );
 
         expect(
@@ -84,13 +52,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 )
                 .attributes('aria-expanded'),
         ).toBe('false');
-        expect(
-            orderCard
-                .get(
-                    '[data-testid="cockpit-quick-generate-order-options-panel"]',
-                )
-                .attributes('style'),
-        ).toContain('display: none');
+        expect(orderCard.find('[data-testid="cockpit-quick-generate-order-options-panel"]').exists()).toBe(false);
         expect(
             orderCard
                 .findAll(':scope > details')
@@ -150,6 +112,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 .get('[data-testid="cockpit-quick-generate-submit-button"]')
                 .text(),
         ).toContain('Issue Invitation');
+        expect(quickGenerateEngineeringPreview(invitation).claim.default_outcome).toBe('account_funding');
     });
 
     it('keeps the ordinary Issuance entry in Pay Code mode when the last instructions were an invitation', () => {
@@ -212,6 +175,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 .text(),
         ).toContain('Issue Invitation');
         expect(quickGenerateEngineeringPreview(wrapper).onboarding).toBe(true);
+        expect(quickGenerateEngineeringPreview(wrapper).claim.default_outcome).toBe('account_funding');
     });
 
     it('emits onboarding:true and locks name/email/mobile/otp only when Invitation mode is selected', async () => {
@@ -228,6 +192,8 @@ describe('Cockpit Quick Generate Invitation mode', () => {
 
         preview = quickGenerateEngineeringPreview(wrapper);
         expect(preview.onboarding).toBe(true);
+        expect(preview.claim.default_outcome).toBe('account_funding');
+        expect(preview.claim.outcomes).toEqual([{ key: 'account_funding', pricing_profile: 'account-funding-v1' }]);
         expect(preview.inputs.fields).toEqual(
             expect.arrayContaining(['mobile', 'email', 'name', 'otp']),
         );
@@ -285,6 +251,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
             .get('[data-testid="cockpit-quick-generate-mode-invitation"]')
             .trigger('click');
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
@@ -295,6 +262,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 .attributes('aria-pressed'),
         ).toBe('true');
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-repeat-last"]')
             .trigger('click');
@@ -305,6 +273,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 .attributes('aria-pressed'),
         ).toBe('true');
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-choose-template"]')
             .trigger('click');
@@ -348,6 +317,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
                 .attributes('aria-pressed'),
         ).toBe('true');
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-choose-template"]')
             .trigger('click');
@@ -378,12 +348,14 @@ describe('Cockpit Quick Generate Invitation mode', () => {
         await wrapper
             .get('[data-testid="cockpit-quick-generate-mode-invitation"]')
             .trigger('click');
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-mode-paycode"]')
             .trigger('click');
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
 
         // omits onboarding from the payload.
         const preview = quickGenerateEngineeringPreview(wrapper);
@@ -422,12 +394,14 @@ describe('Cockpit Quick Generate Invitation mode', () => {
         await wrapper
             .get('[data-testid="cockpit-quick-generate-mode-invitation"]')
             .trigger('click');
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-mode-paycode"]')
             .trigger('click');
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
 
         for (const field of ['name', 'email', 'mobile', 'otp']) {
             await wrapper
@@ -461,6 +435,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
         await wrapper
             .get('[data-testid="cockpit-quick-generate-mode-invitation"]')
             .trigger('click');
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
@@ -535,7 +510,7 @@ describe('Cockpit Quick Generate Invitation mode', () => {
             props: { templates: cockpitQuickGenerateTemplates },
         });
         const modeControl = wrapper.get(
-            '[data-testid="cockpit-quick-generate-mode-control"]',
+            '[data-testid="cockpit-quick-generate-issuance-type"]',
         );
         const payCodeButton = modeControl.get(
             '[data-testid="cockpit-quick-generate-mode-paycode"]',

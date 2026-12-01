@@ -12,12 +12,14 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Cache;
 use LBHurtado\XChange\Models\VoucherEventDelivery;
+use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Services\Execution\VoucherEventDelivery as DeliveryService;
 use Throwable;
 
 final class DeliverVoucherEvent implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
+    use HasSafeQueueTags;
     use InteractsWithQueue;
     use Queueable;
 
@@ -41,18 +43,6 @@ final class DeliverVoucherEvent implements ShouldBeUnique, ShouldQueue
     public function uniqueVia(): Repository
     {
         return Cache::store((string) config('x-change.execution_events.lock_store', 'database'));
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function tags(): array
-    {
-        return [
-            'package:x-change',
-            'lane:'.app(\LBHurtado\XChange\Queue\QueueTopologyManifest::class)->laneFor(self::class),
-            'job:'.class_basename(self::class),
-        ];
     }
 
     public function handle(DeliveryService $delivery): void

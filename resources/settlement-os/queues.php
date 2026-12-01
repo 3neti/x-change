@@ -9,22 +9,29 @@ use LBHurtado\XChange\Jobs\Campaigns\DispatchCampaignFeedbackJob;
 use LBHurtado\XChange\Jobs\Campaigns\SendDemonstrationPolicySummaryJob;
 use LBHurtado\XChange\Jobs\Checkout\LinkSettledCheckoutContactJob;
 use LBHurtado\XChange\Jobs\Commercial\ReconcilePartnerCommissionPayoutBatchJob;
+use LBHurtado\XChange\Jobs\Execution\DeliverVoucherEvent;
 use LBHurtado\XChange\Jobs\Feedback\DeliverQueuedFeedbackSmsJob;
 use LBHurtado\XChange\Jobs\Funding\PayApprovedFundingRequestJob;
+use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingWebhookReceiptJob;
+use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Jobs\Onboarding\SendPublicAutoRegistrationSmsJob;
 use LBHurtado\XChange\Jobs\Payment\DeliverPartnerPaymentEvent;
 use LBHurtado\XChange\Jobs\Payment\MonitorPaymentAttemptJob;
 use LBHurtado\XChange\Jobs\Payment\ProcessSettledPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\QueueIssuedPayCodeSmsJob;
+use LBHurtado\XChange\Jobs\Payment\ReconcileValueFlowPayoutJob;
 use LBHurtado\XChange\Jobs\Payment\RecoverSettledPayerIdentityJob;
+use LBHurtado\XChange\Jobs\Payment\VerifyAdditionalQrPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Jobs\Provisioning\DeliverProvisioningOfferJob;
 use LBHurtado\XChange\Jobs\Redemption\DispatchVoucherRedemptionFeedbackJob;
-use LBHurtado\XChange\Jobs\Execution\DeliverVoucherEvent;
+use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
+use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveReturnJob;
+use LBHurtado\XChange\Jobs\Reserve\PrepareReserveReturnJob;
 use LBHurtado\XChange\Jobs\SubmitValueFlowPayout;
 
 return [
@@ -51,10 +58,13 @@ return [
                     'configuration_key' => 'x-change.commercial.operations.queue',
                 ],
                 PayApprovedFundingRequestJob::class => [],
+                ReconcileBankTransferFundingRequestJob::class => [],
                 SyncStandingFundingAddressJob::class => [],
                 VerifyFundingIntentJob::class => [],
                 VerifyFundingWebhookReceiptJob::class => [],
                 MonitorPaymentAttemptJob::class => [],
+                ReconcileValueFlowPayoutJob::class => [],
+                VerifyAdditionalQrPaymentJob::class => [],
                 VerifyPaymentAttemptJob::class => [],
                 SubmitValueFlowPayout::class => [],
             ],
@@ -115,9 +125,44 @@ return [
                 DeliverPartnerPaymentEvent::class => [
                     'configuration_key' => 'x-change.partner_api.payment_events.queue',
                 ],
+            ],
+        ],
+        'voucher-events' => [
+            'queue' => 'voucher-events',
+            'criticality' => 'integration',
+            'ordering' => 'subject-serialized',
+            'idempotency_required' => true,
+            'durable_recovery_required' => true,
+            'explicit_commissioning' => true,
+            'recommended' => [
+                'timeout' => 30,
+                'tries' => 1,
+                'backoff' => [30, 120, 300, 900],
+                'max_processes' => 1,
+            ],
+            'tags' => ['package:x-change', 'lane:voucher-events'],
+            'jobs' => [
                 DeliverVoucherEvent::class => [
                     'configuration_key' => 'x-change.execution_events.queue',
                 ],
+            ],
+        ],
+        'machine-sales' => [
+            'queue' => 'x-change-machine-sales',
+            'criticality' => 'integration',
+            'ordering' => 'subject-serialized',
+            'idempotency_required' => true,
+            'durable_recovery_required' => true,
+            'explicit_commissioning' => true,
+            'recommended' => [
+                'timeout' => 30,
+                'tries' => 0,
+                'backoff' => [30, 120, 300, 900],
+                'max_processes' => 1,
+            ],
+            'tags' => ['package:x-change', 'lane:machine-sales'],
+            'jobs' => [
+                DeliverMachineSaleAuthorizationJob::class => [],
             ],
         ],
         'issuance' => [
@@ -135,11 +180,20 @@ return [
             ],
             'tags' => ['package:x-change', 'lane:issuance'],
             'jobs' => [
+                AdvanceReserveIssuanceJob::class => [
+                    'configuration_key' => 'x-change.reserve_transfer.queue',
+                ],
+                AdvanceReserveReturnJob::class => [
+                    'configuration_key' => 'x-change.reserve_transfer.queue',
+                ],
                 LinkSettledCheckoutContactJob::class => [
                     'configuration_key' => 'x-change.issuance_funding.on_demand.queue',
                 ],
                 ResumeOnDemandPayCodeIssuanceJob::class => [
                     'configuration_key' => 'x-change.issuance_funding.on_demand.queue',
+                ],
+                PrepareReserveReturnJob::class => [
+                    'configuration_key' => 'x-change.reserve_transfer.queue',
                 ],
             ],
         ],

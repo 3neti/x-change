@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PaymentPage from '../../resources/js/pages/x-change/claim/Payment.vue';
 
@@ -36,6 +36,83 @@ const pendingPayment = {
 };
 
 describe('PaymentPage', () => {
+    it('warns a payer when a payment from the current session needs review', () => {
+        const wrapper = mount(PaymentPage, { props: { payment: { ...pendingPayment, session_payment_review: true, can_create_attempt: false } } });
+        expect(wrapper.get('[data-testid="payer-transaction-review"]').text()).toContain('Please do not pay again');
+        expect(wrapper.find('[data-testid="payer-create-qr"]').exists()).toBe(false);
+        wrapper.unmount();
+    });
+    it('opens the report in recovery mode without enabling a new payment', () => {
+        const wrapper = mount(PaymentPage, { props: { payment: { ...pendingPayment, repayment_mode: true, repayment_ready: true, recovery_mode: true, can_create_attempt: false } } });
+        expect(wrapper.find('[data-testid="payer-recovery-report"] form').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="payer-create-qr"]').attributes('disabled')).toBeDefined();
+        wrapper.unmount();
+    });
+    it('lets a payer submit a lost-session report without selecting an attempt', async () => {
+        const send = vi.fn().mockResolvedValue({ ok: true });
+        vi.stubGlobal('fetch', send);
+        const wrapper = mount(PaymentPage, { props: { payment: pendingPayment } });
+        await wrapper.get('[data-testid="payer-recovery-report"] button').trigger('click');
+        const fields = wrapper.findAll('[data-testid="payer-recovery-report"] input');
+        await fields[0].setValue('TX-123');
+        await fields[1].setValue('50');
+        await fields[2].setValue('2026-11-03T12:00');
+        await wrapper.get('[data-testid="payer-recovery-report"] form').trigger('submit');
+        await flushPromises();
+        expect(send).toHaveBeenCalledWith('/x/pay/PAY-1234/recovery-reports', expect.objectContaining({ method: 'POST', body: expect.stringContaining('"amount_minor":5000') }));
+        expect(wrapper.get('[role="status"]').text()).toContain('Do not pay again');
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+    });
+    it('explains that a fallback credit did not pay the Pay Code', () => {
+        const payment = { ...pendingPayment, can_create_attempt: false, attempt: { reference: 'FALLBACK', status: 'credited_to_client_funds',
+            provider: 'netbank', amount_minor: 7500, currency: 'PHP', expires_at: null,
+            last_checked_at: null, can_check: false, qr_code: null } };
+        const wrapper = mount(PaymentPage, { props: { payment } });
+        expect(wrapper.get('[data-testid="payer-fallback-credit"]').text()).toContain('not applied to this Pay Code');
+        expect(wrapper.get('[data-testid="payer-fallback-credit"]').text()).toContain('do not pay again');
+        expect(wrapper.find('[data-testid="payer-qr-ph-artifact"]').exists()).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('warns an already-paying customer when a QR expires and continues reconciliation updates', () => {
+        const payment = { ...pendingPayment, attempt: { reference: 'EXPIRED', status: 'expired',
+            provider: 'netbank', amount_minor: 7500, currency: 'PHP', expires_at: null,
+            last_checked_at: null, can_check: false, late_reconciliation_active: true, qr_code: null } };
+        const wrapper = mount(PaymentPage, { props: { payment } });
+
+        expect(wrapper.get('[data-testid="payer-payment-review"]').text()).toContain('If you already paid, do not pay again');
+        expect(wrapper.text()).not.toContain('The provider did not return a usable QR image');
+        expect(wrapper.text()).not.toContain('Scan with any QR Ph app');
+        expect(wrapper.find('[data-testid="payer-check-status"]').exists()).toBe(false);
+        expect(usePoll).toHaveBeenCalledWith(5000, expect.any(Object), { autoStart: true, mode: 'rest' });
+        wrapper.unmount();
+    });
+
+    it('shows an unscannable QR illustration without polling or submitting', () => {
+        const payment = { ...pendingPayment, attempt: { reference: 'PREVIEW', status: 'awaiting_payment',
+            provider: 'netbank', amount_minor: 10000, currency: 'PHP', expires_at: null,
+            last_checked_at: null, can_check: false, qr_code: null } };
+        const wrapper = mount(PaymentPage, { props: { payment, previewMode: true, previewStage: 'payment-qr' } });
+        expect(wrapper.find('[data-testid="payer-preview-notice"]').exists()).toBe(false);
+        expect(wrapper.get('[data-testid="payer-preview-qr"]').text()).toContain('not scannable');
+        expect(wrapper.find('[data-testid="payer-qr-ph-artifact"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="payer-invoice-step"]').exists()).toBe(true);
+        expect(usePoll).toHaveBeenCalledWith(5000, expect.any(Object), { autoStart: false, mode: 'rest' });
+        expect(routerPost).not.toHaveBeenCalled();
+        wrapper.unmount();
+    });
+
+    it('keeps the payment preview read-only and does not guess payer fees', async () => {
+        const wrapper = mount(PaymentPage, { props: { payment: pendingPayment, previewMode: true, previewFeePending: true } });
+        expect(wrapper.text()).toContain('Calculated at payment');
+        expect(usePoll).toHaveBeenCalledWith(5000, expect.any(Object), { autoStart: false, mode: 'rest' });
+        await wrapper.get('[data-testid="payer-method-qr"]').trigger('click');
+        await wrapper.get('[data-testid="payer-create-qr"]').trigger('click');
+        expect(routerPost).not.toHaveBeenCalled();
+        wrapper.unmount();
+    });
+
     it('keeps polling delivery after full repayment and stops once delivered', async () => {
         const receipt = { pay_code: 'PAY-1234', amount_paid_minor: 10000, currency: 'PHP', completed_at: null,
             payments: [{ collection_number: 1, amount_paid_minor: 10000, provider: 'netbank', receipt_reference: 'R1', completed_at: null,

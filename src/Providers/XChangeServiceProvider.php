@@ -37,18 +37,22 @@ use LBHurtado\Contact\Models\Contact;
 use LBHurtado\EmiCore\Contracts\DeploymentConnectionContributor;
 use LBHurtado\EmiCore\Contracts\DeploymentEnvironmentContributor;
 use LBHurtado\EmiCore\Contracts\PayoutProvider;
+use LBHurtado\EmiCore\Contracts\PendingPayoutOtpStore;
+use LBHurtado\EmiCore\Contracts\PhilippineLocalityDataset;
+use LBHurtado\EmiCore\Contracts\ProviderWalletResolver;
 use LBHurtado\EmiCore\Contracts\SettlementProviderRegistryContract;
-use LBHurtado\EmiPaynamicsConstellation\Contracts\PendingOtpStore;
+use LBHurtado\EmiCore\Services\JsonPhilippineLocalityDataset;
+use LBHurtado\FormHandlerDocument\Contracts\DocumentAccess;
+use LBHurtado\FormHandlerDocument\Events\DocumentSubmitted;
 use LBHurtado\FormHandlerOtp\Contracts\OtpChallengeGateway;
 use LBHurtado\FormHandlerOtp\Services\TxtcmdrOtpChallengeGateway;
 use LBHurtado\FormHandlerOtp\Services\UnavailableOtpChallengeGateway;
 use LBHurtado\Onboarding\Contracts\ContactUserProvisionerContract;
 use LBHurtado\Onboarding\Support\OnboardingGuard;
-use LBHurtado\PaymentGateway\Adapters\NetbankPayoutProvider;
-use LBHurtado\PaymentGateway\Contracts\WalletProxy;
-use LBHurtado\PaymentGateway\Funding\NetbankReusableFundingAddressProvider;
 use LBHurtado\SettlementEnvelope\Contracts\WorkflowCatalog;
+use LBHurtado\SettlementEnvelope\Events\AttachmentReviewed;
 use LBHurtado\SettlementEnvelope\Services\DriverService;
+use LBHurtado\SettlementEnvelope\Services\DriverSourceRegistry;
 use LBHurtado\SettlementEnvelope\Services\WorkflowConnectionReadiness;
 use LBHurtado\SettlementEnvelope\Services\YamlWorkflowCatalog;
 use LBHurtado\Voucher\Contracts\PayableCollectionExecutionGateway;
@@ -56,6 +60,7 @@ use LBHurtado\Voucher\Contracts\SettlementEnvelopeExecutionGateway;
 use LBHurtado\Voucher\Contracts\StoredValueExecutionGateway;
 use LBHurtado\Voucher\Events\VoucherDisbursementFailed;
 use LBHurtado\Voucher\Events\VoucherDisbursementSucceeded;
+use LBHurtado\Voucher\Pipelines\RedeemedVoucher\DisburseCash;
 use LBHurtado\Voucher\Services\ExecutionDriverRegistry;
 use LBHurtado\Wallet\Contracts\SystemUserResolverContract;
 use LBHurtado\Wallet\Services\SystemUserResolverService;
@@ -88,6 +93,8 @@ use LBHurtado\XChange\Console\Commands\Checkout\BackfillPublicCheckoutsCommand;
 use LBHurtado\XChange\Console\Commands\Checkout\ManageCheckoutViewerLinkCommand;
 use LBHurtado\XChange\Console\Commands\Claim\ClaimWalkthroughCommand;
 use LBHurtado\XChange\Console\Commands\Claim\DeliverClaimValidationJournalCommand;
+use LBHurtado\XChange\Console\Commands\Claim\DeliverTreasuryPayoutOutboxCommand;
+use LBHurtado\XChange\Console\Commands\Claim\DeliverV2EvidenceJournalCommand;
 use LBHurtado\XChange\Console\Commands\Claim\LoadPayCodeRedemptionCompletionContextCommand;
 use LBHurtado\XChange\Console\Commands\Claim\PreparePayCodeRedemptionFlowCommand;
 use LBHurtado\XChange\Console\Commands\Claim\SnapshotRiderSplashArtworkCommand;
@@ -100,6 +107,7 @@ use LBHurtado\XChange\Console\Commands\Cockpit\ValidateLinkPreviewDriversCommand
 use LBHurtado\XChange\Console\Commands\Commercial\ApprovePartnerCommissionPayoutBatchCommand;
 use LBHurtado\XChange\Console\Commands\Commercial\AuthorizeCommercialOperatorCommand;
 use LBHurtado\XChange\Console\Commands\Commercial\CommercialGovernanceStatusCommand;
+use LBHurtado\XChange\Console\Commands\Commercial\CommissionDocumentPricingCommand;
 use LBHurtado\XChange\Console\Commands\Commercial\ProvisionCommercialBaselinesCommand;
 use LBHurtado\XChange\Console\Commands\Commercial\ProvisionCommercialPrincipalCommand;
 use LBHurtado\XChange\Console\Commands\Commercial\ProvisionPublicIssuanceEscrowPrincipalCommand;
@@ -145,6 +153,8 @@ use LBHurtado\XChange\Console\Commands\Funding\ProcessStandingFundingRuntimeOutb
 use LBHurtado\XChange\Console\Commands\Funding\PromoteStandingFundingRuntimeCommand;
 use LBHurtado\XChange\Console\Commands\Funding\QuarantineStandingFundingAddressCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileAmbiguousStandingFundingCommand;
+use LBHurtado\XChange\Console\Commands\Funding\ReconcileOpenBankTransferFundingRequestsCommand;
+use LBHurtado\XChange\Console\Commands\Funding\ReconcileDedicatedNetbankFundingReceiptCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReleaseStandingFundingStaleLeaseCommand;
 use LBHurtado\XChange\Console\Commands\Funding\RepairStandingFundingAddressBindingEffectiveAtCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ResumeStandingFundingCanaryCommand;
@@ -187,6 +197,7 @@ use LBHurtado\XChange\Console\Commands\Provisioning\ProvisionCommissioningSeatsC
 use LBHurtado\XChange\Console\Commands\PublishXChangeCommand;
 use LBHurtado\XChange\Console\Commands\ReconcilePendingDisbursementsCommand;
 use LBHurtado\XChange\Console\Commands\RefreshCommissioningReleaseCommand;
+use LBHurtado\XChange\Console\Commands\Reserve\DispatchReserveIssuancesCommand;
 use LBHurtado\XChange\Console\Commands\Revenue\CollectRevenueCommand;
 use LBHurtado\XChange\Console\Commands\Revenue\ShowPendingRevenueCommand;
 use LBHurtado\XChange\Console\Commands\Settlement\EvaluateSettlementEnvelopeCommand;
@@ -223,6 +234,7 @@ use LBHurtado\XChange\Contracts\AccountBalanceReadModelContract;
 use LBHurtado\XChange\Contracts\AccountProvisioningContract;
 use LBHurtado\XChange\Contracts\AppendableEventStoreContract;
 use LBHurtado\XChange\Contracts\ApprovalWorkflowContract;
+use LBHurtado\XChange\Contracts\BankingAccountSelectorContract;
 use LBHurtado\XChange\Contracts\CampaignAutomaticDemonstrationResponderContract;
 use LBHurtado\XChange\Contracts\CampaignBankTransferDispatcherContract;
 use LBHurtado\XChange\Contracts\CampaignBankTransferStatusCheckerContract;
@@ -390,6 +402,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Leads\LeadCampaignEndpointController;
 use LBHurtado\XChange\Http\Middleware\EnsureXChangeIsCommissioned;
 use LBHurtado\XChange\Http\Middleware\RequireInitialPinSetup;
 use LBHurtado\XChange\Http\Responses\MobileFirstRegisterResponse;
+use LBHurtado\XChange\Lifecycle\Runners\Support\RecoverySimulationPayoutProvider;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleScenarioRepository;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleUserModelResolver;
 use LBHurtado\XChange\Listeners\HandleConfirmedDisbursement;
@@ -403,12 +416,17 @@ use LBHurtado\XChange\Listeners\RecordSuccessfulVoucherDisbursement;
 use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Services\Affiliation\XJournalAffiliationEventSink;
 use LBHurtado\XChange\Services\ApiResponseFactory;
+use LBHurtado\XChange\Services\Banking\DefaultBankingAccountSelector;
 use LBHurtado\XChange\Services\Base64PngClaimUrlQrRenderer;
 use LBHurtado\XChange\Services\CacheClaimApprovalWorkflowStore;
 use LBHurtado\XChange\Services\Campaigns\NetbankCampaignBankTransferDispatcher;
 use LBHurtado\XChange\Services\Campaigns\NetbankCampaignBankTransferStatusChecker;
 use LBHurtado\XChange\Services\Campaigns\NullCampaignBankTransferDispatcher;
 use LBHurtado\XChange\Services\Campaigns\NullCampaignBankTransferStatusChecker;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentAccess;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentEnvelopeBridge;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentEvidence;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentReviewSync;
 use LBHurtado\XChange\Services\Claim\ClaimViewerResolver;
 use LBHurtado\XChange\Services\Claim\DefaultClaimShareCardUrlResolver;
 use LBHurtado\XChange\Services\Claim\DefaultClaimSurfaceResolver;
@@ -420,6 +438,7 @@ use LBHurtado\XChange\Services\Claim\DefaultRiderStampRecipientResolver;
 use LBHurtado\XChange\Services\Claim\GdRiderStampClaimShareCardRenderer;
 use LBHurtado\XChange\Services\Claim\RiderStampClaimShareMetadataResolver;
 use LBHurtado\XChange\Services\Claim\StoredRiderStampClaimShareCardRenderer;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityScope;
 use LBHurtado\XChange\Services\Cockpit\CampaignWorkflowDraftEditor;
 use LBHurtado\XChange\Services\Cockpit\CockpitPayCodeDetailProjection;
 use LBHurtado\XChange\Services\Cockpit\ConfiguredCampaignWorkflowAccess;
@@ -473,6 +492,7 @@ use LBHurtado\XChange\Services\Configuration\DeploymentProfileCatalog;
 use LBHurtado\XChange\Services\Configuration\DeploymentTreasuryConnectionConfiguration;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
 use LBHurtado\XChange\Services\ConfigVendorRegistry;
+use LBHurtado\XChange\Services\CoordinateLocalityLookup;
 use LBHurtado\XChange\Services\DefaultApprovalWorkflowService;
 use LBHurtado\XChange\Services\DefaultClaimApprovalExecutionService;
 use LBHurtado\XChange\Services\DefaultClaimApprovalInitiationService;
@@ -511,6 +531,7 @@ use LBHurtado\XChange\Services\EventLifecycleService;
 use LBHurtado\XChange\Services\Execution\AuthenticatedStoredValueHolderAuthority;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
 use LBHurtado\XChange\Services\Execution\CollectionStoredValueDestinationAuthority;
+use LBHurtado\XChange\Services\Execution\DeferredLegacyDisbursement;
 use LBHurtado\XChange\Services\Execution\ExecutionAwarePostRedemptionGate;
 use LBHurtado\XChange\Services\Execution\ExecutionResultHandoffPipeline;
 use LBHurtado\XChange\Services\Execution\LifecycleExecutionCashDisbursementPoller;
@@ -524,6 +545,7 @@ use LBHurtado\XChange\Services\Execution\WalletPayableCollectionExecutionGateway
 use LBHurtado\XChange\Services\Execution\WalletStoredValueExecutionGateway;
 use LBHurtado\XChange\Services\Execution\XChangeLiveCashExecutionDriver;
 use LBHurtado\XChange\Services\Execution\XChangeSettlementEnvelopeExecutionGateway;
+use LBHurtado\XChange\Services\FallbackPhilippineLocalityDataset;
 use LBHurtado\XChange\Services\Feedback\QueuedEngageSparkSmsFeedbackChannelDriver;
 use LBHurtado\XChange\Services\Feedback\XJournalFeedbackDeliveryWriter;
 use LBHurtado\XChange\Services\Funding\BavixFundingAccountCredit;
@@ -535,6 +557,7 @@ use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Funding\QrPhSimulatorFundingProviderAdapter;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Funding\StandingFundingRuntimeChannel;
+use LBHurtado\XChange\Services\GeoLiteLocalityLookup;
 use LBHurtado\XChange\Services\InstructionBackedPricingService;
 use LBHurtado\XChange\Services\Keepsake\Contributors\AccountSnapshotKeepsakeContributor;
 use LBHurtado\XChange\Services\Keepsake\Contributors\ClaimEvidenceKeepsakeContributor;
@@ -635,6 +658,42 @@ class XChangeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->bind(
+            \LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract::class,
+            \LBHurtado\XChange\Services\MachineSale\UnavailableMachineSaleAuthorizationDelivery::class,
+        );
+        $this->app->bind(DocumentAccess::class, ClaimDocumentAccess::class);
+        $this->app->scoped(ClaimDocumentEvidence::class);
+        $this->app->scoped(ClaimPayoutLocalityScope::class);
+        $this->app->bind(GeoLiteLocalityLookup::class, fn () => new GeoLiteLocalityLookup(
+            (string) config('x-change.payout_locality.geolite_database_path', ''),
+            (int) config('x-change.payout_locality.geolite_max_age_days', 30),
+        ));
+        $this->app->bind(CoordinateLocalityLookup::class, function () {
+            $endpoint = (string) config('x-change.payout_locality.coordinate_endpoint', '');
+            $key = (string) config('x-change.payout_locality.coordinate_api_key', '');
+
+            if ($endpoint === '' && $key === '') {
+                $endpoint = (string) config('location-handler.opencage_endpoint', '');
+                $key = (string) config('location-handler.opencage_api_key', '');
+            }
+
+            return new CoordinateLocalityLookup($endpoint, $key);
+        });
+        $this->app->bind(PhilippineLocalityDataset::class, function () {
+            $path = config('x-change.payout_locality.dataset_path');
+            if (is_string($path) && $path !== '') {
+                try {
+                    $dataset = new JsonPhilippineLocalityDataset($path);
+                    if ($dataset->candidates() !== []) {
+                        return $dataset;
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
+            return new FallbackPhilippineLocalityDataset;
+        });
         $this->app->singleton(CommercialProductRevenueReconciliation::class);
         $this->app->singleton(CommercialProductRevenueShadowReconciler::class);
         $this->app->singleton(CommercialProductRevenueBridgePlan::class);
@@ -897,11 +956,6 @@ class XChangeServiceProvider extends ServiceProvider
             fn ($app) => new FundingProviderAdapterRegistry(
                 $app->tagged('emi.funding-provider-adapters'),
             ),
-        );
-        $this->app->singleton(NetbankReusableFundingAddressProvider::class);
-        $this->app->tag(
-            NetbankReusableFundingAddressProvider::class,
-            'emi.standing-funding-address-providers',
         );
         $this->app->singleton(
             StandingFundingAddressProviderRegistry::class,
@@ -1357,7 +1411,7 @@ class XChangeServiceProvider extends ServiceProvider
 
         $this->app->bind(PricingServiceContract::class, InstructionBackedPricingService::class);
 
-        $this->app->bind(WalletProxy::class, function ($app) {
+        $this->app->bind(ProviderWalletResolver::class, function ($app) {
             $service = config(
                 'x-change.payout.wallet_proxy',
                 SystemWalletProxy::class
@@ -1395,9 +1449,12 @@ class XChangeServiceProvider extends ServiceProvider
         $this->app->bind(UserLifecycleServiceContract::class, UserLifecycleService::class);
 
         $this->app->singleton(PayoutProvider::class, function ($app) {
+            if (config('x-change.recovery_simulation.enabled', false)) {
+                return $app->make(RecoverySimulationPayoutProvider::class);
+            }
             $provider = config(
                 'x-change.payout.provider',
-                NetbankPayoutProvider::class
+                'netbank'
             );
 
             return $app->make($app->make(PayoutProviderResolver::class)->resolve($provider));
@@ -1722,7 +1779,7 @@ class XChangeServiceProvider extends ServiceProvider
 
         $this->app->singleton(SettlementCollectionGate::class);
 
-        $this->app->bind(PendingOtpStore::class, ClaimApprovalPendingOtpStore::class);
+        $this->app->bind(PendingPayoutOtpStore::class, ClaimApprovalPendingOtpStore::class);
 
         $this->app->singleton(
             ClaimApprovalStatusResolver::class,
@@ -1774,7 +1831,21 @@ class XChangeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Event::listen(
+            DocumentSubmitted::class,
+            [ClaimDocumentEnvelopeBridge::class, 'handle'],
+        );
+        Event::listen(
+            AttachmentReviewed::class,
+            [ClaimDocumentReviewSync::class, 'handle'],
+        );
+        if ($this->app->bound(DriverSourceRegistry::class)) {
+            $this->app->make(DriverSourceRegistry::class)
+                ->register('x-change-documents', dirname(__DIR__, 2).'/resources/envelope-drivers');
+        }
         $this->bootStoredValueCollectorGate();
+        $this->bootAccountLifecycleGates();
+        $this->bootSettlementReviewSentinel();
         $stampCollection = InstalledVersions::getInstallPath('3neti/x-stamp-designs');
         if ($stampCollection !== null) {
             $this->publishes([
@@ -1808,6 +1879,8 @@ class XChangeServiceProvider extends ServiceProvider
         $this->bootPartnerApiRateLimiter();
         $this->bootFundingVerificationSchedule();
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('x-change:claim:deliver-treasury-payouts --limit=100')
+                ->name('x-change:claim:deliver-treasury-payouts')->everyMinute()->onOneServer()->withoutOverlapping(5);
             $schedule
                 ->command('xchange:funding:dispatch-issuance-retries --limit=100')
                 ->everyMinute()
@@ -1827,6 +1900,8 @@ class XChangeServiceProvider extends ServiceProvider
 
         if ($this->app->runningInConsole()) {
             $this->commands([
+                DispatchReserveIssuancesCommand::class,
+                DeliverTreasuryPayoutOutboxCommand::class,
                 DeliverPartnerPaymentEventsCommand::class,
                 CleanupLegacyEventIndexCommand::class,
                 PreviewCommissioningManifestCommand::class,
@@ -1866,6 +1941,7 @@ class XChangeServiceProvider extends ServiceProvider
                 MigrateStandingFundingAddressBindingCommand::class,
                 VerifyFundingRequestBackingCommand::class,
                 VerifyOpenFundingIntentsCommand::class,
+                ReconcileOpenBankTransferFundingRequestsCommand::class,
                 VerifyOpenPaymentAttemptsCommand::class,
                 MonitorOpenPaymentAttemptsCommand::class,
                 ResumeVerifiedPaymentAttemptsCommand::class,
@@ -1881,6 +1957,7 @@ class XChangeServiceProvider extends ServiceProvider
                 QuarantineStandingFundingAddressCommand::class,
                 ReleaseStandingFundingStaleLeaseCommand::class,
                 ReconcileAmbiguousStandingFundingCommand::class,
+                ReconcileDedicatedNetbankFundingReceiptCommand::class,
                 RetryStandingFundingAddressCommand::class,
                 ReplaySettledPaymentPipelineCommand::class,
                 ProcessStandingFundingRuntimeOutboxCommand::class,
@@ -1898,6 +1975,7 @@ class XChangeServiceProvider extends ServiceProvider
                 ExpireProvisioningOffersCommand::class,
                 DeliverVoucherSliceExecutionJournalCommand::class,
                 DeliverClaimValidationJournalCommand::class,
+                DeliverV2EvidenceJournalCommand::class,
                 DeliverStoredValueAuditJournalCommand::class,
                 BackfillStoredValueAuditCommand::class,
                 ReconcileStoredValueAuditCommand::class,
@@ -1918,6 +1996,7 @@ class XChangeServiceProvider extends ServiceProvider
                 AttestCommercialAccountingCommand::class,
                 AuthorizeTreasuryOperatorCommand::class,
                 AuthorizeCommercialOperatorCommand::class,
+                CommissionDocumentPricingCommand::class,
                 ApprovePartnerCommissionPayoutBatchCommand::class,
                 CommercialGovernanceStatusCommand::class,
                 ProvisionCommercialBaselinesCommand::class,
@@ -2018,6 +2097,36 @@ class XChangeServiceProvider extends ServiceProvider
         });
     }
 
+    protected function bootAccountLifecycleGates(): void
+    {
+        $allowed = static function (Model $user): bool {
+            $model = config('auth.providers.users.model');
+
+            return is_string($model) && $user instanceof $model && $user->exists
+                && in_array((string) $user->getKey(), array_map('strval', (array) config('x-change.account_lifecycle.operator_ids', [])), true);
+        };
+
+        foreach (['x-change.view-account-lifecycle', 'x-change.manage-account-lifecycle'] as $ability) {
+            if (! Gate::has($ability)) {
+                Gate::define($ability, $allowed);
+            }
+        }
+    }
+
+    protected function bootSettlementReviewSentinel(): void
+    {
+        if (Gate::has('x-change.settlement.verify-amount')) {
+            return;
+        }
+
+        Gate::define('x-change.settlement.verify-amount', static function (Model $user): bool {
+            $model = config('auth.providers.users.model');
+
+            return app()->environment(['local', 'testing'])
+                && is_string($model) && $user instanceof $model && $user->exists;
+        });
+    }
+
     protected function bootInitialPinSetupGuard(): void
     {
         if (! $this->mobileFirstAuthEnabled()) {
@@ -2034,7 +2143,16 @@ class XChangeServiceProvider extends ServiceProvider
     {
         $pipeline = (array) config('voucher-pipeline.post-redemption', []);
 
+        $pipeline = array_map(
+            fn ($step) => $step === DisburseCash::class
+                ? DeferredLegacyDisbursement::class
+                : $step,
+            $pipeline,
+        );
+
         if (in_array(ExecutionAwarePostRedemptionGate::class, $pipeline, true)) {
+            config()->set('voucher-pipeline.post-redemption', $pipeline);
+
             return;
         }
 
@@ -2056,6 +2174,13 @@ class XChangeServiceProvider extends ServiceProvider
 
     protected function bootFundingVerificationRateLimiter(): void
     {
+        RateLimiter::for('x-change-provider-verification', function (object $job): Limit {
+            return Limit::perMinute(max(1, min(
+                (int) config('x-change.funding.verification_provider_rate_limit_per_minute', 30),
+                (int) config('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 30),
+            )))->by(strtolower(trim((string) data_get($job, 'providerCode', 'unknown'))));
+        });
+
         RateLimiter::for('x-change-funding-verification', function (object $job): Limit {
             return Limit::perMinute(max(
                 1,
@@ -2152,6 +2277,13 @@ class XChangeServiceProvider extends ServiceProvider
 
     protected function bootFundingVerificationSchedule(): void
     {
+        if ((bool) config('x-change.reserve_transfer.enabled', false)) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+                $schedule->command('xchange:reserve:dispatch-issuances --limit=100')
+                    ->name('xchange:reserve:dispatch-issuances')->everyMinute()->onOneServer()->withoutOverlapping(5);
+            });
+        }
+
         if ((bool) config('x-change.issuance_funding.on_demand.expiry.scheduled_enabled', true)) {
             $batchSize = max(
                 1,
@@ -2209,6 +2341,11 @@ class XChangeServiceProvider extends ServiceProvider
                 ->everyMinute()
                 ->onOneServer()
                 ->withoutOverlapping(5);
+        });
+
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('x-change:v2:deliver-evidence --limit=100')
+                ->name('x-change:v2:deliver-evidence')->everyMinute()->onOneServer()->withoutOverlapping(5);
         });
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
@@ -2312,7 +2449,7 @@ class XChangeServiceProvider extends ServiceProvider
 
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
                 $schedule
-                    ->command("xchange:reconcile:pending --limit={$batchSize}")
+                    ->command("xchange:reconcile:pending --exclude-manual-review --limit={$batchSize}")
                     ->name('xchange:reconcile:pending')
                     ->everyMinute()
                     ->onOneServer()
@@ -2330,6 +2467,28 @@ class XChangeServiceProvider extends ServiceProvider
                 $schedule
                     ->command("xchange:funding:verify-open --provider=netbank --limit={$batchSize}")
                     ->name('xchange:funding:verify-open:netbank')
+                    ->everyMinute()
+                    ->onOneServer()
+                    ->withoutOverlapping(5);
+            });
+        }
+
+        if ((bool) config(
+            'x-change.funding.requests.bank_transfer.scheduled_reconciliation_enabled',
+            true,
+        )) {
+            $batchSize = max(
+                1,
+                (int) config(
+                    'x-change.funding.requests.bank_transfer.scheduled_reconciliation_batch_size',
+                    100,
+                ),
+            );
+
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
+                $schedule
+                    ->command("xchange:funding:reconcile-bank-transfers --limit={$batchSize}")
+                    ->name('xchange:funding:reconcile-bank-transfers')
                     ->everyMinute()
                     ->onOneServer()
                     ->withoutOverlapping(5);
@@ -2590,6 +2749,13 @@ class XChangeServiceProvider extends ServiceProvider
 
     protected function registerFundingDestinationResolver(): void
     {
+        if (! $this->app->bound(BankingAccountSelectorContract::class)) {
+            $this->app->singleton(
+                BankingAccountSelectorContract::class,
+                DefaultBankingAccountSelector::class,
+            );
+        }
+
         if (! $this->app->bound('x-change.services.funding_destination_resolver')) {
             $this->app->singleton('x-change.services.funding_destination_resolver', function ($app) {
                 return $app->make(DefaultFundingDestinationResolver::class);

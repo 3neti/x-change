@@ -1,7 +1,7 @@
-import { config, flushPromises, mount } from '@vue/test-utils';
+import { config, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
 import { router, usePage } from '@inertiajs/vue3';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import CockpitDiagnosticsDisclosure from '../../../resources/js/cockpit/components/CockpitDiagnosticsDisclosure.vue';
 import CockpitGenerateActionPanel from '../../../resources/js/cockpit/components/CockpitGenerateActionPanel.vue';
 import CockpitIssuanceBoundaryPanel from '../../../resources/js/cockpit/components/CockpitIssuanceBoundaryPanel.vue';
@@ -27,6 +27,8 @@ import {
     cockpitRuntimeInputs,
 } from '../../../resources/js/cockpit/quickGenerateDefaults';
 import { resolveRiderStampPreview } from '../../../resources/js/cockpit/riderStampPreview';
+
+enableAutoUnmount(afterEach);
 
 vi.mock('@inertiajs/vue3', () => ({
     Link: {
@@ -81,6 +83,16 @@ async function showStamp(wrapper: VueWrapper): Promise<void> {
 }
 
 describe('Cockpit Quick Generate foundation', () => {
+    it('shows the selected issuing bank account outside the Pay Code cards', () => {
+        const wrapper = mount(QuickGenerate, {
+            props: { issuance_bank_account: { name: 'Example Corp', number: '991100001234', mode: 'dedicated' } },
+        });
+        const account = wrapper.get('[data-testid="issuance-bank-account"]');
+        expect(account.text()).toContain('Example Corp');
+        expect(account.text()).toContain('991100001234');
+        expect(account.text()).toContain('Manage accounts');
+    });
+
     it('updates the Stamp expiration and requirements from the Order', async () => {
         const wrapper = mount(CockpitQuickGenerateSubmitPanel, {
             props: { templates: cockpitQuickGenerateTemplates },
@@ -187,6 +199,7 @@ describe('Cockpit Quick Generate foundation', () => {
             },
         });
 
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const editor = wrapper.get(
             '[data-testid="cockpit-feedback-destination-editor"]',
         );
@@ -240,11 +253,7 @@ describe('Cockpit Quick Generate foundation', () => {
 
         expect(amountInput.element).toBe(document.activeElement);
         expect(amountInput.element.value).toBe('');
-        expect(
-            wrapper
-                .get('[data-testid="cockpit-quick-generate-start-blank"]')
-                .attributes('aria-pressed'),
-        ).toBe('true');
+        expect(wrapper.get('[data-testid="cockpit-quick-generate-current-template"]').text()).toContain('Blank Pay Code');
         expect(amountInput.classes()).toContain('h-12');
         expect(recipientInput.classes()).toContain('h-12');
         expect(
@@ -276,9 +285,6 @@ describe('Cockpit Quick Generate foundation', () => {
         const toggle = wrapper.get(
             '[data-testid="cockpit-quick-generate-order-options-toggle"]',
         );
-        const panel = wrapper.get(
-            '[data-testid="cockpit-quick-generate-order-options-panel"]',
-        );
         const orderFields = wrapper.get(
             '[data-testid="cockpit-quick-generate-order-fields"]',
         );
@@ -292,7 +298,7 @@ describe('Cockpit Quick Generate foundation', () => {
         expect(toggle.attributes('aria-label')).toBe(
             'Options. Default configuration.',
         );
-        expect(panel.attributes('style')).toContain('display: none');
+        expect(wrapper.find('[data-testid="cockpit-quick-generate-order-options-panel"]').exists()).toBe(false);
         expect(
             orderFields
                 .find('[data-testid="cockpit-claim-requirements-control"]')
@@ -300,6 +306,7 @@ describe('Cockpit Quick Generate foundation', () => {
         ).toBe(false);
 
         await toggle.trigger('click');
+        const panel = wrapper.get('[data-testid="cockpit-quick-generate-order-options-panel"]');
 
         expect(toggle.attributes('aria-expanded')).toBe('true');
         expect(panel.attributes('style') ?? '').not.toContain('display: none');
@@ -445,7 +452,7 @@ describe('Cockpit Quick Generate foundation', () => {
         );
     });
 
-    it('keeps Amount beside the longer issue action and aligns cost with Value Flow', () => {
+    it('places purpose first and keeps the final action with its cost', () => {
         const wrapper = mount(CockpitQuickGenerateSubmitPanel, {
             props: {
                 templates: cockpitQuickGenerateTemplates,
@@ -498,86 +505,19 @@ describe('Cockpit Quick Generate foundation', () => {
         expect(orderCard.text()).not.toContain(
             'Set the value, payee, and purpose.',
         );
-        expect(amountActionRow.element.contains(issuanceMode.element)).toBe(
-            true,
-        );
-        expect(amountActionRow.element.contains(valueFlow.element)).toBe(true);
-        expect(amountActionRow.element.contains(estimatedCost.element)).toBe(
-            true,
-        );
-        expect(amountActionRow.classes()).toContain(
-            'grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]',
-        );
-        expect(amountActionRow.classes()).toContain(
-            'sm:grid-cols-[minmax(0,18rem)_minmax(0,18rem)]',
-        );
-        expect(amountActionRow.classes()).toContain('justify-start');
-        expect(orderFields.classes()).toContain(
-            'sm:grid-cols-[minmax(0,18rem)_minmax(0,18rem)]',
-        );
-        expect(amountPicker?.classList.contains('max-w-72')).toBe(true);
-        expect(amountPicker?.classList.contains('col-start-1')).toBe(true);
-        expect(amountPicker?.classList.contains('row-start-1')).toBe(true);
-        expect(valueFlow.classes()).toContain('col-start-2');
-        expect(valueFlow.classes()).toContain('row-start-2');
-        const valueFlowRow = valueFlow.get(
-            '[data-testid="cockpit-quick-generate-value-flow-row"]',
-        );
-        expect(valueFlow.get('legend').classes()).toContain('sr-only');
-        expect(valueFlowRow.classes()).toContain('flex');
-        expect(valueFlowRow.classes()).toContain('flex-nowrap');
-        expect(valueFlowRow.classes()).toContain('items-center');
-        expect(valueFlowRow.classes()).toContain('gap-1');
-        expect(
-            valueFlow.get(
-                '[data-testid="cockpit-quick-generate-voucher-type"]',
-            ).classes(),
-        ).toEqual(expect.arrayContaining(['rounded-md', 'p-px']));
-        const redeemableOption = valueFlow.get(
-            '[data-testid="cockpit-quick-generate-voucher-type-redeemable"] span',
-        );
-        expect(redeemableOption.classes()).toEqual(
-            expect.arrayContaining([
-                'min-h-6',
-                'overflow-hidden',
-                'text-[0.5625rem]',
-                'sm:text-[0.625rem]',
-            ]),
-        );
-        expect(redeemableOption.classes()).not.toContain('min-h-7');
-        expect(
-            valueFlowRow.element.contains(
-                valueFlow.get(
-                    '[data-testid="cockpit-quick-generate-value-flow-label"]',
-                ).element,
-            ),
-        ).toBe(true);
-        expect(
-            valueFlowRow.element.contains(
-                valueFlow.get(
-                    '[data-testid="cockpit-quick-generate-voucher-type"]',
-                ).element,
-            ),
-        ).toBe(true);
-        expect(estimatedCost.classes()).toContain('col-start-1');
-        expect(estimatedCost.classes()).toContain('row-start-2');
-        expect(estimatedCost.classes()).toContain('max-w-72');
-        expect(issuanceMode.classes()).toContain('col-start-2');
-        expect(issuanceMode.classes()).toContain('row-start-1');
-        expect(issuanceMode.classes()).toContain('w-full');
-        expect(submitButton.classes()).toContain('flex-1');
-        expect(submitButton.classes()).not.toContain('w-28');
-        expect(submitButton.classes()).not.toContain('sm:w-44');
-        expect(submitButton.text()).toContain('Issue');
-        expect(recipientField.classes()).toContain('max-w-72');
+        expect(amountActionRow.element.contains(valueFlow.element)).toBe(false);
+        expect(orderFields.element.contains(valueFlow.element)).toBe(true);
+        expect(valueFlow.element.compareDocumentPosition(amountActionRow.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(valueFlow.get('legend').text()).toBe('What would you like to do?');
+        expect(valueFlow.get('[data-testid="cockpit-quick-generate-voucher-type"]').attributes('role')).toBe('radiogroup');
+        expect(valueFlow.get('[data-testid="cockpit-quick-generate-voucher-type-redeemable"] span').classes()).toContain('min-h-14');
+        const finalAction = orderCard.get('[data-testid="cockpit-quick-generate-final-action"]');
+        expect(finalAction.element.contains(issuanceMode.element)).toBe(true);
+        expect(finalAction.element.contains(estimatedCost.element)).toBe(true);
+        expect(submitButton.classes()).toContain('min-h-12');
         expect(recipientField.classes()).toContain('w-full');
-        expect(recipientField.classes()).not.toContain('sm:col-span-2');
-        expect(purposeField.classes()).toContain('max-w-72');
         expect(purposeField.classes()).toContain('w-full');
-        expect(purposeField.classes()).not.toContain('sm:col-span-2');
-        expect(
-            recipientField.element.parentElement === purposeField.element.parentElement,
-        ).toBe(true);
+        expect(amountPicker?.classList.contains('max-w-72')).toBe(true);
 
         [
             '#quick-generate-contract-money',
@@ -650,6 +590,7 @@ describe('Cockpit Quick Generate foundation', () => {
             trigger: () => Promise<unknown>,
             key: string,
         ): Promise<void> => {
+            await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
             await trigger();
             await flushPromises();
 
@@ -735,15 +676,13 @@ describe('Cockpit Quick Generate foundation', () => {
                 .text(),
         ).toContain('Current ·');
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         const toolbar = wrapper.get(
             '[data-testid="cockpit-quick-generate-template-toolbar"]',
         );
 
         expect(toolbar.classes()).toContain('grid');
         expect(toolbar.classes()).toContain('grid-cols-2');
-        expect(toolbar.classes()).toContain('sm:flex');
-        expect(toolbar.classes()).toContain('sm:flex-nowrap');
-        expect(toolbar.classes()).toContain('sm:overflow-x-auto');
 
         const actionTestIds = [
             'cockpit-quick-generate-start-blank',
@@ -773,6 +712,7 @@ describe('Cockpit Quick Generate foundation', () => {
                 },
             },
         });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const feedbackBand = wrapper.get(
             '[data-testid="cockpit-quick-generate-primary-feedback"]',
         );
@@ -1417,7 +1357,7 @@ describe('Cockpit Quick Generate foundation', () => {
                 '[data-testid="cockpit-quick-generate-target-amount"]',
             ).exists(),
         ).toBe(false);
-        expect(kind.text()).toContain('Value flow');
+        expect(kind.text()).toContain('What would you like to do?');
         expect(type.attributes('role')).toBe('radiogroup');
         expect(
             wrapper
@@ -1461,12 +1401,10 @@ describe('Cockpit Quick Generate foundation', () => {
         ).toBe(
             'Amount to be collected from the payer. Not funded upfront.',
         );
-        const collectionDestination = wrapper.get(
-            '[data-testid="cockpit-quick-generate-collection-destination"]',
-        );
-        expect(collectionDestination.text()).toContain('Your Client Funds');
-        expect(collectionDestination.text()).toContain('Automatic');
-        expect(collectionDestination.find('input').exists()).toBe(false);
+        const collectionDestination = wrapper.get('[data-testid="open-value-flow-editor"]');
+        expect(collectionDestination.text()).toContain('Client Funds');
+        await wrapper.get('[data-testid="cockpit-pay-code-canvas-flow-button"]').trigger('click');
+        expect(wrapper.get('[data-testid="cockpit-order-flow-summary"]').text()).toContain('Client Funds');
 
         await wrapper
             .get('[data-testid="cockpit-quick-generate-primary-amount"]')
@@ -1495,7 +1433,7 @@ describe('Cockpit Quick Generate foundation', () => {
             voucher_type: 'payable',
             target_amount: 125.5,
             cash: {
-                amount: 125.5,
+                amount: 0,
             },
         });
         expect(payablePreview.metadata).not.toHaveProperty(
@@ -1507,7 +1445,7 @@ describe('Cockpit Quick Generate foundation', () => {
                 '[data-testid="cockpit-quick-generate-voucher-type-settlement"] input',
             )
             .setValue(true);
-        expect(collectionDestination.text()).toContain('Your Client Funds');
+        expect(wrapper.get('[data-testid="value-flow-summary"]').text()).toContain('Client Funds');
         expect(
             wrapper
                 .get('[data-testid="cockpit-quick-generate-amount-field"]')
@@ -2221,9 +2159,7 @@ describe('Cockpit Quick Generate foundation', () => {
         expect(wrapper.text()).toContain('Money Changer');
         expect(wrapper.text()).toContain('OFW Remittance');
         expect(wrapper.text()).toContain('Settlement Envelope');
-        expect(
-            wrapper.findAll('[data-testid="cockpit-template-option"]'),
-        ).toHaveLength(4);
+        expect(wrapper.text()).toContain('Loan');
     });
 
     it('composes Rider copy and artwork only on the live Pay Code front', async () => {
@@ -2326,6 +2262,7 @@ describe('Cockpit Quick Generate foundation', () => {
             },
         });
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
@@ -2368,6 +2305,7 @@ describe('Cockpit Quick Generate foundation', () => {
             },
         });
 
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         await wrapper
             .get('[data-testid="cockpit-quick-generate-start-blank"]')
             .trigger('click');
@@ -3501,6 +3439,7 @@ describe('Cockpit Quick Generate foundation', () => {
             },
         });
 
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const orderCard = wrapper.get(
             '[data-testid="cockpit-quick-generate-order-card"]',
         );
@@ -3624,6 +3563,7 @@ describe('Cockpit Quick Generate foundation', () => {
                 },
             },
         });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const cycleButton = wrapper.get(
             '[data-testid="cockpit-quick-generate-settlement-rail-cycle"]',
         );
@@ -3824,9 +3764,9 @@ describe('Cockpit Quick Generate foundation', () => {
 
         expect(errors.exists()).toBe(true);
         expect(errors.text()).toContain('Fix these fields before issuing');
-        expect(errors.text()).toContain('Cash Amount');
+        expect(errors.text()).toContain('Amount');
         expect(errors.text()).toContain('The amount must be at least 1.');
-        expect(errors.text()).toContain('Feedback Email');
+        expect(errors.text()).toContain('Status Updates → Email');
         expect(errors.text()).toContain('Enter a valid email address.');
         expect(wrapper.text()).toContain(
             'Your Pay Code needs a few corrections before it can be issued.',
@@ -3936,6 +3876,7 @@ describe('Cockpit Quick Generate foundation', () => {
             },
         });
 
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const expiration = wrapper.get<HTMLInputElement>(
             '[data-testid="public-auto-generate-expiration-input"]',
         );
@@ -5167,6 +5108,7 @@ describe('Cockpit Quick Generate foundation', () => {
     it('renders the full Quick Generate page with active navigation and no side effects', async () => {
         const wrapper = mount(QuickGenerate, {
             props: {
+                selected_account_funds: { mode: 'dedicated', amount_minor: 0 },
                 cockpit_header_read_model: {
                     balances: [
                         {
@@ -5222,7 +5164,7 @@ describe('Cockpit Quick Generate foundation', () => {
             wrapper
                 .getComponent(CockpitQuickGenerateSubmitPanel)
                 .props('clientFundsMinor'),
-        ).toBe(5650);
+        ).toBe(0);
         const essentialsCanvas = wrapper.find(
             '[data-testid="cockpit-quick-generate-essentials-canvas"]',
         );
@@ -5245,8 +5187,9 @@ describe('Cockpit Quick Generate foundation', () => {
         ).toBe(true);
         expect(reuseDesign.text()).toContain('Templates');
         expect(reuseDesign.text()).toContain('Blank Pay Code');
-        expect(reuseDesign.classes()).toContain('border-t');
+        expect(reuseDesign.classes()).toContain('mt-4');
         expect(reuseDesign.classes()).not.toContain('rounded-2xl');
+        await wrapper.get('[data-testid="open-templates-editor"]').trigger('click');
         expect(wrapper.text()).toContain('Repeat Last');
         expect(wrapper.text()).toContain('Save Template');
         expect(wrapper.text()).not.toContain('Editable Pay Code Preview');
@@ -5277,7 +5220,7 @@ describe('Cockpit Quick Generate foundation', () => {
             canvasHeader
                 .get('[data-testid="cockpit-pay-code-canvas-view-switch"]')
                 .findAll('[role="tab"]'),
-        ).toHaveLength(4);
+        ).toHaveLength(5);
         expect(quickGenerateHeader.classes()).toContain('justify-between');
         expect(quickGenerateHeader.text()).toContain('Pay Code Issuance');
         expect(fundingLink.attributes('href')).toBe('/x/cockpit/funding');
@@ -5294,7 +5237,7 @@ describe('Cockpit Quick Generate foundation', () => {
                 .exists(),
         ).toBe(false);
         expect(orderSubmitButton.classes()).toContain('min-h-12');
-        expect(orderSubmitButton.classes()).toContain('rounded-l-xl');
+        expect(orderSubmitButton.classes()).toContain('rounded-xl');
         expect(orderSubmitButton.classes()).toContain('bg-emerald-600');
         expect(
             templateControls
@@ -5507,6 +5450,7 @@ describe('Cockpit Quick Generate foundation', () => {
         expect(url).toBe(`${baseUrl}/claim-previews`);
         expect(options.method).toBe('POST');
         expect(payload.cash.amount).toBe(25);
+        expect(payload.execution).toEqual({ schema: 'voucher.execution.v2', driver: 'default' });
         expect(payload.preview_profile).toBe('issuer');
         expect(payload.preview_state).toBe('current');
         expect(wrapper.text()).not.toContain('Claim Experience Preview');
@@ -5617,4 +5561,50 @@ it('restores a pinned Stamp appearance, explicitly upgrades by card, and resets 
     expect(payload.rider.stamp.design_version).toBe(7);
     expect(payload.metadata.custom.stamp_presentation.options).toMatchObject({ crop: 'center', preset: 'transparent', darkening: 0 });
     wrapper.unmount();
+});
+
+describe('reserve-backed quick generate', () => {
+    it('shows a pending request instead of reporting a Pay Code issued', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+            schema: 'x-change.cockpit.reserve-issuance.v1', reference: 'rsv-test', status: 'processing',
+            amount_minor: 9950, currency: 'PHP', pay_code: null, status_url: '/reserve/status', detail_url: null,
+        }) }));
+        const wrapper = mount(CockpitQuickGenerateSubmitPanel, { props: {
+            templates: cockpitQuickGenerateTemplates,
+            draftContract: { template_key: 'money-changer', amount: '25', currency: 'PHP', recipient_reference: '', purpose: '' },
+            mutationContract: { runtime_enabled: true, route: 'x-change.cockpit.quick-generate.store', route_url: '/x/cockpit/quick-generate', allowed_methods: ['GET', 'POST'] },
+        } });
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-amount"]').setValue('99.50');
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-recipient"]').setValue('09173011987');
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-panel"]').trigger('submit');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text()).toContain('being prepared');
+        expect(wrapper.find('[data-testid="cockpit-quick-generate-submit-button"]').attributes('disabled')).toBeDefined();
+    });
+});
+
+describe('quick generate retry safety', () => {
+    it('reuses the issuance key when the response is lost and the request is retried', async () => {
+        const fetchMock = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ok: true, json: async () => ({
+            schema: 'x-change.cockpit.reserve-issuance.v1', reference: 'rsv-test', status: 'processing',
+            amount_minor: 9950, currency: 'PHP', pay_code: null, status_url: '/reserve/status', detail_url: null,
+        }) });
+        vi.stubGlobal('fetch', fetchMock);
+        let counter = 0;
+        vi.stubGlobal('crypto', { randomUUID: () => `issuance-${++counter}` });
+        const wrapper = mount(CockpitQuickGenerateSubmitPanel, { props: {
+            templates: cockpitQuickGenerateTemplates,
+            draftContract: { template_key: 'money-changer', amount: '25', currency: 'PHP', recipient_reference: '', purpose: '' },
+            mutationContract: { runtime_enabled: true, route: 'x-change.cockpit.quick-generate.store', route_url: '/x/cockpit/quick-generate', allowed_methods: ['GET', 'POST'] },
+        } });
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-amount"]').setValue('99.50');
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-recipient"]').setValue('09173011987');
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-panel"]').trigger('submit');
+        await flushPromises();
+        await wrapper.find('[data-testid="cockpit-quick-generate-submit-panel"]').trigger('submit');
+        await flushPromises();
+        const issuanceCalls = fetchMock.mock.calls.filter(([url]) => url === '/x/cockpit/quick-generate');
+        expect(issuanceCalls).toHaveLength(2);
+        expect(issuanceCalls[0][1].headers['Idempotency-Key']).toBe(issuanceCalls[1][1].headers['Idempotency-Key']);
+    });
 });

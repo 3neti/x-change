@@ -9,18 +9,26 @@ use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Claim\ResolveClaimExperience;
+use LBHurtado\XChange\Contracts\ClaimApprovalWorkflowStoreContract;
 use LBHurtado\XChange\Contracts\VoucherFlowCapabilityResolverContract;
 use LBHurtado\XChange\Data\Claim\ClaimWorkflowInterpretationData;
+use LBHurtado\XChange\Data\Claims\ClaimApprovalInitiationResultData;
+use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Services\Claim\ClaimWorkflowReadModelProjector;
 use LBHurtado\XChange\Services\Claim\OnboardingSuccessActionResolver;
 use LBHurtado\XChange\Services\Claim\VoucherRiderFallbackPolicy;
+use LBHurtado\XChange\Services\Execution\DurableTreasuryPayout;
 use LBHurtado\XChange\Services\Leads\CampaignDisplaySessions;
 use LBHurtado\XChange\Services\Settlement\DemonstrationPolicySummary;
+use LBHurtado\XChange\Services\SettlementRepaymentPolicy;
 use LBHurtado\XChange\Services\VoucherCollectionProgressService;
 use LBHurtado\XChange\Services\XRay\VoucherXRayProjectionBuilder;
+use LBHurtado\XChange\Support\Claim\ClaimApprovalResumePayloadSession;
+use LBHurtado\XChange\Support\Claim\ClaimDestinationReceipt;
 use LBHurtado\XChange\Support\Claim\ClaimExperiencePayload;
 use LBHurtado\XChange\Support\Claim\ClaimRiderHandoff;
+use LBHurtado\XChange\Support\Claim\CompiledClaimResultSession;
 use LBHurtado\XChange\Support\Claim\CompiledClaimSuccessPayload;
 use LBHurtado\XChange\Support\Claim\CompletionClaimReceipt;
 use LBHurtado\XChange\Support\Rider\XChangeRiderOutcomeResolver;
@@ -48,6 +56,28 @@ class ClaimSuccessPageController
             ->where('code', $code)
             ->firstOrFail();
 
+        if (! $request->wantsJson() && config('x-change.payout_locality.submission_guard_enabled', false)) {
+            $payload = app(ClaimApprovalResumePayloadSession::class)->get($voucher);
+            $claimKey = data_get($payload, '_meta.idempotency_key');
+            $approval = app(DurableTreasuryPayout::class)->approvalFor(
+                $voucher, is_string($claimKey) ? $claimKey : null,
+            );
+            if (is_array($approval) && is_array($payload)) {
+                $result = ClaimApprovalInitiationResultData::from([
+                    'status' => 'approval_required', 'voucher_code' => (string) $voucher->code,
+                    'requirements' => ['otp'], 'messages' => ['Payout OTP approval required.'],
+                    'meta' => $approval['metadata'],
+                ]);
+                app(CompiledClaimResultSession::class)->put($result);
+                app(ClaimApprovalWorkflowStoreContract::class)->put($voucher, [
+                    'status' => 'pending', 'voucher_code' => (string) $voucher->code,
+                    'payload' => $payload, 'approval' => $result->toArray(), 'created_at' => now()->toIso8601String(),
+                ]);
+
+                return redirect()->route('x-change.claim.approval', ['code' => $voucher->code]);
+            }
+        }
+
         $workflow = $workflowReadModel->project($voucher);
 
         if ($workflow->requiresAttention()) {
@@ -61,6 +91,35 @@ class ClaimSuccessPageController
         $state = $outcomes->forVoucher($voucher);
         $instructions = $voucher->instructions?->toArray() ?? [];
         $successPresentation = $this->successPresentation($voucher, $xray);
+
+        $unfulfilledSettlement = data_get($voucher->metadata, 'instructions.voucher_type') === 'settlement'
+            && in_array(data_get($voucher->metadata, 'instructions.execution.driver', 'default'), ['default', null], true)
+            && (float) data_get($voucher->metadata, 'instructions.cash.amount', 0) > 0
+            && ! SettlementRepaymentPolicy::disbursed($voucher);
+        if ($unfulfilledSettlement) {
+            $result = app(CompiledClaimResultSession::class)->get();
+            $status = data_get($result, 'voucher_code') === $voucher->code ? data_get($result, 'status') : null;
+            $payout = DisbursementReconciliation::query()
+                ->where('voucher_id', $voucher->getKey())->where('claim_type', '!=', 'value_flow')->latest('id')->first();
+            if ($payout?->needs_review) {
+                $status = 'blocked';
+            } elseif (in_array($payout?->status, ['failed', 'rejected', 'cancelled'], true)) {
+                $status = 'failed';
+            }
+            $successPresentation = [
+                'state' => in_array($status, ['blocked', 'failed'], true) ? $status : 'pending',
+                'suppress_legacy_rider' => true,
+                'intent' => 'settlement.pending',
+                'eyebrow' => 'Pay Code',
+                'title' => match ($status) {
+                    'blocked' => 'Settlement needs attention',
+                    'failed' => 'Settlement could not be completed',
+                    default => 'Settlement not completed',
+                },
+                'body' => 'The initial disbursement has not been accepted. Contact the issuer for assistance.',
+                'source' => 'settlement_state',
+            ];
+        }
 
         $experience = ! ($successPresentation['suppress_legacy_rider'] ?? false) && $riderFallbacks->shouldResolve($instructions)
             ? $riders->resolve($subject, [
@@ -81,8 +140,9 @@ class ClaimSuccessPageController
                 'amount' => data_get($voucher, 'cash.amount'),
                 'currency' => data_get($voucher, 'cash.currency'),
             ],
-            'claimOutcome' => $state->value,
+            'claimOutcome' => $unfulfilledSettlement ? 'accepted_pending' : $state->value,
             'claimWorkflowKey' => $workflow->workflow?->key,
+            'sender_content_source' => $this->senderContentSource($instructions),
             'rider' => $experience?->toArray(),
             'redirectEndpoint' => null,
             'handoff_retry_url' => session()->get('claim_rider_handoff_failed')
@@ -107,17 +167,14 @@ class ClaimSuccessPageController
         ];
 
         if (request()->wantsJson()) {
-            return response()->json($props)->withHeaders(($successPresentation['suppress_legacy_rider'] ?? false) ? [
+            return response()->json($props)->withHeaders([
                 'Cache-Control' => 'private, no-store',
                 'Referrer-Policy' => 'no-referrer',
-            ] : []);
+            ]);
         }
 
-        if (! ($successPresentation['suppress_legacy_rider'] ?? false)) {
-            return Inertia::render('x-change/claim/Success', $props);
-        }
-
-        if (($props['success_action']['intent'] ?? null) === 'demo_policy_summary') {
+        if (($props['success_action']['intent'] ?? null) === 'demo_policy_summary'
+            || filled(data_get($props, 'destination.account_number_full'))) {
             Inertia::encryptHistory();
         }
         $response = Inertia::render('x-change/claim/Success', $props)->toResponse($request);
@@ -264,7 +321,22 @@ class ClaimSuccessPageController
 
         $destination = is_array($latestClaim?->meta) ? data_get($latestClaim->meta, 'destination') : null;
 
+        if (is_array($destination) && $latestClaim) {
+            $receipt = app(ClaimDestinationReceipt::class)->forClaim($voucher, $latestClaim);
+            if ($receipt !== null) {
+                $destination['account_number_full'] = $receipt['account'];
+                $destination['claim_amount_minor'] = $receipt['amount_minor'];
+                $destination['claim_currency'] = $receipt['currency'];
+            }
+        }
+
         return is_array($destination) && $destination !== [] ? $destination : null;
+    }
+
+    /** @param array<string, mixed> $instructions */
+    private function senderContentSource(array $instructions): string
+    {
+        return filled(data_get($instructions, 'rider.message')) ? 'message' : 'none';
     }
 
     /**

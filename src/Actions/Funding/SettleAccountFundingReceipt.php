@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Actions\Funding;
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
@@ -12,6 +13,7 @@ use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
 use LBHurtado\XChange\Actions\Payment\RecordSettledPayment;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
+use LBHurtado\XChange\Contracts\FundingAccountCreditContract;
 use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Enums\AccountFundingReceiptStatus;
 use LBHurtado\XChange\Enums\FundingAddressStatus;
@@ -20,7 +22,9 @@ use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Models\AccountFundingReceipt;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingAddressBindingRevision;
+use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
+use LBHurtado\XChange\Services\Funding\StandingFundingLedgerWatermark;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 use Throwable;
 
@@ -33,6 +37,7 @@ final class SettleAccountFundingReceipt
         private readonly AuditLoggerContract $audit,
         private readonly StandingFundingRecognitionPolicy $recognitionPolicy,
         private readonly RecordSettledPayment $settledPayments,
+        private readonly StandingFundingLedgerWatermark $watermark,
     ) {}
 
     public function handle(AccountFundingReceipt $receipt): AccountFundingReceipt
@@ -56,8 +61,38 @@ final class SettleAccountFundingReceipt
                 ->first();
 
             $this->assertSettlementEvidence($address, $locked, $observation);
+            $destination = $locked->standing_funding_address_binding_revision_id === null
+                ? $address->destination_snapshot_ciphertext
+                : StandingFundingAddressBindingRevision::query()
+                    ->whereKey($locked->standing_funding_address_binding_revision_id)
+                    ->where('standing_funding_address_id', $address->getKey())
+                    ->first()?->destination_snapshot_ciphertext;
+            $dedicatedConnection = null;
+            if ($locked->provider_code === 'netbank' && data_get($destination, 'mode') === 'shared') {
+                $snapshotNumber = preg_replace('/\D+/', '', (string) data_get($destination, 'bankAccountNumber', ''));
+                $sharedNumber = preg_replace('/\D+/', '', (string) config('payment-gateway.netbank.funding.corporate_account_number'));
+                if ($snapshotNumber === '' || $sharedNumber === '' || ! hash_equals($sharedNumber, $snapshotNumber)) {
+                    throw FundingSettlementDenied::because('the shared funding address does not match the current shared bank account');
+                }
+            }
+            if ($locked->provider_code === 'netbank' && data_get($destination, 'mode') === 'dedicated') {
+                $holder = data_get(app(FundingAccountCreditContract::class)->resolve($locked->account_reference), 'holder');
+                if (! $holder instanceof Model || ! is_array($destination)) {
+                    throw FundingSettlementDenied::because('the dedicated funding account owner is unavailable');
+                }
+                $dedicatedConnection = app(AssignedFundingTreasuryConnection::class)->resolve(
+                    $holder, $locked->provider_code, $locked->currency, $destination,
+                );
+            }
+            $fundingDestinationMetadata = is_array($destination)
+                ? ['funding_destination_snapshot' => $destination]
+                : [];
             $this->assertDailyLimit($address, $locked);
-            $treasury = $this->treasuryConfiguration($locked->provider_code);
+            $treasury = $dedicatedConnection === null ? $this->treasuryConfiguration($locked->provider_code) : [
+                'inventory_reference' => $dedicatedConnection->inventoryReference,
+                'settlement_resource_reference' => $dedicatedConnection->settlementResourceReference,
+                'resource_type' => $dedicatedConnection->settlementResourceType,
+            ];
             $evidenceScope = hash('sha256', implode('|', [
                 $locked->provider_code,
                 $observation->provider_transaction_id,
@@ -89,6 +124,7 @@ final class SettleAccountFundingReceipt
                 externalReference: $locked->provider_code.':'.$observation->provider_transaction_id,
                 metadata: [
                     'provider_transaction_id' => $observation->provider_transaction_id,
+                    ...$fundingDestinationMetadata,
                     'gross_amount_minor' => $locked->gross_amount_minor,
                     'fee_amount_minor' => $locked->fee_amount_minor,
                 ],
@@ -104,6 +140,7 @@ final class SettleAccountFundingReceipt
                     'source' => 'verified_provider_funding',
                     'provider' => $locked->provider_code,
                     'provider_transaction_id' => $observation->provider_transaction_id,
+                    ...$fundingDestinationMetadata,
                 ],
             );
 
@@ -207,9 +244,7 @@ final class SettleAccountFundingReceipt
             && $observation->fee_amount_minor === $receipt->fee_amount_minor
             && $observation->net_amount_minor === $receipt->net_amount_minor
             && $observation->net_amount_minor > 0
-            && $observation->occurredAtInstant() !== null
-            && $address->activated_at !== null
-            && $observation->occurredAtInstant()->greaterThanOrEqualTo($address->activated_at)
+            && $this->occurrenceMatchesActivationBoundary($address, $receipt, $observation)
             && $observation->funding_address === 'sha256:'.$address->funding_address_hash
             && data_get($observation->metadata, 'destination_verified') === true;
 
@@ -218,6 +253,24 @@ final class SettleAccountFundingReceipt
                 'authoritative provider evidence does not match the Standing Funding Address',
             );
         }
+    }
+
+    private function occurrenceMatchesActivationBoundary(
+        StandingFundingAddress $address,
+        AccountFundingReceipt $receipt,
+        ProviderFundingObservation $observation,
+    ): bool {
+        $occurredAt = $observation->occurredAtInstant();
+
+        if ($occurredAt === null || $address->activated_at === null) {
+            return false;
+        }
+        if ($occurredAt->greaterThanOrEqualTo($address->activated_at)) {
+            return true;
+        }
+
+        return data_get($receipt->metadata, 'ledger_watermark_timestamp_anomaly_accepted') === true
+            && $this->watermark->permitsTimestampAnomaly($address, $observation);
     }
 
     private function receiptBindingMatches(

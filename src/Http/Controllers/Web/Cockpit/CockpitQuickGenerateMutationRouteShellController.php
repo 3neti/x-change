@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Http\Controllers\Web\Cockpit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Voucher\Models\Voucher;
@@ -20,6 +21,7 @@ use LBHurtado\XChange\Contracts\ClaimShareCardUrlResolverContract;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftCompilerContract;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftValidatorContract;
 use LBHurtado\XChange\Contracts\CockpitQuickGenerateDraftFactoryContract;
+use LBHurtado\XChange\Contracts\ProviderRuntimeSettingsResolverContract;
 use LBHurtado\XChange\Data\Cockpit\CockpitIssuanceDraftValidationResultData;
 use LBHurtado\XChange\Data\Cockpit\CockpitOperatorIssuanceActivityItemData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
@@ -27,6 +29,7 @@ use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Http\Requests\GeneratePayCodeRequest;
+use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Services\BuildBalanceOverview;
 use LBHurtado\XChange\Services\Checkout\CheckoutLifecycle;
@@ -36,6 +39,7 @@ use LBHurtado\XChange\Services\Cockpit\CockpitPosSaleReferenceService;
 use LBHurtado\XChange\Services\Cockpit\CompileCockpitQuickGenerateClaimPolicy;
 use LBHurtado\XChange\Services\Cockpit\OnDemandIssuanceFundingOrderPresenter;
 use LBHurtado\XChange\Services\Cockpit\QuickGenerateLastInstructionsStore;
+use LBHurtado\XChange\Services\Cockpit\SettlementAttestationDraftProjection;
 use LBHurtado\XChange\Services\Configuration\ApplicationJourneyInstructionGuard;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingPolicy;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
@@ -44,6 +48,9 @@ use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceInstructionPolicy;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceOrderAccess;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceTurnstileVerifier;
 use LBHurtado\XChange\Services\QrArtifactFactory;
+use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\ReserveIssuanceStatusPresenter;
+use LBHurtado\XChange\Services\Settlement\IssuerInvoiceDrafts;
 use Throwable;
 
 class CockpitQuickGenerateMutationRouteShellController extends Controller
@@ -108,14 +115,15 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
         $correlationId = $request->header((string) config('x-change.api.correlation.header', 'X-Correlation-ID'));
         $issuerId = $this->actorIdentifier($request->user());
 
+        $projection = app(SettlementAttestationDraftProjection::class);
         $draft = $quickGenerateDraftFactory->fromPayload(
-            $payload,
+            $projection->forDraft($payload),
             idempotencyKey: $key,
             correlationId: is_string($correlationId) ? $correlationId : null,
         );
         $this->ensureDraftIsValid($draftValidator->validate($draft));
 
-        $payload = array_replace_recursive($validatedPayload, $draftCompiler->compile($draft));
+        $payload = $projection->restore(array_replace_recursive($validatedPayload, $draftCompiler->compile($draft)), $validatedPayload);
         $payload = $claimPolicy->handle($payload);
         $payload['_meta'] = [
             'idempotency_key' => $key,
@@ -150,6 +158,49 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
 
         $payload = $this->posSaleReferences->attachCanonicalReference($payload);
 
+        $invoiceDraft = data_get($payload, 'issuer_invoice_draft');
+        $invoiceDrafts = data_get($payload, 'issuer_invoice_drafts', []);
+        $documents = data_get($payload, 'payment_details.documents', []);
+        $philhealth = data_get($payload, 'execution.driver') === 'settlement_envelope'
+            && data_get($payload, 'execution.settlement.driver') === 'philhealth-bst';
+        if ($invoiceDrafts !== [] || $documents !== []) {
+            if ($publicAutoGenerate || ! $request->user() instanceof Model || ! is_string($key) || trim($key) === ''
+                || ! in_array(data_get($payload, 'voucher_type'), ['payable', 'settlement'], true)
+                || data_get($payload, 'execution.schema') !== 'voucher.execution.v2'
+                || (int) data_get($payload, 'count', 1) !== 1 || is_string($invoiceDraft)
+                || ! is_array($invoiceDrafts) || ! is_array($documents) || count($invoiceDrafts) !== count($documents)) {
+                throw ValidationException::withMessages(['issuer_invoice_drafts' => 'Documents require one authenticated v2 Collect or Settle order.']);
+            }
+            DB::transaction(function () use ($request, $invoiceDrafts, $documents, $key, $philhealth): void {
+                $drafts = app(IssuerInvoiceDrafts::class);
+                foreach ($invoiceDrafts as $index => $reference) {
+                    if ($drafts->documentId($request->user(), $reference) !== data_get($documents, $index.'.id')) {
+                        throw ValidationException::withMessages(['issuer_invoice_drafts' => 'A document does not match its upload.']);
+                    }
+                    $drafts->assertAllowed($request->user(), $reference, $philhealth);
+                    $drafts->bind($request->user(), $reference, $key);
+                }
+            });
+        }
+        if (is_string($invoiceDraft)) {
+            if ($publicAutoGenerate || ! $request->user() instanceof Model || ! is_string($key) || trim($key) === ''
+                || ! in_array(data_get($payload, 'voucher_type'), ['payable', 'settlement'], true)
+                || (int) data_get($payload, 'count', 1) !== 1) {
+                throw ValidationException::withMessages(['issuer_invoice_draft' => 'An invoice requires a single authenticated Collect or Settle order.']);
+            }
+            app(IssuerInvoiceDrafts::class)->assertAllowed($request->user(), $invoiceDraft, $philhealth);
+            app(IssuerInvoiceDrafts::class)->bind($request->user(), $invoiceDraft, $key);
+        }
+
+        if (! $publicAutoGenerate && ! (bool) config('x-change.reserve_transfer.enabled', false)
+            && $request->user() instanceof Model
+            && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
+            && ! in_array(data_get($payload, 'voucher_type'), ['payable', 'settlement'], true)
+            && FundingDestinationPreference::query()->whereMorphedTo('owner', $request->user())
+                ->where('provider_code', 'netbank')->where('mode', 'dedicated')->exists()) {
+            throw ValidationException::withMessages(['submission' => ['Issuance from the selected account is not yet available.']]);
+        }
+
         $pricingPreflight = $this->pricingPreflight($payload, $estimatePayCodeCost);
         $fundingPreflight = $this->fundingPreflight($request, $balanceOverview);
 
@@ -172,6 +223,13 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                 : $onDemandFundingRequirement->for($operator, $pricing);
 
             if ($requirement->externalAmountMinor > 0) {
+                if (! $publicAutoGenerate && (bool) config('x-change.reserve_transfer.enabled', false)
+                    && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
+                    && in_array(data_get($payload, 'voucher_type'), [null, 'redeemable'], true)
+                    && FundingDestinationPreference::query()->whereMorphedTo('owner', $operator)
+                        ->where('provider_code', 'netbank')->where('mode', 'dedicated')->exists()) {
+                    throw ValidationException::withMessages(['submission' => ['Add Client Funds to the selected account before issuing this Pay Code.']]);
+                }
                 $batch = null;
                 try {
                     $order = $publicAutoGenerate
@@ -244,6 +302,37 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                 }
 
                 return response()->json($onDemandFundingPresenter->present($order), 202);
+            }
+        }
+
+        if (! $publicAutoGenerate && (bool) config('x-change.reserve_transfer.enabled', false)
+            && $request->user() instanceof Model
+            && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
+            && in_array(data_get($payload, 'voucher_type'), [null, 'redeemable'], true)) {
+            $preference = FundingDestinationPreference::query()->whereMorphedTo('owner', $request->user())
+                ->where('provider_code', 'netbank')->first();
+            if ($preference !== null && $preference->mode === 'dedicated') {
+                if ((int) data_get($payload, 'count', 1) !== 1) {
+                    throw ValidationException::withMessages(['count' => ['Issue one Pay Code at a time from this account.']]);
+                }
+                if (! is_string($key) || trim($key) === '') {
+                    throw ValidationException::withMessages(['submission' => ['A stable issuance key is required.']]);
+                }
+                $amount = data_get($payload, 'cash.amount');
+                if (! is_numeric($amount) || (float) $amount <= 0 || abs((float) $amount * 100 - round((float) $amount * 100)) > 0.000001) {
+                    throw ValidationException::withMessages(['cash.amount' => ['Enter a valid amount.']]);
+                }
+                $transfer = app(PrepareReserveBackedIssuance::class)->prepareSelected(
+                    $request->user(), null, (int) round((float) $amount * 100),
+                    (string) data_get($payload, 'cash.currency', 'PHP'), $key, $payload,
+                );
+                $status = app(ReserveIssuanceStatusPresenter::class)->present($transfer);
+
+                return response()->json([
+                    'schema' => 'x-change.cockpit.reserve-issuance.v1',
+                    ...$status,
+                    'status_url' => route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $transfer->reference], false),
+                ], 202)->header('Cache-Control', 'no-store');
             }
         }
 

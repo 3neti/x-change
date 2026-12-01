@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use LBHurtado\FormFlowManager\Services\FormFlowService;
 use LBHurtado\Voucher\Models\Voucher;
@@ -11,9 +14,12 @@ use LBHurtado\XChange\Data\Redemption\SubmitPayCodeClaimResultData;
 use LBHurtado\XChange\Exceptions\ProviderProvisioningRequired;
 use LBHurtado\XChange\Http\Middleware\ShareXChangeBranding;
 use LBHurtado\XChange\Models\VoucherClaim;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityContext;
+use LBHurtado\XChange\Support\Claim\ClaimDestinationReceipt;
 use LBHurtado\XChange\Support\Claim\ClaimEvidenceSynchronizer;
 use LBHurtado\XChange\Support\Claim\CompiledClaimSessionKeys;
 use LBHurtado\XChange\Support\Claim\FormFlowClaimPayloadNormalizer;
+use LBHurtado\XChange\Support\Claim\PayoutDestinationRegistry;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
 
@@ -67,6 +73,106 @@ function successfulClaimSubmitResult(Voucher $voucher): SubmitPayCodeClaimResult
     );
 }
 
+it('binds the submitted destination to the completed claim session', function (): void {
+    $voucher = claimSubmitTestVoucher();
+    $state = ['flow_id' => 'receipt-flow', 'collected_data' => ['wallet' => ['mobile' => '09173011987']]];
+    $this->formFlowService->shouldReceive('getFlowState')->once()->with('receipt-flow')->andReturn($state);
+    $this->payloadNormalizer->shouldReceive('normalize')->once()->andReturn([
+        'mobile' => '09173011987', 'country' => 'PH', 'bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987', 'inputs' => [],
+    ]);
+    $this->evidenceSynchronizer->shouldReceive('sync')->once();
+    $this->submitAction->shouldReceive('handle')->once()->andReturnUsing(function (Voucher $voucher, array $payload): SubmitPayCodeClaimResultData {
+        VoucherClaim::query()->create([
+            'voucher_id' => $voucher->getKey(), 'claim_number' => 1, 'claim_type' => 'withdraw', 'status' => 'withdrawn',
+            'requested_amount_minor' => 1_000, 'currency' => 'PHP', 'bank_code' => 'GXCHPHM2XXX', 'account_number_masked' => '*******1987',
+            'idempotency_key' => data_get($payload, '_meta.idempotency_key'), 'completed_at' => now(),
+        ]);
+
+        return successfulClaimSubmitResult($voucher);
+    });
+    $this->formFlowService->shouldReceive('clearFlow')->once()->with('receipt-flow');
+
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'receipt-flow'])
+        ->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+
+    $claim = VoucherClaim::query()->where('voucher_id', $voucher->getKey())->firstOrFail();
+    expect(app(ClaimDestinationReceipt::class)->forClaim($voucher, $claim))
+        ->toMatchArray(['account' => '09173011987', 'amount_minor' => 1_000]);
+});
+
+it('persists request locality against the claim key before starting the claim', function (): void {
+    config()->set('x-change.payout_locality.enabled', true);
+    $voucher = claimSubmitTestVoucher();
+    $state = ['flow_id' => 'locality-flow', 'collected_data' => ['wallet' => ['mobile' => '09173011987']]];
+    $this->formFlowService->shouldReceive('getFlowState')->once()->with('locality-flow')->andReturn($state);
+    $this->payloadNormalizer->shouldReceive('normalize')->once()->andReturn([
+        'mobile' => '09173011987', 'country' => 'PH', 'inputs' => [],
+    ]);
+    $this->evidenceSynchronizer->shouldReceive('sync')->once();
+    $this->submitAction->shouldReceive('handle')->once()->andReturnUsing(function (Voucher $voucher, array $payload): SubmitPayCodeClaimResultData {
+        expect(app(ClaimPayoutLocalityContext::class)->find($voucher, data_get($payload, '_meta.idempotency_key')))
+            ->toBe(['ip_locality' => null, 'captured' => null]);
+
+        return successfulClaimSubmitResult($voucher);
+    });
+    $this->formFlowService->shouldReceive('clearFlow')->once()->with('locality-flow');
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'locality-flow'])
+        ->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+});
+
+it('resolves permitted form-flow location before submitting the claim', function (): void {
+    config()->set('x-change.payout_locality.enabled', true);
+    config()->set('x-change.payout_locality.coordinate_endpoint', '');
+    config()->set('x-change.payout_locality.coordinate_api_key', '');
+    config()->set('location-handler.opencage_endpoint', 'https://geocoder.test/reverse');
+    config()->set('location-handler.opencage_api_key', 'test-key');
+    Http::fake(['geocoder.test/*' => Http::response(['results' => [['components' => ['country_code' => 'ph', 'village' => 'Barangay Sample', 'city' => 'Manila', 'postcode' => '1000']]]])]);
+    $voucher = issueVoucher(validVoucherInstructions(amount: 10.00, settlementRail: 'INSTAPAY', overrides: ['inputs' => ['fields' => ['location']]]));
+    $state = ['flow_id' => 'location-flow', 'collected_data' => [
+        'wallet' => ['mobile' => '09173011987'],
+        'location_capture' => ['latitude' => 14.5, 'longitude' => 121.0],
+    ]];
+    $this->formFlowService->shouldReceive('getFlowState')->once()->andReturn($state);
+    $this->payloadNormalizer->shouldReceive('normalize')->once()->andReturnUsing(
+        fn (array $data): array => (new FormFlowClaimPayloadNormalizer(app(PayoutDestinationRegistry::class)))->normalize($data),
+    );
+    $this->evidenceSynchronizer->shouldReceive('sync')->once();
+    $this->submitAction->shouldReceive('handle')->once()->andReturnUsing(function (Voucher $voucher, array $payload): SubmitPayCodeClaimResultData {
+        $evidence = app(ClaimPayoutLocalityContext::class)->find($voucher, data_get($payload, '_meta.idempotency_key'));
+        expect(data_get($evidence, 'captured.address1'))->toBe('Barangay Sample')
+            ->and(data_get($evidence, 'captured.source'))->toBe('location');
+
+        return successfulClaimSubmitResult($voucher);
+    });
+    $this->formFlowService->shouldReceive('clearFlow')->once()->with('location-flow');
+
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'location-flow'])
+        ->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+    Http::assertSentCount(1);
+});
+
+it('retains the originating session while a durable treasury payout is waiting', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    $voucher = claimSubmitTestVoucher();
+    $state = ['flow_id' => 'waiting-treasury-flow', 'collected_data' => ['wallet' => ['mobile' => '09173011987']]];
+    $this->formFlowService->shouldReceive('getFlowState')->once()->andReturn($state);
+    $this->payloadNormalizer->shouldReceive('normalize')->once()->andReturn(['mobile' => '09173011987', 'country' => 'PH', 'inputs' => []]);
+    $this->evidenceSynchronizer->shouldReceive('sync')->once();
+    $this->submitAction->shouldReceive('handle')->once()->andReturnUsing(function (Voucher $voucher, array $payload): SubmitPayCodeClaimResultData {
+        DB::table('x_change_treasury_payout_outbox')->insert([
+            'voucher_id' => $voucher->id, 'status' => 'pending',
+            'claim_key_ciphertext' => Crypt::encryptString(data_get($payload, '_meta.idempotency_key')),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return successfulClaimSubmitResult($voucher);
+    });
+    $this->formFlowService->shouldReceive('clearFlow')->once()->with('waiting-treasury-flow');
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'waiting-treasury-flow'])
+        ->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+    expect(session('claim_approval_resume_payload:'.$voucher->code.'._meta.idempotency_key'))->not->toBeEmpty();
+});
+
 it('redirects to claim start when neither flow id nor reference id is provided', function (): void {
     $voucher = claimSubmitTestVoucher();
 
@@ -75,6 +181,19 @@ it('redirects to claim start when neither flow id nor reference id is provided',
     $response
         ->assertRedirect(route('x-change.claim.start', ['code' => $voucher->code]))
         ->assertSessionHasErrors(['error']);
+});
+
+it('does not execute a claim when the form flow has not completed', function (): void {
+    $voucher = claimSubmitTestVoucher();
+    $this->formFlowService->shouldReceive('getFlowState')->once()->with('incomplete-flow')->andReturn([
+        'flow_id' => 'incomplete-flow', 'status' => 'active', 'collected_data' => ['mobile' => '09173011987'],
+    ]);
+    $this->payloadNormalizer->shouldNotReceive('normalize');
+    $this->submitAction->shouldNotReceive('handle');
+
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'incomplete-flow'])
+        ->assertRedirect(route('x-change.claim.start', ['code' => $voucher->code]))
+        ->assertSessionHasErrors('error');
 });
 
 it('loads form-flow state by reference id when reference id is provided', function (): void {

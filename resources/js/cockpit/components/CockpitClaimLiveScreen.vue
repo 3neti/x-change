@@ -17,6 +17,8 @@ import { computed, defineAsyncComponent, type Component } from 'vue';
 import PayCodeLogo from '../../components/x-change/PayCodeLogo.vue';
 import XRayClaimPreview from '../../components/x-change/XRayClaimPreview.vue';
 import ClaimCodeField from '../../components/x-change/ClaimCodeField.vue';
+import ClaimPendingReceipt from '../../components/x-change/ClaimPendingReceipt.vue';
+import ParticipantDocuments from '../../components/x-change/ParticipantDocuments.vue';
 import { isVerifiedClaimCode } from '../../components/x-change/claimCodeVerification';
 import type { XRayClaimPreviewResult } from '../../components/x-change/xrayClaimPreviewViewModel';
 
@@ -34,6 +36,7 @@ type ClaimPreviewScreen = {
     title?: string;
     description?: string;
     fields?: ClaimPreviewField[];
+    document_requirements?: { type: string; timing: string; requires_acceptance: boolean }[];
     message?: string | null;
     artwork_url?: string | null;
     handoff?: {
@@ -65,7 +68,7 @@ const handoffDescription = computed(
     () => props.screen.handoff?.description || props.screen.description,
 );
 const formFlowPages = import.meta.glob<{ default: Component }>(
-    '/resources/js/pages/form-flow/**/*.vue',
+    ['/resources/js/pages/form-flow/**/*.vue', '/resources/js/pages/x-change/claim/Settlement*.vue', '/resources/js/pages/x-change/claim/Payment.vue'],
 );
 const actualScreenComponent = computed<Component | null>(() => {
     if (!props.screen.component) return null;
@@ -91,6 +94,7 @@ const actualScreenComponent = computed<Component | null>(() => {
     >
         <div
             v-if="actualScreenComponent"
+            :inert="screen.kind === 'payment_preview'"
             class="bg-background h-full min-h-0 w-full overflow-y-auto"
             data-testid="cockpit-claim-actual-screen"
         >
@@ -126,11 +130,16 @@ const actualScreenComponent = computed<Component | null>(() => {
                         compact
                         data-testid="cockpit-claim-entry-xray"
                     />
+                    <ParticipantDocuments
+                        v-if="screen.document_requirements?.length"
+                        :requirements="screen.document_requirements"
+                        preview-mode
+                    />
                 </div>
             </div>
             <div class="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-background via-background/95 to-transparent px-4 pb-4 pt-5">
                 <button type="button" tabindex="-1" class="bg-primary text-primary-foreground mx-auto block min-h-14 w-full max-w-md rounded-2xl text-base font-bold shadow-lg shadow-foreground/20">
-                    Continue
+                    {{ screen.xray?.presentation?.primary_action_label?.trim() || 'Start Claim' }}
                 </button>
             </div>
         </template>
@@ -442,31 +451,16 @@ const actualScreenComponent = computed<Component | null>(() => {
             <div
                 class="via-background to-background flex min-h-0 flex-1 flex-col justify-center gap-5 bg-gradient-to-b from-emerald-500/10 px-5 py-6 text-center"
             >
-                <CheckCircle2 class="mx-auto size-14 text-emerald-500" />
-                <div class="grid gap-2">
-                    <p class="text-2xl font-bold">{{ screen.amount }}</p>
-                    <h3 class="text-lg font-semibold">{{ screen.title }}</h3>
-                    <p class="text-muted-foreground text-[11px] leading-4">
-                        {{ screen.description }}
-                    </p>
-                </div>
-                <div
-                    class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-left"
-                >
-                    <p class="text-[11px] font-semibold">
-                        Claim accepted · payout pending
-                    </p>
-                    <p class="text-muted-foreground mt-1 text-[10px] leading-4">
-                        Funds are released after the payment provider confirms
-                        the transfer.
-                    </p>
-                </div>
+                <PayCodeLogo variant="mark" size="display" class="mx-auto" />
+                <ClaimPendingReceipt :amount="screen.amount" bank-label="Selected bank or wallet" />
+                <p v-if="screen.message" class="text-left text-xs font-semibold text-muted-foreground">Message from the sender</p>
                 <p
                     v-if="screen.message"
                     class="bg-card rounded-xl border p-3 text-xs font-medium"
                 >
                     {{ screen.message }}
                 </p>
+                <p v-else class="text-sm text-foreground">Thank you.</p>
             </div>
         </template>
 

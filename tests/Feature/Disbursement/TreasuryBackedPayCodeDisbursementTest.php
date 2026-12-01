@@ -3,10 +3,22 @@
 declare(strict_types=1);
 
 use Bavix\Wallet\Models\Wallet;
+use Illuminate\Database\DatabaseTransactionsManager;
+use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\EmiCore\Data\PayoutRequestData;
+use LBHurtado\EmiPaynamicsConstellation\Exceptions\PendingConstellationOtpException;
+use LBHurtado\FormFlowManager\Data\FormFlowInstructionsData;
+use LBHurtado\FormFlowManager\Services\FormFlowService;
+use LBHurtado\FormHandlerDocument\Events\DocumentSubmitted;
+use LBHurtado\FormHandlerDocument\Services\StoreDocumentSubmission;
+use LBHurtado\SettlementEnvelope\Services\EnvelopeService;
+use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
@@ -19,19 +31,35 @@ use LBHurtado\XChange\Actions\Disbursement\RefurbishRejectedPayCodePayout;
 use LBHurtado\XChange\Actions\Disbursement\RestoreUnsubmittedPayoutCorrection;
 use LBHurtado\XChange\Actions\Funding\IssueTreasuryBackedPayCode;
 use LBHurtado\XChange\Actions\Redemption\SubmitPayCodeClaim;
+use LBHurtado\XChange\Contracts\Claim\ClaimApprovalOtpAuthorizer;
+use LBHurtado\XChange\Contracts\PricingServiceContract;
 use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
 use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Events\DisbursementConfirmed;
 use LBHurtado\XChange\Events\DisbursementRejected;
+use LBHurtado\XChange\Exceptions\IncompleteClaimEvidence;
+use LBHurtado\XChange\Jobs\Feedback\DeliverQueuedFeedbackSmsJob;
 use LBHurtado\XChange\Jobs\Redemption\DispatchVoucherRedemptionFeedbackJob;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\PayoutDestinationRevision;
+use LBHurtado\XChange\Models\VoucherBankSource;
 use LBHurtado\XChange\Models\VoucherClaim;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentAccess;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentEvidence;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityContext;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityEvidence;
+use LBHurtado\XChange\Services\Commercial\LocalDocumentPricingActivation;
+use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
+use LBHurtado\XChange\Services\Execution\DurableTreasuryPayout;
+use LBHurtado\XChange\Services\Execution\ExecutionAwarePostRedemptionGate;
 use LBHurtado\XChange\Services\Execution\TreasuryBackedPayCodeDisbursement;
 use LBHurtado\XChange\Services\Treasury\TreasuryPayCodeAccountingService;
+use LBHurtado\XChange\Support\Claim\ClaimApprovalResumePayloadSession;
+use LBHurtado\XChange\Support\Claim\FormFlowClaimPayloadNormalizer;
 use LBHurtado\XJournal\Data\ExecutionJournalEntryData;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
+use Spatie\MediaLibrary\MediaLibraryServiceProvider;
 
 beforeEach(function (): void {
     config()->set('x-change.provider_runtime.default_provider', 'netbank');
@@ -48,6 +76,287 @@ beforeEach(function (): void {
         'max_amount' => 100_000_000,
         'fee' => 2_500,
     ]);
+});
+
+it('disburses through a simulated provider only after the required claim document is uploaded', function (): void {
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    $catalog = config('x-commerce.catalogs.pay_code');
+    unset($catalog['items']['inputs.fields.documents']);
+    $catalog['version'] = 3;
+    config()->set('x-commerce.catalogs.pay_code', $catalog);
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:document-lifecycle');
+    app(LocalDocumentPricingActivation::class)->activate('sandbox-owner:document-lifecycle');
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class, DeliverQueuedFeedbackSmsJob::class]);
+    $this->app->register(MediaLibraryServiceProvider::class);
+    (require __DIR__.'/../../../vendor/spatie/laravel-medialibrary/database/migrations/create_media_table.php.stub')->up();
+    (require __DIR__.'/../../../vendor/3neti/form-handler-document/database/migrations/2026_11_08_000001_create_form_flow_document_submissions.php')->up();
+    Storage::fake('local');
+    config()->set('filesystems.disks.local.visibility', 'private');
+    config()->set('document-handler.disk', 'local');
+    $documents = [['key' => 'id', 'label' => 'Identity', 'accept' => ['application/pdf'], 'required' => true]];
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout(additionalInputs: ['fields' => ['documents'], 'documents' => $documents]);
+    $persistedInstructions = VoucherInstructionsData::createFromAttribs($voucher->metadata['instructions']);
+    $estimate = app(PricingServiceContract::class)->estimate($persistedInstructions);
+    expect(data_get($voucher->metadata, 'instructions.inputs.documents.0.label'))->toBe('Identity')
+        ->and(collect($estimate['charges'])->firstWhere('catalog_item_reference', 'inputs.fields.documents')['price_minor'])->toBe(200);
+    app(EnvelopeService::class)->create($voucher->code, 'x-change.documents', '1.1.0', $voucher);
+    $flow = app(FormFlowService::class)->startFlow(FormFlowInstructionsData::from([
+        'reference_id' => 'claim-'.$voucher->code.'-test', 'steps' => [], 'metadata' => ['voucher_code' => $voucher->code],
+    ]));
+    $request = Request::create('/');
+    $request->setLaravelSession(app('session.store'));
+    $this->app->instance('request', $request);
+    $access = app(ClaimDocumentAccess::class);
+    $access->grant($request, $voucher, $flow['flow_id']);
+    app(ClaimDocumentEvidence::class)->establish($request, $voucher, $flow['flow_id']);
+    $payload = [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        'inputs' => ['documents' => []], '_meta' => ['idempotency_key' => 'document-payout-test'],
+    ];
+    $provider = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'DOCUMENT-PAYOUT', provider: 'netbank');
+    expect(fn () => app(SubmitPayCodeClaim::class)->handle($voucher, $payload))
+        ->toThrow(IncompleteClaimEvidence::class);
+    expect($provider->lastRequest)->toBeNull();
+    $scope = $access->authorizeUpload($request, $flow['flow_id'], 'id');
+    $submission = app(StoreDocumentSubmission::class)->store(
+        UploadedFile::fake()->createWithContent('id.pdf', "%PDF-1.4\n% sample\n"), $scope,
+    );
+    event(new DocumentSubmitted($flow['flow_id'], $submission));
+    $payload['inputs']['documents'] = [['key' => 'id', 'reference' => $submission->reference]];
+    $result = app(SubmitPayCodeClaim::class)->handle($voucher->refresh(), $payload);
+    expect($result->status)->toBe('succeeded')->and($provider->lastRequest)->not->toBeNull();
+});
+
+it('uses the claim locality in the treasury-backed payout', function (): void {
+    config()->set('x-change.payout_locality.enabled', true);
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    config()->set('x-change.payout_locality.coordinate_endpoint', '');
+    config()->set('x-change.payout_locality.coordinate_api_key', '');
+    config()->set('location-handler.opencage_endpoint', 'https://geocoder.test/reverse');
+    config()->set('location-handler.opencage_api_key', 'test-key');
+    Http::fake(['geocoder.test/*' => Http::response(['results' => [['components' => ['country_code' => 'ph', 'village' => 'Claimant Barangay', 'city' => 'Manila', 'postcode' => '1000']]]])]);
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $payload = app(FormFlowClaimPayloadNormalizer::class)->normalize(['location_capture' => ['latitude' => 14.5, 'longitude' => 121.0]]);
+    $evidence = app(ClaimPayoutLocalityEvidence::class)->capture(Request::create('/', 'POST'), $payload['inputs']['location'], true);
+    app(ClaimPayoutLocalityContext::class)->remember($voucher, 'treasury-locality-claim', $evidence);
+    $provider = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'LOCALITY-1', provider: 'netbank');
+    $result = app(SubmitPayCodeClaim::class)->handle($voucher, [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        '_meta' => ['idempotency_key' => 'treasury-locality-claim'],
+    ]);
+    expect($provider->lastRequest?->recipient?->address?->address1)->toBe('Claimant Barangay')
+        ->and($result->status)->toBe('succeeded');
+    expect(DB::table('x_change_payout_submission_claims')->where('voucher_id', $voucher->getKey())->count())->toBe(1);
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->value('status'))->toBe('completed');
+    DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->update([
+        'status' => 'processing', 'lease_token' => 'abandoned', 'lease_until' => now()->subMinute(),
+    ]);
+    $this->artisan('x-change:claim:deliver-treasury-payouts', ['--limit' => 10])->assertSuccessful();
+    $provider->assertDisburseCalledTimes(1);
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->value('status'))->toBe('completed');
+});
+
+it('submits a location-enabled claim through the web endpoint to a simulated treasury payout', function (): void {
+    config()->set('x-change.payout_locality.enabled', true);
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    config()->set('x-change.payout_locality.coordinate_endpoint', '');
+    config()->set('x-change.payout_locality.coordinate_api_key', '');
+    config()->set('location-handler.opencage_endpoint', 'https://geocoder.test/reverse');
+    config()->set('location-handler.opencage_api_key', 'test-key');
+    Http::fake(['geocoder.test/*' => Http::response(['results' => [['components' => ['country_code' => 'ph', 'village' => 'Claimant Barangay', 'city' => 'Manila', 'postcode' => '1000']]]])]);
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout(true);
+    $provider = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'LOCALITY-WEB', provider: 'netbank');
+    $flow = Mockery::mock(FormFlowService::class);
+    $flow->shouldReceive('getFlowState')->once()->andReturn([
+        'flow_id' => 'locality-web',
+        'collected_data' => [
+            'wallet' => ['mobile' => '09173011987', 'bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+            'location_capture' => ['latitude' => 14.5, 'longitude' => 121.0],
+        ],
+    ]);
+    $flow->shouldReceive('clearFlow')->once()->with('locality-web');
+    app()->instance(FormFlowService::class, $flow);
+
+    $this->post(route('x-change.claim.submit', ['code' => $voucher->code]), ['flow_id' => 'locality-web'])
+        ->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+    expect($provider->lastRequest?->recipient?->address?->address1)->toBe('Claimant Barangay')
+        ->and($provider->lastRequest?->recipient?->address?->source)->toBe('location');
+    $provider->assertDisburseCalledTimes(1);
+    Http::assertSentCount(1);
+});
+
+it('surfaces a treasury provider approval challenge after the redemption commits', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    $reference = $voucher->code.'-09173011987-S1';
+    $provider->nextException = PendingConstellationOtpException::fromPayload([
+        'request_id' => $reference, 'account_number' => 'private-account',
+    ]);
+    $result = app(SubmitPayCodeClaim::class)->handle($voucher, [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        '_meta' => ['idempotency_key' => 'treasury-approval-claim'],
+    ]);
+    expect($result->status)->toBe('approval_required')
+        ->and(data_get($result->meta, 'reference_id'))->toBe($reference)
+        ->and(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->id)->value('status'))->toBe('approval_required')
+        ->and(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->id)->value('approval_ciphertext'))->not->toContain('private-account');
+    expect(app(DurableTreasuryPayout::class)->approvalFor($voucher, 'another-claim'))->toBeNull();
+    $provider->willReturnSuccessfulResult(transactionId: 'APPROVED-PAYOUT', provider: 'netbank');
+    $continued = app(SubmitPayCodeClaim::class)->handle($voucher->refresh(), [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        '_meta' => ['idempotency_key' => 'treasury-approval-claim'],
+        'approval' => ['resume' => true, 'provider' => 'paynamics', 'reference_id' => $reference],
+        'otp' => ['verified' => true],
+    ]);
+    expect($continued->disbursement['transaction_id'])->toBe('APPROVED-PAYOUT')
+        ->and(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->id)->value('status'))->toBe('completed')
+        ->and(data_get($voucher->refresh()->metadata, 'treasury.pay_code_reservation.status'))->toBe('settled')
+        ->and(VoucherClaim::query()->where('voucher_id', $voucher->id)->exists())->toBeTrue();
+    $provider->assertDisburseCalledTimes(1);
+});
+
+it('completes a treasury approval through the session-bound OTP endpoint', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    $this->withoutMiddleware();
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    $reference = $voucher->code.'-09173011987-S1';
+    $provider->nextException = PendingConstellationOtpException::fromPayload(['request_id' => $reference]);
+    $payload = [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        '_meta' => ['idempotency_key' => 'treasury-otp-session'],
+    ];
+    expect(app(SubmitPayCodeClaim::class)->handle($voucher, $payload)->status)->toBe('approval_required');
+    app(ClaimApprovalResumePayloadSession::class)->put($voucher, $payload);
+    $this->app->bind(ClaimApprovalOtpAuthorizer::class, fn () => new class implements ClaimApprovalOtpAuthorizer
+    {
+        public function authorize(Voucher $voucher, array $payload): array
+        {
+            return ['status' => 'completed', 'voucher_code' => $voucher->code, 'reference_id' => $payload['reference_id'], 'provider' => $payload['provider']];
+        }
+    });
+    $provider->willReturnSuccessfulResult(transactionId: 'OTP-APPROVED', provider: 'netbank');
+    $this->post(route('x-change.claim.approval.otp', ['code' => $voucher->code]), [
+        'otp' => '123456', 'reference_id' => $reference, 'provider' => 'paynamics',
+    ])->assertRedirect(route('x-change.claim.success', ['code' => $voucher->code]));
+    expect(data_get($voucher->refresh()->metadata, 'treasury.pay_code_reservation.status'))->toBe('settled')
+        ->and(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->id)->value('status'))->toBe('completed');
+    $provider->assertDisburseCalledTimes(1);
+    $this->post(route('x-change.claim.approval.otp', ['code' => $voucher->code]), [
+        'otp' => '123456', 'reference_id' => $reference, 'provider' => 'paynamics',
+    ]);
+    $provider->assertDisburseCalledTimes(1);
+});
+
+it('does not present an approval continuation with pending payout as paid', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    $reference = $voucher->code.'-09173011987-S1';
+    $provider->nextException = PendingConstellationOtpException::fromPayload(['request_id' => $reference]);
+    $payload = [
+        'mobile' => '09173011987', 'recipient_country' => 'PH',
+        'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+        '_meta' => ['idempotency_key' => 'pending-approval-claim'],
+    ];
+    expect(app(SubmitPayCodeClaim::class)->handle($voucher, $payload)->status)->toBe('approval_required');
+    $provider->willReturnPendingResult(transactionId: 'PENDING-APPROVED', provider: 'netbank');
+    $payload['approval'] = ['resume' => true, 'provider' => 'paynamics', 'reference_id' => $reference];
+    $payload['otp'] = ['verified' => true];
+    $result = app(SubmitPayCodeClaim::class)->handle($voucher->refresh(), $payload);
+    expect($result->status)->toBe('pending_review')->and($result->disbursed_amount)->toBe(0.0)
+        ->and(data_get($voucher->refresh()->metadata, 'treasury.pay_code_reservation.status'))->toBe('reserved');
+});
+
+it('does not submit a treasury payout when redemption is rolled back', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    DB::beginTransaction();
+    try {
+        app(ExecutionAwarePostRedemptionGate::class)->handle($voucher, fn (Voucher $voucher): Voucher => $voucher);
+        $provider->assertNoDisbursementAttempted();
+    } finally {
+        DB::rollBack();
+    }
+    $provider->assertNoDisbursementAttempted();
+    expect(DB::table('x_change_payout_submission_claims')->where('voucher_id', $voucher->getKey())->count())->toBe(0);
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->count())->toBe(0);
+});
+
+it('recovers a committed treasury payout when the immediate post-commit callback is lost', function (): void {
+    config()->set('x-change.payout_locality.submission_guard_enabled', true);
+    Bus::fake([DispatchVoucherRedemptionFeedbackJob::class]);
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'OUTBOX-RECOVERED', provider: 'netbank');
+    $connection = DB::connection();
+    $originalManager = app('db.transactions');
+    $connection->setTransactionManager(new class extends DatabaseTransactionsManager
+    {
+        public function commit($connection, $levelBeingCommitted, $newTransactionLevel)
+        {
+            return [];
+        }
+    });
+    try {
+        DB::transaction(fn () => app(SubmitPayCodeClaim::class)->handle($voucher, [
+            'mobile' => '09173011987', 'recipient_country' => 'PH',
+            'bank_account' => ['bank_code' => 'GXCHPHM2XXX', 'account_number' => '09173011987'],
+            '_meta' => ['idempotency_key' => 'outbox-crash-test'],
+        ]));
+    } finally {
+        $connection->setTransactionManager($originalManager);
+    }
+    $provider->assertNoDisbursementAttempted();
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->value('status'))->toBe('pending');
+    $this->artisan('x-change:claim:deliver-treasury-payouts', ['--limit' => 10])->assertSuccessful();
+    $provider->assertDisburseCalledTimes(1);
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->value('status'))->toBe('completed');
+    $this->artisan('x-change:claim:deliver-treasury-payouts', ['--limit' => 10])->assertSuccessful();
+    $provider->assertDisburseCalledTimes(1);
+});
+
+it('holds an interrupted submission for review rather than sending it again', function (): void {
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    DB::table('x_change_treasury_payout_outbox')->insert([
+        'voucher_id' => $voucher->getKey(), 'status' => 'processing', 'lease_token' => 'abandoned',
+        'lease_until' => now()->subMinute(), 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    DB::table('x_change_payout_submission_claims')->insert([
+        'voucher_id' => $voucher->getKey(), 'reference_hash' => hash('sha256', 'uncertain-reference'),
+        'claim_type' => 'withdraw', 'created_at' => now(),
+    ]);
+    $this->artisan('x-change:claim:deliver-treasury-payouts')->assertSuccessful();
+    $provider->assertNoDisbursementAttempted();
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->getKey())->value('status'))->toBe('review');
+});
+
+it('moves an interrupted approval continuation to review without resubmitting', function (): void {
+    ['voucher' => $voucher] = treasuryBackedVoucherForPayout();
+    $provider = fakePayoutProvider();
+    DB::table('x_change_treasury_payout_outbox')->insert([
+        'voucher_id' => $voucher->id, 'status' => 'approval_required', 'created_at' => now()->subMinutes(10), 'updated_at' => now(),
+    ]);
+    DB::table('x_change_payout_submission_claims')->insert([
+        'voucher_id' => $voucher->id, 'reference_hash' => hash('sha256', 'approval-reference'),
+        'claim_type' => 'approval', 'created_at' => now()->subMinutes(10),
+    ]);
+    $this->artisan('x-change:claim:deliver-treasury-payouts')->assertSuccessful();
+    $provider->assertNoDisbursementAttempted();
+    expect(DB::table('x_change_treasury_payout_outbox')->where('voucher_id', $voucher->id)->value('status'))->toBe('review');
 });
 
 it('pays a treasury-backed pay code without a legacy cash entity', function (): void {
@@ -444,8 +753,21 @@ it('refurbishes the same pay code with an immutable corrected destination and se
         'needs_review' => false,
         'error_message' => 'AC01 (Incorrect account number)',
         'completed_at' => now(),
+        'bank_source_snapshot' => ['provider' => 'netbank', 'account_number' => '991100001234', 'customer_id' => '1234'],
+        'payout_identity_snapshot' => [
+            'recipient' => ['role' => 'recipient', 'name' => 'Recipient', 'address' => ['address1' => 'Recovery locality', 'city' => 'Manila', 'country' => 'PH', 'postal_code' => '1000', 'source' => 'synthetic']],
+        ],
     ])->save();
     DisbursementRejected::dispatch($originalReconciliation->fresh());
+    $corruptSource = VoucherBankSource::query()->create([
+        'voucher_id' => $voucher->getKey(),
+        'source_ciphertext' => ['provider' => 'netbank', 'account_number' => '991100009999', 'customer_id' => '1234'],
+    ]);
+    expect(fn () => app(RefurbishRejectedPayCodePayout::class)->handle(
+        voucher: $voucher, requestedBy: $issuer, bankCode: 'GXCHPHM2XXX', accountNumber: '09173011987',
+    ))->toThrow(RuntimeException::class, 'does not match');
+    $provider->assertDisburseCalledTimes(1);
+    $corruptSource->delete();
     $payableBefore = treasuryBackedPayoutPositionBalance(
         $issuer,
         TreasuryPositionPurpose::BeneficiaryPayoutPayable,
@@ -498,7 +820,11 @@ it('refurbishes the same pay code with an immutable corrected destination and se
         ->where('voucher_id', $voucher->getKey())
         ->sole();
 
-    expect($revision->account_number_ciphertext)->toBe('09173011987')
+    expect($provider->lastRequest?->recipient?->address?->address1)->toBe('Recovery locality')
+        ->and($provider->lastRequest?->source_account?->account_number)->toBe('991100001234')
+        ->and($settledReconciliation->bank_source_snapshot['account_number'])->toBe('991100001234')
+        ->and(data_get($settledReconciliation->payout_identity_snapshot, 'recipient.address.address1'))->toBe('Recovery locality')
+        ->and($revision->account_number_ciphertext)->toBe('09173011987')
         ->and($revision->mobile_ciphertext)->toBe('09173011987')
         ->and($revision->account_number_masked)->toBe('*******1987')
         ->and(data_get($revision->validation_metadata, 'institution_key'))->toBe('gcash')
@@ -1044,7 +1370,7 @@ it('resumes the known pre-provider reference persistence failure exactly once', 
 /**
  * @return array{issuer: object, voucher: Voucher}
  */
-function treasuryBackedVoucherForPayout(): array
+function treasuryBackedVoucherForPayout(bool $withLocation = false, array $additionalInputs = []): array
 {
     $issuer = actingAsTestUser();
     enableNetbankTreasuryForTests();
@@ -1079,17 +1405,24 @@ function treasuryBackedVoucherForPayout(): array
         currency: 'PHP',
         evidenceReference: 'netbank:treasury-backed-payout',
     );
+    $instructions = validVoucherInstructions(
+        amount: 20,
+        overrides: [
+            'metadata' => [
+                'flow_type' => 'disbursable',
+                'issuer_id' => (string) $issuer->getKey(),
+            ],
+        ],
+    )->toArray();
+    if ($withLocation) {
+        data_set($instructions, 'inputs.fields', ['location']);
+    }
+    if ($additionalInputs !== []) {
+        data_set($instructions, 'inputs', $additionalInputs);
+    }
     $voucher = app(IssueTreasuryBackedPayCode::class)->handle(
         issuer: $issuer,
-        instructions: validVoucherInstructions(
-            amount: 20,
-            overrides: [
-                'metadata' => [
-                    'flow_type' => 'disbursable',
-                    'issuer_id' => (string) $issuer->getKey(),
-                ],
-            ],
-        )->toArray(),
+        instructions: $instructions,
         expiresAt: now()->addWeek(),
     );
     app(TreasuryPayCodeAccountingService::class)->reserve(

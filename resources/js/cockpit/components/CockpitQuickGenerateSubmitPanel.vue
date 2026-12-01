@@ -1,6 +1,13 @@
 <script setup lang="ts">
+import { inject } from "vue";
+import { balanceVisibilityKey } from "../balanceVisibility";
+import CockpitIssuanceDiagnosticController from '@/actions/LBHurtado/XChange/Http/Controllers/Web/Cockpit/CockpitIssuanceDiagnosticController';
+import { issuanceFailure, riderUrlError, urlEvidence, type IssuanceFieldError, type RiderUrlPolicy } from '../issuanceErrors';
 import type { PayCodeStampPreviewState } from "../payCodeStampPreview";
 import CockpitStampDesigner from './CockpitStampDesigner.vue';
+import CockpitDocumentEditor from './CockpitDocumentEditor.vue';
+import CockpitRiderEditor from './CockpitRiderEditor.vue';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { defaultStampPresentation, changeStampPresentation } from '../stampQrPresentation';
 import type { StampDesignOption, StampPresentation, StampOptions } from '../stampQrPresentation';
 import CockpitPayCodeTemplateStoreController from "@/actions/LBHurtado/XChange/Http/Controllers/Web/Cockpit/CockpitPayCodeTemplateStoreController";
@@ -23,6 +30,7 @@ import {
   LoaderCircle,
   MessageSquareText,
   Palette,
+  Pencil,
   RotateCcw,
   Save,
   Sparkles,
@@ -34,7 +42,6 @@ import {
   computed,
   nextTick,
   onBeforeMount,
-  onBeforeUnmount,
   onMounted,
   ref,
   watch,
@@ -107,6 +114,8 @@ import CockpitFeedbackDestinationInput from "./CockpitFeedbackDestinationInput.v
 import CockpitFieldHelp from "./CockpitFieldHelp.vue";
 import CockpitIssuedPayCodeDialog from "./CockpitIssuedPayCodeDialog.vue";
 import CockpitOnDemandIssuanceFundingDialog from "./CockpitOnDemandIssuanceFundingDialog.vue";
+import { useIssuanceProgress } from "../composables/useIssuanceProgress";
+import CockpitIssuanceProgressCard from "./CockpitIssuanceProgressCard.vue";
 import { useClipboard } from "@/composables/useClipboard";
 import CockpitManualCopyButton from "./CockpitManualCopyButton.vue";
 import CockpitPayCodeCanvas from "./CockpitPayCodeCanvas.vue";
@@ -121,19 +130,26 @@ import CockpitQuickGenerateSurfaceSwitch from "./CockpitQuickGenerateSurfaceSwit
 import type { CockpitQuickGenerateSurface } from "./CockpitQuickGenerateSurfaceSwitch.vue";
 import type { CockpitScheduledPortion } from "./CockpitScheduledPortionsEditor.vue";
 import ValueFlowDestination from "@/components/financial/ValueFlowDestination.vue";
+import { BANKS } from "@/data/banks";
+import { isValidValueFlowDestination } from "../valueFlowValidation";
+import CockpitOrderFlowSummary from "./CockpitOrderFlowSummary.vue";
 import CockpitValueUseControl from "./CockpitValueUseControl.vue";
 import type { CockpitValueUseMode } from "./CockpitValueUseControl.vue";
+
+import { useReserveIssuanceProgress, type ReserveIssuance } from "../composables/useReserveIssuanceProgress";
 
 const props = withDefaults(
   defineProps<{
     clientFundsMinor?: number | null;
     collectionDestination?: CockpitCollectionDestination | null;
     mutationContract?: CockpitQuickGenerateMutationContract;
+    invoiceDraftUrl?: string | null;
     claimPreviewContract?: CockpitQuickGenerateClaimPreviewContract;
     draftContract?: CockpitQuickGenerateDraftContract;
     campaignContext?: CockpitQuickGenerateCampaignContext;
     applicationJourney?: { key: string; label: string; kind: string } | null;
     feedbackDefaults?: CockpitQuickGenerateFeedbackDefaults;
+    v2EventCatalog?: Record<string, { label: string; stage: string; workflows: string[]; requires_destination?: boolean }>;
     onboardingOtpRequired?: boolean;
     onboardingPreset?: boolean;
     issuanceSurface?: CockpitQuickGenerateSurface;
@@ -144,6 +160,7 @@ const props = withDefaults(
     instructionCapabilities?: CockpitInstructionCapabilityReadinessMap;
     settlementRailCapabilities?: CockpitSettlementRailCapabilities;
     activeOnDemandFundingOrder?: CockpitOnDemandIssuanceFundingProjection | null;
+    reserveIssuanceIndexUrl?: string | null;
     onDemandIssuancePolicy?: {
       enabled: boolean;
       basis: "full_amount" | "shortfall";
@@ -236,7 +253,7 @@ function inputFieldCapability(field: string): string | null {
 function claimRequirementCategory(
   field: string,
 ): CockpitClaimRequirementCategory {
-  if (["selfie", "signature", "location"].includes(field)) {
+  if (["selfie", "signature", "location", "documents"].includes(field)) {
     return "evidence";
   }
 
@@ -365,6 +382,11 @@ type QuickGenerateTemplateDefaults = {
 
 const voucherInputFieldOptions: VoucherInputFieldOption[] = [
   {
+    value: "documents",
+    label: "Documents",
+    helper: "Ask the recipient to upload documents.",
+  },
+  {
     value: "signature",
     label: "Signature",
     helper: "Require the recipient to provide a signature.",
@@ -439,6 +461,7 @@ const voucherInputFieldPayloadOrder = [
   "location",
   "otp",
   "selfie",
+  "documents",
 ];
 
 const cashTypeOptions: CashTypeOption[] = [
@@ -687,6 +710,12 @@ const quickGenerateTemplateDefaults: Record<
   },
 };
 
+quickGenerateTemplateDefaults.loan = {
+  ...quickGenerateTemplateDefaults['blank-pay-code'],
+  voucherType: 'settlement',
+  includeExecutionInstruction: true,
+};
+
 const selectedTemplate = ref(
   stringValue(props.campaignContext?.draft?.template_key) ??
     stringValue(props.draftContract?.template_key) ??
@@ -745,6 +774,31 @@ const purpose = ref(
 const riderMessageFormat = ref<RiderContentFormat>("plain");
 const count = ref("1");
 const selectedInputFieldValues = ref<string[]>(["mobile"]);
+type ClaimDocument = { key: string; label: string; accept: string[]; required: boolean };
+const claimDocuments = ref<ClaimDocument[]>([]);
+const documentEditorOpen = ref(false);
+const claimDocumentFormats = [
+  { label: "PDF", types: ["application/pdf"] },
+  { label: "Images", types: ["image/jpeg", "image/png"] },
+  { label: "Word", types: ["application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"] },
+  { label: "Excel", types: ["application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"] },
+  { label: "CSV", types: ["text/csv"] },
+];
+function addClaimDocument(): void {
+  let sequence = 1;
+  while (claimDocuments.value.some((document) => document.key === `document_${sequence}`)) sequence++;
+  claimDocuments.value.push({
+    key: `document_${sequence}`,
+    label: sequence === 1 ? 'Document' : `Document ${sequence}`,
+    accept: claimDocumentFormats.flatMap((format) => format.types),
+    required: true,
+  });
+}
+function showClaimDocumentSetup(): void {
+  documentEditorOpen.value = true;
+}
+const claimDocumentsValid = computed(() => !selectedInputFields.value.includes("documents") ||
+  (claimDocuments.value.length > 0 && claimDocuments.value.length <= 5 && claimDocuments.value.every((document) => document.label.trim().length > 0 && document.label.trim().length <= 100 && document.accept.length > 0)));
 const onboardingEnabled = ref(props.onboardingPreset);
 const validationSecret = ref("");
 const requireMobileValidation = ref(true);
@@ -775,6 +829,10 @@ const timeTestValue = ref("");
 const timeLimitMinutes = ref("10");
 const timeTrackDuration = ref(false);
 const riderUrl = ref("");
+const riderEditorOpen = ref(false);
+const riderEditorElement = ref<InstanceType<typeof CockpitRiderEditor> | null>(null);
+const riderEditorObservedUrl = ref<string | null>(null);
+watch(riderEditorOpen, (open) => { if (open) riderEditorObservedUrl.value = riderUrl.value; });
 const riderUrlPreset = ref("");
 const riderRedirectTimeout = ref("");
 const riderSplashHeadline = ref("");
@@ -799,6 +857,7 @@ const riderStampFit = ref<RiderStampFit>("cover");
 const riderStampPosition = ref<RiderStampPosition>("center");
 const riderStampScrim = ref("18");
 const riderStampTheme = ref<RiderStampTheme>("automatic");
+const balanceValuesVisible = inject(balanceVisibilityKey, ref(false));
 const stampPage = usePage();
 const stampClaimEntryArtifact = computed<XChangeQrArtifactData | null>(() =>
   qrArtifactValue(
@@ -854,6 +913,7 @@ const feedbackEmailEnabled = ref(false);
 const feedbackMobileEnabled = ref(false);
 const feedbackWebhookEnabled = ref(false);
 const feedbackTokenErrors = ref<string[]>([]);
+const eventSubscriptions = ref<Array<{ url: string; events: string[] }>>([]);
 const autoFilledFeedback = ref<Record<FeedbackChannel, string | null>>({
   email: null,
   mobile: null,
@@ -885,27 +945,164 @@ const namedClaimSlices = ref<NamedClaimSlice[]>(defaultWholeNamedClaimSlices());
 const rememberedScheduledClaimSlices = ref<NamedClaimSlice[] | null>(null);
 const reusableBalance = ref(false);
 const valueFlowDestination = ref("");
+const valueFlowEditorOpen = ref(false);
+const feeBearerEditorOpen = ref(false);
+const payerDocumentsEditorOpen = ref(false);
+const requestedDocumentsEditorOpen = ref(false);
 const feeBearer = ref<"issuer" | "payer">("issuer");
+const invoiceUploads = ref<{ reference: string; documentId: string; name: string }[]>([]);
+const invoiceDraft = computed(() => invoiceUploads.value[0]?.reference ?? null);
+const invoiceOrderKey = ref<string | null>(null);
+const invoiceUploading = ref(false);
+const invoiceError = ref("");
+const paymentDescription = ref("");
+const paymentReference = ref("");
+const paymentFields = ref<{ label: string; value: string }[]>([]);
+const documentRequestsEnabled = true;
+async function stageInvoice(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  invoiceError.value = "";
+  if (!files.length || !props.invoiceDraftUrl) return;
+  if (files.length + invoiceUploads.value.length > 5) { invoiceError.value = "You can attach up to five documents."; input.value = ""; return; }
+  if (philhealthSettlement.value && files.some((file) => file.size > 5 * 1024 * 1024 || !['application/pdf', 'image/jpeg', 'image/png'].includes(file.type))) {
+    invoiceError.value = "For PhilHealth, attach a PDF, JPEG, or PNG up to 5 MB."; input.value = ""; return;
+  }
+  invoiceUploading.value = true;
+  try {
+    for (const file of files) {
+      const body = new FormData();
+      body.append("invoice", file);
+      const response = await fetch(props.invoiceDraftUrl, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", ...csrfHeader() }, body });
+      const result = await response.json();
+      if (!response.ok || typeof result.reference !== "string" || typeof result.document_id !== "string") throw new Error("upload failed");
+      invoiceUploads.value.push({ reference: result.reference, documentId: result.document_id, name: file.name });
+      invoiceOrderKey.value ??= generateIdempotencyKey();
+    }
+  } catch {
+    invoiceError.value = "Could not upload the invoice. Please try again.";
+  } finally {
+    invoiceUploading.value = false;
+    input.value = "";
+  }
+}
+type RequestedDocument = { type: string; timing: "optional" | "before_payment" | "later_review"; requires_acceptance: boolean; contributor: "payer" | "claimant" | "invited" };
+const requestedDocuments = ref<RequestedDocument[]>([]);
+const documentTypes = computed(() => philhealthSettlement.value ? ["CLAIM_FORM", "HOSPITAL_BILL"] : ["INVOICE", "SUPPORTING_DOCUMENT", "PROOF_OF_PAYMENT"]);
+function addRequestedDocument(): void {
+  const type = documentTypes.value.find((candidate) => !requestedDocuments.value.some((item) => item.type === candidate));
+  if (type) requestedDocuments.value.push({ type, timing: "optional", requires_acceptance: false, contributor: philhealthSettlement.value ? "claimant" : "payer" });
+}
 const settlementRepayment = ref(false);
+const settlementWorkflowChosen = ref(false);
+const settlementInstallmentRemainder = computed(() => {
+  const target = Math.round(Number(targetAmount.value) * 100);
+  const installment = Math.round(Number(rulesMinPayment.value) * 100);
+  return Number.isFinite(target) && Number.isFinite(installment) && target > 0 && installment > 0
+    ? target % installment
+    : 0;
+});
 const valueFlowVisible = computed(
   () => reusableBalance.value || ["payable", "settlement"].includes(voucherType.value),
 );
 const valueFlowValid = computed(
-  () => !valueFlowVisible.value || valueFlowDestination.value === "" ||
-    /^(?:instapay\.[a-z0-9_-]+\.(?:mobile|account):[0-9]{6,34}|account\.mobile:09[0-9]{9}\.client_funds)$/.test(valueFlowDestination.value),
+  () => !valueFlowVisible.value || isValidValueFlowDestination(valueFlowDestination.value),
 );
+const valueFlowSummary = computed(() => {
+  const destination = valueFlowDestination.value;
+  if (!destination || destination.startsWith('account.mobile:')) {
+    return philhealthSettlement.value ? 'Choose a bank or wallet' : 'Client Funds';
+  }
+  const match = /^instapay\.([a-z0-9_-]+)\.(?:mobile|account):([0-9]{6,34})$/i.exec(destination);
+  if (!match) return 'Complete destination details';
+  const name = BANKS.find(bank => bank.code.toLowerCase() === match[1].toLowerCase())?.name ?? match[1].toUpperCase();
+  return `${name} · ${match[2]}`;
+});
 const storedValueReplenishable = ref(false);
 const storedValueMaximumBalance = ref("");
 const storedValueOtpAbove = ref("");
 const voucherType = ref<"redeemable" | "payable" | "settlement">("redeemable");
-const claimOutcome = ref<ClaimOutcomeMode>("provider_disbursement");
+watch(valueFlowVisible, (visible) => {
+  if (!visible) valueFlowEditorOpen.value = false;
+});
+const destinationDrafts: Record<"redeemable" | "payable" | "settlement", string> = {
+  redeemable: "",
+  payable: "",
+  settlement: "",
+};
+const claimOutcome = ref<ClaimOutcomeMode>(props.onboardingPreset ? "account_funding" : "provider_disbursement");
 const targetAmount = ref("");
 const rulesMinPayment = ref("");
 const rulesMaxPayment = ref("");
+function seedBlankSettlementAmounts(): void {
+  const principal = Number(amount.value);
+  if (voucherType.value !== 'settlement' || philhealthSettlement.value || !Number.isFinite(principal) || principal <= 0) return;
+  if (targetAmount.value.trim() === '') targetAmount.value = amount.value;
+  if (rulesMinPayment.value.trim() === '' && rulesMaxPayment.value.trim() === '') {
+    rulesMinPayment.value = amount.value;
+    rulesMaxPayment.value = amount.value;
+  }
+}
 const rulesAllowOverpayment = ref(false);
 const rulesAutoCloseOnFullPayment = ref(true);
 const includeExecutionInstruction = ref(false);
-const executionSchema = ref("voucher.execution.v1");
+const executionSchema = ref("voucher.execution.v2");
+const philhealthSettlement = ref(false);
+const amountBeforePhilhealth = ref<string | null>(null);
+const settlementWorkflow = computed(() =>
+  !settlementWorkflowChosen.value ? "" : philhealthSettlement.value ? "philhealth" : settlementRepayment.value ? "repayment" : "other",
+);
+function selectSettlementWorkflow(event: Event): void {
+  const selected = (event.target as HTMLSelectElement).value;
+  settlementWorkflowChosen.value = selected !== '';
+  if (selected === "philhealth") {
+    requestedDocuments.value = [];
+    amountBeforePhilhealth.value = amount.value;
+    philhealthSettlement.value = true;
+    configurePhilhealthSettlement();
+    return;
+  }
+  if (philhealthSettlement.value && amountBeforePhilhealth.value !== null) {
+    amount.value = amountBeforePhilhealth.value;
+  }
+  amountBeforePhilhealth.value = null;
+  if (philhealthSettlement.value) requestedDocuments.value = [];
+  philhealthSettlement.value = false;
+  settlementRepayment.value = selected === "repayment";
+}
+const availableNotificationEvents = computed(() => {
+  if (props.publicMode) return [];
+  if (!philhealthSettlement.value && includeExecutionInstruction.value && (executionSchema.value === "voucher.execution.v1" || executionDriver.value !== "default")) return [];
+  const workflow = philhealthSettlement.value ? "philhealth" : voucherType.value === "payable" ? "payable" : null;
+  if (workflow === null) return [];
+  return Object.entries(props.v2EventCatalog ?? {})
+    .filter(([, event]) => event.workflows.includes(workflow)
+      && (!event.requires_destination || valueFlowDestination.value.startsWith("instapay.")))
+    .map(([key, event]) => ({ key, label: event.label }));
+});
+const eventWebhookError = computed<string | null>(() => {
+  if (eventSubscriptions.value.length === 0) return null;
+  for (const subscription of eventSubscriptions.value) {
+    if (!isValidWebhookUrl(subscription.url.trim())) return "Enter an http(s) URL for each event webhook.";
+    if (subscription.events.length === 0) return "Select at least one event for each webhook.";
+    if (subscription.events.some((key) => !availableNotificationEvents.value.some((event) => event.key === key))) return "Remove events that are unavailable for this workflow.";
+  }
+  return null;
+});
+function configurePhilhealthSettlement(): void {
+  if (!philhealthSettlement.value) return;
+  if (requestedDocuments.value.length === 0) {
+    requestedDocuments.value = ["CLAIM_FORM", "HOSPITAL_BILL"].map((type) => ({ type, timing: "before_payment", requires_acceptance: false, contributor: "claimant" }));
+  }
+  if (!(Number(targetAmount.value) > 0) && Number(amount.value) > 0) {
+    targetAmount.value = amount.value;
+  }
+  amount.value = "0";
+  settlementRepayment.value = false;
+  if (selectedInputFieldValues.value.length === 0) {
+    selectedInputFieldValues.value = ["signature"];
+  }
+}
 const executionDriver = ref("default");
 const executionMode = ref("");
 const executionPipeline = ref("");
@@ -920,6 +1117,8 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl);
+let retryAttempt: { signature: string; key: string } | null = null;
 const lastStatus = ref("ready");
 const lastMessage = ref("Ready to issue when the design is complete.");
 const lastResponse = ref<Record<string, unknown> | null>(null);
@@ -954,18 +1153,18 @@ function reviewClaimExperience(): void {
   canvasSectionElement.value?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 }
 const canvasSectionElement = ref<HTMLElement | null>(null);
-const canvasView = ref<"stamp" | "design" | "claim" | "cost">("stamp");
+const canvasView = ref<"stamp" | "design" | "claim" | "cost" | "flow">("stamp");
 const costPreviewOpen = ref(false);
 const amountInputElement = ref<InstanceType<typeof CockpitAmountPicker> | null>(
   null,
 );
-const issueActionMenuElement = ref<HTMLDetailsElement | null>(null);
 const amountCalculatorPreview = ref<number | null>(null);
 const amountCalculatorEstimatePending = ref(false);
 const riderDesignEditor = ref<RiderDesignEditor>("appearance");
 const riderDesignTeleportReady = ref(false);
 const startingPoint = ref<"blank" | "last" | "template">("blank");
 const templatePickerOpen = ref(false);
+const templatesEditorOpen = ref(false);
 const saveTemplateOpen = ref(false);
 const orderOptionsOpen = ref(false);
 const saveTemplateName = ref("");
@@ -977,38 +1176,219 @@ const templateSaveError = ref("");
 const saveTemplateMode = ref<"create" | "update">("create");
 const activeSavedTemplate = ref<CockpitSavedPayCodeTemplate | null>(null);
 const applyingStartingPoint = ref(false);
-const submissionErrors = ref<Array<{ field: string; message: string }>>([]);
+const submissionErrors = ref<IssuanceFieldError[]>([]);
+const submissionReference = ref("");
+const diagnosticReportState = ref<"idle" | "saving" | "saved" | "unavailable">(
+  "idle",
+);
+const diagnosticCopied = ref(false);
+const riderLinkError = computed(
+  () =>
+    riderUrlError(
+      riderUrl.value,
+      stampPage.props.rider_url_policy as RiderUrlPolicy | undefined,
+    ) ??
+    submissionErrors.value.find((error) => error.path === "rider.url")
+      ?.message ??
+    null,
+);
+function fieldError(path: string): string | null {
+  return (
+    submissionErrors.value.find((error) => error.path === path)?.message ?? null
+  );
+}
+watch(
+  [amount, purpose, feedbackMobile, feedbackEmail, feedbackWebhook],
+  (current, previous) => {
+    const paths = [
+      "cash.amount",
+      "rider.message",
+      "feedback.mobile",
+      "feedback.email",
+      "feedback.webhook",
+    ];
+    const changed = paths.filter(
+      (_, index) => current[index] !== previous[index],
+    );
+    submissionErrors.value = submissionErrors.value.filter(
+      (error) => !changed.includes(error.path ?? ""),
+    );
+  },
+);
+watch(riderUrl, () => {
+  submissionErrors.value = submissionErrors.value.filter(
+    (error) => error.path !== "rider.url",
+  );
+});
+async function focusIssuanceField(path?: string): Promise<void> {
+  if (path === "rider.url") {
+    riderEditorOpen.value = true;
+    await nextTick();
+    await riderEditorElement.value?.focusUrl();
+    return;
+  }
+  if (path?.startsWith("feedback.")) {
+    orderOptionsOpen.value = true;
+    await nextTick();
+    document
+      .querySelector<HTMLElement>(
+        '[data-testid="cockpit-quick-generate-primary-feedback"] input',
+      )
+      ?.focus();
+    return;
+  }
+  const selectors: Record<string, string> = {
+    "cash.amount": '[data-testid="cockpit-quick-generate-primary-amount"]',
+    "rider.message": "#cockpit-primary-purpose",
+    "feedback.mobile":
+      '[data-testid="cockpit-quick-generate-primary-feedback"] input',
+    "feedback.email": '[data-testid="cockpit-quick-generate-feedback-email"]',
+  };
+  const target = path ? selectors[path] : null;
+  if (target) document.querySelector<HTMLElement>(target)?.focus();
+}
+async function copyDiagnosticReference(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(submissionReference.value);
+    diagnosticCopied.value = true;
+  } catch {
+    diagnosticCopied.value = false;
+  }
+}
+function newSubmissionReference(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  return uuid && /^[a-f0-9-]{36}$/i.test(uuid)
+    ? uuid
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+        const value = Math.floor(Math.random() * 16);
+        return (char === "x" ? value : (value & 3) | 8).toString(16);
+      });
+}
+async function reportIssuanceFailure(
+  reference: string,
+  payload: Record<string, unknown>,
+  response?: Response,
+  clientValidation = false,
+): Promise<void> {
+  if (props.publicMode) {
+    diagnosticReportState.value = "unavailable";
+    return;
+  }
+  diagnosticReportState.value = "saving";
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const route = CockpitIssuanceDiagnosticController();
+    const rawType =
+      response?.headers?.get("content-type")?.split(";")[0].trim() ?? null;
+    const rawId =
+      response?.headers?.get("cf-ray") ??
+      response?.headers?.get("x-request-id") ??
+      null;
+    const requestId =
+      rawId && /^[a-zA-Z0-9_.:-]{1,128}$/.test(rawId) ? rawId : null;
+    const observed = riderEditorObservedUrl.value ?? riderUrl.value;
+    const preview = String(riderSummary.value.url ?? "");
+    const submitted = String(
+      (payload.rider as Record<string, unknown> | undefined)?.url ?? "",
+    );
+    const errorFields = submissionErrors.value
+      .map((error) => error.path)
+      .filter((path): path is string => Boolean(path))
+      .slice(0, 20);
+    const [editorEvidence, previewEvidence, submittedEvidence] =
+      await Promise.all([
+        urlEvidence(observed),
+        urlEvidence(preview),
+        urlEvidence(submitted),
+      ]);
+    const evidence = {
+      editor: editorEvidence,
+      preview: previewEvidence,
+      submitted: submittedEvidence,
+    };
+    const result = await fetch(route.url, {
+      method: route.method.toUpperCase(),
+      credentials: "same-origin",
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...csrfHeader(),
+      },
+      body: JSON.stringify({
+        reference,
+        failure_kind: clientValidation
+          ? "client_validation"
+          : response
+            ? "http"
+            : "network",
+        error_fields: errorFields,
+        http_status: response?.status ?? 0,
+        content_type:
+          rawType === null
+            ? null
+            : ["application/json", "text/html", "text/plain"].includes(rawType)
+              ? rawType
+              : "other",
+        request_id: requestId,
+        url_evidence: evidence,
+      }),
+    });
+    const body = await safeJson(result);
+    if (submissionReference.value === reference)
+      diagnosticReportState.value =
+        result.ok && body.recorded === true ? "saved" : "unavailable";
+  } catch {
+    if (submissionReference.value === reference)
+      diagnosticReportState.value = "unavailable";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 const submissionErrorHeading = ref("Fix these fields before issuing");
 const publicIssuancePaused = ref(false);
 
 const collectionDestinationError = computed<string | null>(() => {
   return (
     submissionErrors.value.find(
-      (error) => error.field === "metadata.collection_wallet_id",
+      (error) => error.path === "metadata.collection_wallet_id",
     )?.message ?? null
   );
 });
+
+const issuanceReadyNotice = ref(false);
+const issuanceProgress = useIssuanceProgress(onDemandFundingProjection, {
+  onIssued: handleOnDemandIssued,
+  storageKey: `x-change.issuance-progress:${typeof window === "undefined" ? "" : window.location.pathname}`,
+});
+
+function viewIssuanceProgress(): void {
+  issuanceReadyNotice.value = false;
+  if (onDemandFundingProjection.value?.status === "issued" && onDemandFundingProjection.value.order.voucher) {
+    issuedPayCodeDialogOpen.value = true;
+  } else {
+    issuanceProgress.dismissed.value = false;
+    onDemandFundingDialogOpen.value = true;
+  }
+}
 
 onBeforeMount((): void => {
   initializeStartingPoint();
 
   if (props.activeOnDemandFundingOrder) {
     onDemandFundingProjection.value = props.activeOnDemandFundingOrder;
-    onDemandFundingDialogOpen.value = true;
+    onDemandFundingDialogOpen.value = !issuanceProgress.dismissed.value;
     lastStatus.value = "awaiting_funds";
     lastMessage.value =
-      "Your frozen instruction is still waiting for its exact payment.";
+      props.activeOnDemandFundingOrder.lifecycle.message;
   }
 });
 
 onMounted((): void => {
   riderDesignTeleportReady.value = true;
-  document.addEventListener("pointerdown", closeIssueActionMenuFromOutside);
+  void reserveProgress.restore();
   void focusAmountEditor();
-});
-
-onBeforeUnmount((): void => {
-  document.removeEventListener("pointerdown", closeIssueActionMenuFromOutside);
 });
 
 async function focusAmountEditor(): Promise<void> {
@@ -1049,7 +1429,10 @@ watch(riderStampShowTagline, (visible): void => {
   }
 });
 
-watch(amount, (): void => {
+watch(amount, (currentAmount, previousAmount): void => {
+  if (!(Number(previousAmount) > 0) && Number(currentAmount) > 0) {
+    seedBlankSettlementAmounts();
+  }
   if (sliceMode.value === "whole") {
     configureWholeAmountSlices();
   }
@@ -1110,11 +1493,28 @@ watch(claimOutcome, (outcome): void => {
   feeStrategy.value = "absorb";
 });
 
-watch(voucherType, (type): void => {
+watch(voucherType, (type, previousType): void => {
+  destinationDrafts[previousType] = valueFlowDestination.value;
+  valueFlowDestination.value = destinationDrafts[type];
+  if (type === 'settlement') {
+    settlementRepayment.value = true;
+    settlementWorkflowChosen.value = true;
+    seedBlankSettlementAmounts();
+  }
+  if (type !== "settlement") {
+    settlementWorkflowChosen.value = false;
+    settlementRepayment.value = false;
+    requestedDocuments.value = requestedDocuments.value.map((item) => item.contributor === "claimant" ? { ...item, contributor: "payer" } : item);
+    if (philhealthSettlement.value && amountBeforePhilhealth.value !== null) {
+      amount.value = amountBeforePhilhealth.value;
+    }
+    amountBeforePhilhealth.value = null;
+    philhealthSettlement.value = false;
+  }
   if (type === "payable" && claimOutcome.value === "account_funding") {
     claimOutcome.value = "provider_disbursement";
   }
-});
+}, { flush: "sync" });
 
 watch(onboardingEnabled, (enabled): void => {
   if (enabled) {
@@ -1178,6 +1578,7 @@ function applyTemplateDefaults(templateKey: string): void {
   feedbackMobile.value = defaults.feedbackMobile;
   feedbackEmail.value = defaults.feedbackEmail;
   feedbackWebhook.value = defaults.feedbackWebhook;
+  eventSubscriptions.value = [];
   provider.value = defaults.provider;
   riderUrl.value = defaults.riderUrl;
   riderUrlPreset.value = "";
@@ -1215,24 +1616,29 @@ function applyTemplateDefaults(templateKey: string): void {
   customMandates.value = "";
   applyTemplateSliceDefaults(defaults);
   reusableBalance.value = false;
+  philhealthSettlement.value = false;
   storedValueReplenishable.value = false;
   storedValueMaximumBalance.value = formatSliceAmount(
     normalizedPayCodeAmount(),
   );
   storedValueOtpAbove.value = "";
   valueFlowDestination.value = "";
-  settlementRepayment.value = false;
+  settlementRepayment.value = templateKey === 'loan';
+  settlementWorkflowChosen.value = templateKey === 'loan';
   feeBearer.value = "issuer";
   voucherType.value = defaults.voucherType;
   targetAmount.value = defaults.targetAmount;
   includeExecutionInstruction.value = defaults.includeExecutionInstruction;
+  executionSchema.value = defaults.executionDriver === "settlement_envelope"
+    ? "voucher.execution.v1"
+    : "voucher.execution.v2";
   executionDriver.value = defaults.executionDriver;
-  claimOutcome.value = defaults.claimOutcome;
+  claimOutcome.value = onboardingEnabled.value ? "account_funding" : defaults.claimOutcome;
   executionPipeline.value =
     defaults.executionDriver === "settlement_envelope"
       ? "readiness, authorize, execute"
       : "";
-  metadataFlowType.value = templateKey;
+  metadataFlowType.value = templateKey === 'loan' ? 'settlement' : templateKey;
   lastStatus.value = "ready";
   lastMessage.value = `${selectedTemplateName.value} defaults applied. Submit will call the existing x-change issuance handoff route.`;
   lastResponse.value = null;
@@ -1404,7 +1810,7 @@ function applySavedTemplate(template: CockpitSavedPayCodeTemplate): void {
   applyingStartingPoint.value = false;
   amount.value = "";
   purpose.value = "";
-  applyInstructionBlueprint(template.instructions, true);
+  applyInstructionBlueprint(template.instructions, true, true);
   startingPoint.value = "template";
   activeSavedTemplate.value = template;
   templatePickerOpen.value = false;
@@ -1420,7 +1826,6 @@ function reusableTemplateInstructions(): Record<string, unknown> {
   >;
   const cash = instructionRecord(instructions, ["cash"]);
   const cashValidation = instructionRecord(cash, ["validation"]);
-  const feedback = instructionRecord(instructions, ["feedback"]);
   const metadata = instructionRecord(instructions, ["metadata"]);
   const cockpit = instructionRecord(instructionRecord(metadata, ["custom"]), [
     "cockpit",
@@ -1428,9 +1833,6 @@ function reusableTemplateInstructions(): Record<string, unknown> {
 
   delete cashValidation.secret;
   delete cashValidation.mobile;
-  delete feedback.email;
-  delete feedback.mobile;
-  delete feedback.webhook;
   delete cockpit.recipient_reference;
   delete cockpit.campaign_context;
   delete cockpit.saved_template;
@@ -1610,6 +2012,7 @@ async function issueReviewedOrder(): Promise<void> {
 function applyInstructionBlueprint(
   instructions: Record<string, unknown>,
   clearRecipient: boolean,
+  preserveFeedback = false,
 ): void {
   interpretedPrompt.value = instructionString(instructions, [
     "metadata",
@@ -1706,6 +2109,10 @@ function applyInstructionBlueprint(
     "inputs",
     "fields",
   ]);
+  const savedDocuments = dataGet(instructions, ["inputs", "documents"]);
+  claimDocuments.value = Array.isArray(savedDocuments) ? savedDocuments.filter((entry): entry is ClaimDocument =>
+    entry !== null && typeof entry === "object" && typeof entry.key === "string" && typeof entry.label === "string" && Array.isArray(entry.accept) && typeof entry.required === "boolean",
+  ).map((entry) => ({ ...entry, accept: [...entry.accept] })) : [];
   // Invitation mode is durable: a template or saved/last design may turn
   // it on, but never turns it off. Only the explicit issue-action menu (see
   // setOnboardingMode) may disable it.
@@ -1915,6 +2322,11 @@ function applyInstructionBlueprint(
   feedbackEmailEnabled.value = feedbackEmail.value !== "";
   feedbackMobileEnabled.value = feedbackMobile.value !== "";
   feedbackWebhookEnabled.value = feedbackWebhook.value !== "";
+  const subscriptions = dataGet(instructions, ["feedback", "webhooks"]);
+  eventSubscriptions.value = Array.isArray(subscriptions) ? subscriptions.map((subscription) => ({
+    url: instructionString(subscription, ["url"]),
+    events: instructionStringArray(subscription, ["events"]),
+  })) : [];
 
   prefix.value = instructionString(instructions, ["prefix"]);
   mask.value = instructionString(instructions, ["mask"]);
@@ -1987,7 +2399,7 @@ function applyInstructionBlueprint(
     rememberedClaimOutcome === "provider_disbursement" ||
     rememberedClaimOutcome === "account_funding"
   ) {
-    claimOutcome.value = rememberedClaimOutcome;
+    claimOutcome.value = onboardingEnabled.value ? "account_funding" : rememberedClaimOutcome;
   }
 
   targetAmount.value = rememberedTargetAmount;
@@ -2005,10 +2417,14 @@ function applyInstructionBlueprint(
     dataGet(instructions, ["rules", "auto_close_on_full_payment"]) !== false;
 
   const execution = instructionRecord(instructions, ["execution"]);
+  philhealthSettlement.value = instructionString(execution, ["schema"]) === "voucher.execution.v2"
+    && instructionString(execution, ["settlement", "driver"]) === "philhealth-bst";
   settlementRepayment.value = instructionString(instructions, ["rules", "settlement_mode"]) === "disburse_then_repay";
+  settlementWorkflowChosen.value = settlementRepayment.value || instructionString(instructions, ["execution", "metadata", "settlement_workflow"]) === 'collect_for_settlement' || philhealthSettlement.value;
   feeBearer.value = instructionString(instructions, ["fee_bearer"]) === "payer" ? "payer" : "issuer";
   valueFlowDestination.value =
     instructionString(instructions, ["value_flow", "destination"]) ||
+    instructionString(instructions, ["execution", "value_flow", "destination"]) ||
     instructionString(instructions, ["execution", "metadata", "value_flow", "destination"]) || "";
   const storedValuePolicy = instructionRecord(instructions, ["stored_value"]);
   const compiledStoredValuePolicy = instructionRecord(execution, [
@@ -2066,12 +2482,14 @@ function applyInstructionBlueprint(
   if (clearRecipient) {
     recipientReference.value = "";
     validationSecret.value = "";
-    feedbackEmail.value = "";
-    feedbackMobile.value = "";
-    feedbackWebhook.value = "";
-    feedbackEmailEnabled.value = false;
-    feedbackMobileEnabled.value = false;
-    feedbackWebhookEnabled.value = false;
+    if (!preserveFeedback) {
+      feedbackEmail.value = "";
+      feedbackMobile.value = "";
+      feedbackWebhook.value = "";
+      feedbackEmailEnabled.value = false;
+      feedbackMobileEnabled.value = false;
+      feedbackWebhookEnabled.value = false;
+    }
     startsAt.value = "";
     expiresAt.value = "";
   }
@@ -2260,6 +2678,7 @@ const normalizedFeedbackMobile = computed<string>(() =>
 );
 
 const feedbackMobileError = computed<string | null>(() => {
+  if (fieldError("feedback.mobile")) return fieldError("feedback.mobile");
   const mobile = feedbackMobile.value.trim();
 
   if (mobile === "") {
@@ -2292,6 +2711,7 @@ const feedbackValidationErrors = computed<string[]>(() => {
     feedbackEmailError.value,
     feedbackMobileError.value,
     feedbackWebhookError.value,
+    eventWebhookError.value,
     ...feedbackTokenErrors.value,
   ].filter((error): error is string => error !== null);
 });
@@ -2500,9 +2920,17 @@ const canSubmit = computed<boolean>(() => {
   const settlementTargetIsValid =
     voucherType.value !== "settlement" ||
     (Number.isFinite(normalizedTargetAmount) && normalizedTargetAmount > 0);
+  const principalMinor = Math.round(normalizedAmount * 100);
+  const targetMinor = Math.round(normalizedTargetAmount * 100);
+  const installmentMinor = Math.round(Number(rulesMinPayment.value) * 100);
+  const settlementScheduleIsValid = !settlementRepayment.value || voucherType.value !== 'settlement' ||
+    (principalMinor > 0 && targetMinor >= principalMinor && installmentMinor > 0 && targetMinor % installmentMinor === 0);
 
   return (
     props.mutationContract?.runtime_enabled === true &&
+    !invoiceUploading.value && invoiceError.value === "" &&
+    claimDocumentsValid.value &&
+    (!selectedInputFields.value.includes("documents") || (documentPricingCurrent.value && livePricingEstimate.value?.charges?.some((charge) => charge.catalog_item_reference === "inputs.fields.documents") === true)) &&
     !publicIssuancePaused.value &&
     routeUrl.value !== null &&
     (!props.turnstile?.enabled || props.turnstileToken !== "") &&
@@ -2523,7 +2951,12 @@ const canSubmit = computed<boolean>(() => {
     (specializedJourney.value === null || (voucherType.value === 'redeemable' && count.value === '1' && claimOutcome.value === 'provider_disbursement')) &&
     payableAmountIsValid &&
     settlementTargetIsValid &&
+    settlementScheduleIsValid &&
+    (selectedTemplate.value !== 'loan' || (voucherType.value === 'settlement' && settlementRepayment.value)) &&
+    (voucherType.value !== 'settlement' || settlementWorkflowChosen.value) &&
+    (!philhealthSettlement.value || (valueFlowDestination.value !== "" && selectedInputFields.value.length > 0)) &&
     onDemandFundingProjection.value === null &&
+    !reserveProgress.blocking.value &&
     (!isAccountFundingClaim.value || sliceMode.value === "whole")
   );
 });
@@ -2533,9 +2966,13 @@ const canGenerateClaimPreview = computed<boolean>(() => {
 
   return (
     claimPreviewRouteUrl.value !== null &&
+    claimDocumentsValid.value &&
     !previewProcessing.value &&
     Number.isFinite(normalizedAmount) &&
-    normalizedAmount > 0 &&
+    (normalizedAmount > 0 || (philhealthSettlement.value && Number(targetAmount.value) > 0)) &&
+    (!isSettlementVoucher.value || (settlementWorkflowChosen.value && Number(targetAmount.value) > 0
+      && (!settlementRepayment.value || settlementInstallmentRemainder.value === 0 && Number(rulesMinPayment.value) > 0))) &&
+    (!philhealthSettlement.value || (valueFlowDestination.value !== "" && selectedInputFields.value.length > 0)) &&
     payeePolicy.value.issuable &&
     feedbackValid.value &&
     locationRuleError.value === null &&
@@ -3092,21 +3529,18 @@ const isPayableVoucher = computed<boolean>(
 const isSettlementVoucher = computed<boolean>(
   () => voucherType.value === "settlement",
 );
-const requiresCollectionDestination = computed<boolean>(
-  () =>
-    isPayableVoucher.value ||
-    isSettlementVoucher.value ||
-    metadataFlowType.value.trim() === "collectible",
-);
 const amountFieldLabel = computed<string>(() =>
-  isPayableVoucher.value ? "Amount to Collect" : "Amount",
+  philhealthSettlement.value ? "Disbursement Amount" : (isPayableVoucher.value ? "Amount to Collect" : isSettlementVoucher.value && settlementRepayment.value ? "Amount to Disburse" : "Amount"),
 );
 const amountFieldHelp = computed<string>(() =>
-  isPayableVoucher.value
+  philhealthSettlement.value
+    ? "This workflow collects the target amount after review; no value is disbursed to the patient."
+    : isPayableVoucher.value
     ? "Amount to be collected from the payer. Not funded upfront."
     : "Value the recipient can claim. Select the field to open the calculator.",
 );
 const amountFieldError = computed<string | null>(() => {
+  if (fieldError("cash.amount")) return fieldError("cash.amount");
   if (!isPayableVoucher.value) {
     return null;
   }
@@ -3195,43 +3629,11 @@ function setOnboardingMode(enabled: boolean): void {
   onboardingEnabled.value = enabled;
 }
 
-function closeIssueActionMenu(restoreFocus = false): void {
-  const menu = issueActionMenuElement.value;
-
-  if (menu === null) {
-    return;
-  }
-
-  menu.open = false;
-
-  if (restoreFocus) {
-    menu.querySelector<HTMLElement>("summary")?.focus();
-  }
-}
-
-function toggleIssueActionMenu(): void {
-  const menu = issueActionMenuElement.value;
-
-  if (menu !== null && !processing.value) {
-    menu.open = !menu.open;
-  }
-}
-
-function closeIssueActionMenuFromOutside(event: PointerEvent): void {
-  const menu = issueActionMenuElement.value;
-
-  if (
-    menu !== null &&
-    event.target instanceof Node &&
-    !menu.contains(event.target)
-  ) {
-    closeIssueActionMenu();
-  }
-}
-
 function selectIssueAction(enabled: boolean): void {
   setOnboardingMode(enabled);
-  closeIssueActionMenu(true);
+  if (enabled) {
+    claimOutcome.value = "account_funding";
+  }
 }
 
 function applyOnboardingDependencies(): void {
@@ -3299,6 +3701,7 @@ function toggleInputField(field: string, selected: boolean): void {
 
   if (selected) {
     fields.add(field);
+    if (field === "documents" && claimDocuments.value.length === 0) addClaimDocument();
   } else {
     fields.delete(field);
   }
@@ -4144,6 +4547,9 @@ const feedbackSummary = computed<Record<string, unknown>>(() => {
     mobile: mobile === "" ? null : mobile,
     email: email === "" ? null : email,
     webhook: webhook === "" ? null : webhook,
+    ...(eventWebhookError.value === null && eventSubscriptions.value.length > 0
+      ? { webhooks: eventSubscriptions.value.map((subscription) => ({ url: subscription.url.trim(), events: subscription.events })) }
+      : {}),
   };
 });
 
@@ -4889,11 +5295,11 @@ const contractSummaryItems = computed<Array<{ label: string; value: string }>>(
 );
 
 const sanitizedInstructionPayload = computed<Record<string, unknown>>(() => {
-  return buildPayloadShape(true);
+  return buildPayloadShape(true, null, true);
 });
 
 const engineeringPreviewJson = computed<string>(() => {
-  return JSON.stringify(buildPayloadShape(false), null, 2);
+  return JSON.stringify(buildPayloadShape(false, null, true), null, 2);
 });
 const engineeringPreviewExportMessage = ref("");
 const engineeringPreviewClipboard = useClipboard();
@@ -4946,6 +5352,12 @@ watch(canvasView, (view): void => {
   }
 });
 
+watch(settlementWorkflowChosen, (chosen, previouslyChosen): void => {
+  if (chosen && !previouslyChosen && canvasView.value === 'claim' && canGenerateClaimPreview.value) {
+    void generateClaimPreview(false);
+  }
+});
+
 const settlementRulesSummary = computed<Record<string, unknown> | null>(() => {
   const minPayment = Number(rulesMinPayment.value);
   const maxPayment = Number(rulesMaxPayment.value);
@@ -4954,11 +5366,11 @@ const settlementRulesSummary = computed<Record<string, unknown> | null>(() => {
     rules.settlement_mode = "disburse_then_repay";
   }
 
-  if (Number.isFinite(minPayment) && minPayment > 0) {
+  if ((!isSettlementVoucher.value || settlementRepayment.value) && Number.isFinite(minPayment) && minPayment > 0) {
     rules.min_payment = minPayment;
   }
 
-  if (Number.isFinite(maxPayment) && maxPayment > 0) {
+  if ((!isSettlementVoucher.value || settlementRepayment.value) && Number.isFinite(maxPayment) && maxPayment > 0) {
     rules.max_payment = maxPayment;
   }
 
@@ -5017,7 +5429,12 @@ const executionSummary = computed<Record<string, unknown> | null>(() => {
 const livePricingPayload = computed<Record<string, unknown>>(() => {
   const payload = buildPayloadShape(true, amountCalculatorPreview.value);
   if (valueFlowVisible.value && valueFlowDestination.value) {
-    payload.value_flow = { destination: valueFlowDestination.value };
+    const execution = payload.execution as Record<string, unknown> | undefined;
+    if (execution?.schema === "voucher.execution.v2") {
+      execution.value_flow = { destination: valueFlowDestination.value };
+    } else {
+      payload.value_flow = { destination: valueFlowDestination.value };
+    }
   }
   return payload;
 });
@@ -5029,17 +5446,36 @@ const canEstimateLivePricing = computed<boolean>(() => {
   return (
     valueFlowValid.value &&
     Number.isFinite(normalizedAmount) &&
-    normalizedAmount > 0 &&
+    (normalizedAmount > 0 || (philhealthSettlement.value && Number(targetAmount.value) > 0 && valueFlowDestination.value !== "" && selectedInputFields.value.length > 0)) &&
     Number.isFinite(normalizedCount) &&
     normalizedCount > 0
   );
 });
 const {
   estimate: livePricingEstimate,
+  estimatePayload: livePricingEstimatePayload,
   estimating: livePricingEstimating,
   estimateError: livePricingEstimateError,
   refreshEstimate: refreshLivePricingEstimate,
 } = usePayCodeCostEstimate(livePricingPayload, canEstimateLivePricing);
+const documentPricingCurrent = computed(() => !livePricingEstimating.value && livePricingEstimateError.value === null && livePricingEstimate.value !== null && livePricingEstimatePayload.value === JSON.stringify(livePricingPayload.value));
+const serviceFeeAmount = computed(() => documentPricingCurrent.value ? optionalMoney(livePricingEstimate.value?.total) : null);
+const serviceFeeStatus = computed(() => {
+  if (serviceFeeAmount.value !== null) return null;
+  if (livePricingEstimateError.value) return 'Fee estimate unavailable';
+  if (!canEstimateLivePricing.value) return 'Complete the order details to calculate the fee';
+  return 'Calculating fee…';
+});
+const issuerFeeLabel = computed(() => `Issuer pays${serviceFeeAmount.value === null ? '' : ` ${formatAccountMoney(serviceFeeAmount.value)}`} at issuance`);
+const payerFeeLabel = computed(() => `Customer pays${serviceFeeAmount.value === null ? '' : ` ${formatAccountMoney(serviceFeeAmount.value)}`} with the payment`);
+const documentPricingMessage = computed(() => {
+  if (!selectedInputFields.value.includes('documents') || !claimDocumentsValid.value) return null;
+  if (!canEstimateLivePricing.value) return 'Enter the required order details to calculate the document charge.';
+  if (livePricingEstimateError.value !== null) return 'Could not calculate the document charge. Please try again.';
+  if (!documentPricingCurrent.value) return 'Calculating the document charge…';
+  if (!livePricingEstimate.value?.charges?.some(charge => charge.catalog_item_reference === 'inputs.fields.documents')) return 'Document pricing is unavailable. Ask an operator to update the active pricing catalog before issuing.';
+  return null;
+});
 const liveFundingPreflightPayload = computed<Record<string, unknown>>(() =>
   buildPayloadShape(false, amountCalculatorPreview.value),
 );
@@ -5082,8 +5518,12 @@ const liveAccountDebitPending = computed<boolean>(
 const liveAccountDebitAffordability = computed<
   "unknown" | "affordable" | "insufficient-client-funds"
 >(() => {
-  const execution = liveFundingPreflight.value?.funding?.execution;
-
+  const funding = liveFundingPreflight.value?.funding;
+  if (funding && 'account_shortfall_minor' in funding) {
+    if (typeof funding.account_shortfall_minor !== 'number') return 'unknown';
+    return funding.account_shortfall_minor > 0 ? 'insufficient-client-funds' : 'affordable';
+  }
+  const execution = funding?.execution;
   if (execution === "direct") {
     return "affordable";
   }
@@ -5129,7 +5569,7 @@ const requiresOnDemandFunding = computed<boolean>(() => {
 });
 const issueActionLabel = computed<string>(() => {
   if (onboardingEnabled.value) {
-    return "Issue Invitation";
+    return requiresOnDemandFunding.value ? "Fund and Issue Invitation" : "Issue Invitation";
   }
 
   return requiresOnDemandFunding.value
@@ -5157,10 +5597,21 @@ watch([livePricingEstimate, livePricingEstimateError], () => {
 });
 
 async function submit(): Promise<void> {
-  if (!canSubmit.value || processing.value || routeUrl.value === null) {
+  if (!canSubmit.value || processing.value || invoiceUploading.value || routeUrl.value === null) {
     return;
   }
 
+  if (riderLinkError.value !== null) {
+    submissionErrors.value = [{ path: 'rider.url', field: 'Rider → Link', message: riderLinkError.value }];
+    submissionErrorHeading.value = 'Fix these fields before issuing';
+    submissionReference.value = newSubmissionReference();
+    void reportIssuanceFailure(submissionReference.value, buildIssuancePayload(), undefined, true);
+    await focusIssuanceField('rider.url');
+    return;
+  }
+  submissionReference.value = newSubmissionReference();
+  diagnosticReportState.value = 'idle';
+  diagnosticCopied.value = false;
   processing.value = true;
   lastStatus.value = "submitting";
   lastMessage.value =
@@ -5168,8 +5619,12 @@ async function submit(): Promise<void> {
   submissionErrors.value = [];
   submissionErrorHeading.value = "Fix these fields before issuing";
 
-  const idempotencyKey = generateIdempotencyKey();
   const payload = buildIssuancePayload();
+  const signature = JSON.stringify(payload);
+  if (retryAttempt === null || retryAttempt.signature !== signature) {
+    retryAttempt = { signature, key: generateIdempotencyKey() };
+  }
+  const idempotencyKey = invoiceOrderKey.value ?? retryAttempt.key;
 
   emit("submitStart", payload);
 
@@ -5185,6 +5640,7 @@ async function submit(): Promise<void> {
         Accept: "application/json",
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
+        "X-XChange-Submission-Reference": submissionReference.value,
         "X-Requested-With": "XMLHttpRequest",
         ...(props.publicMode && props.turnstile?.enabled
           ? { "X-Turnstile-Token": props.turnstileToken ?? "" }
@@ -5196,8 +5652,9 @@ async function submit(): Promise<void> {
 
     const body = await safeJson(response);
 
-    if (!response.ok) {
-      const normalizedErrors = normalizeSubmissionErrors(body);
+    if (!response.ok || (response.redirected && response.url?.includes('/login')) || (response.ok && !body.schema && !body.result && !body.status)) {
+      const failure = issuanceFailure(response.redirected && response.url?.includes('/login') ? 401 : response.status ?? 422, body);
+      const normalizedErrors = failure.errors;
       const issuanceIsBusy =
         stringValue(body.code) === "PAY_CODE_ISSUANCE_BUSY";
       const issuanceIsPaused =
@@ -5219,30 +5676,40 @@ async function submit(): Promise<void> {
             : (stringValue(body.message) ?? "The Pay Code could not be issued.");
         submissionErrorHeading.value = issuanceIsBusy
           ? "Issuance is temporarily busy"
-          : "Fix these fields before issuing";
+          : failure.heading;
       }
-      submissionErrors.value =
-        normalizedErrors.length > 0
-          ? normalizedErrors
-          : [
-              {
-                field: "Submission",
-                message:
-                  stringValue(body.message) ??
-                  "The Pay Code could not be issued.",
-              },
-            ];
+      submissionErrors.value = issuanceIsPaused || issuanceIsBusy
+        ? [{ field: "Submission", message: lastMessage.value }]
+        : normalizedErrors;
+      if (!issuanceIsPaused && !issuanceIsBusy && !normalizedErrors.some(error => error.path)) {
+        lastMessage.value = failure.errors[0]?.message ?? lastMessage.value;
+      }
+      void reportIssuanceFailure(submissionReference.value, payload, response);
       emit("submitError", body);
 
       return;
     }
 
+    if (body.schema === "x-change.cockpit.reserve-issuance.v1") {
+      reserveProgress.track(body as ReserveIssuance);
+      retryAttempt = null;
+      lastStatus.value = "processing";
+      lastMessage.value = "Preparing your Pay Code. Please do not submit it again.";
+      submissionErrors.value = [];
+      emit("submitSuccess", body);
+      return;
+    }
+
+    retryAttempt = null;
+    invoiceUploads.value = [];
+    invoiceOrderKey.value = null;
     if (body.schema === "x-change.cockpit.on-demand-issuance-funding.v1") {
       checkoutDraftToken.value = null;
       checkoutDraftMessage.value = null;
+      issuanceProgress.dismissed.value = false;
+      onDemandFundingDialogOpen.value = true;
       onDemandFundingProjection.value =
         body as CockpitOnDemandIssuanceFundingProjection;
-      onDemandFundingDialogOpen.value = true;
       lastStatus.value = "awaiting_funds";
       lastMessage.value =
         "The instruction is frozen. Complete the exact payment to issue the Pay Code.";
@@ -5262,24 +5729,14 @@ async function submit(): Promise<void> {
     lastResponse.value = body;
     issuedPayCodeDialogOpen.value = resultCode.value !== null;
     emit("submitSuccess", body);
-  } catch (error) {
-    const body = {
-      message:
-        error instanceof Error
-          ? error.message
-          : "The Pay Code could not be issued.",
-    };
-
-    lastStatus.value = "failed";
-    lastMessage.value = body.message;
-    submissionErrorHeading.value = "Connection issue";
-    submissionErrors.value = [
-      {
-        field: "Network",
-        message: body.message,
-      },
-    ];
-    emit("submitError", body);
+  } catch {
+    const failure = issuanceFailure(0, {});
+    lastStatus.value = 'failed';
+    lastMessage.value = failure.errors[0].message;
+    submissionErrorHeading.value = failure.heading;
+    submissionErrors.value = failure.errors;
+    void reportIssuanceFailure(submissionReference.value, payload);
+    emit('submitError', { message: lastMessage.value });
   } finally {
     processing.value = false;
     if (props.publicMode && props.turnstile?.enabled) {
@@ -5361,13 +5818,16 @@ function handleOnDemandIssued(
   lastStatus.value = "issued";
   lastMessage.value = "Payment verified and Pay Code issued.";
   onDemandFundingProjection.value = projection;
+  const showResult = onDemandFundingDialogOpen.value && !issuanceProgress.dismissed.value;
   onDemandFundingDialogOpen.value = false;
-  issuedPayCodeDialogOpen.value = true;
+  issuedPayCodeDialogOpen.value = showResult;
+  issuanceReadyNotice.value = !showResult;
 }
 
 function handleOnDemandClosed(
   projection: CockpitOnDemandIssuanceFundingProjection,
 ): void {
+  issuanceProgress.dismissed.value = true;
   onDemandFundingDialogOpen.value = false;
 
   if (["expired", "cancelled"].includes(projection.status)) {
@@ -5384,7 +5844,7 @@ function handleOnDemandClosed(
 
   lastStatus.value = "awaiting_funds";
   lastMessage.value =
-    "Funding is still active. Payment checking will continue when you resume this window.";
+    "Your order is still active. We’ll keep checking its progress.";
   emit("fundingFlowClosed");
 }
 
@@ -5486,59 +5946,6 @@ function selectClaimPreviewSimulationState(state: string): void {
   void generateClaimPreview(true);
 }
 
-function normalizeSubmissionErrors(
-  body: Record<string, unknown>,
-): Array<{ field: string; message: string }> {
-  const errors = dataGet(body, ["errors"]);
-
-  if (typeof errors !== "object" || errors === null) {
-    const message = stringValue(body.message);
-
-    return message === null
-      ? []
-      : [
-          {
-            field: "Submission",
-            message,
-          },
-        ];
-  }
-
-  return Object.entries(errors as Record<string, unknown>).flatMap(
-    ([field, messages]) => {
-      if (Array.isArray(messages)) {
-        return messages
-          .map((message) => stringValue(message))
-          .filter((message): message is string => message !== null)
-          .map((message) => ({
-            field: humanizeFieldPath(field),
-            message,
-          }));
-      }
-
-      const message = stringValue(messages);
-
-      return message === null
-        ? []
-        : [
-            {
-              field: humanizeFieldPath(field),
-              message,
-            },
-          ];
-    },
-  );
-}
-
-function humanizeFieldPath(field: string): string {
-  return field
-    .replace(/\.\d+\./g, ".")
-    .replace(/[_\.]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
 function refreshReadModel(): void {
   if (!canRefreshReadModel.value) {
     return;
@@ -5550,11 +5957,12 @@ function refreshReadModel(): void {
 }
 
 function buildPayload(): Record<string, unknown> {
-  return buildPayloadShape(false);
+  return buildPayloadShape(false, null, true);
 }
 
 function buildIssuancePayload(): Record<string, unknown> {
   const payload = buildPayload();
+  if (invoiceUploads.value.length && (isPayableVoucher.value || isSettlementVoucher.value)) payload.issuer_invoice_drafts = invoiceUploads.value.map((item) => item.reference);
   const estimate = livePricingEstimate.value;
 
   if (
@@ -5578,13 +5986,14 @@ function buildIssuancePayload(): Record<string, unknown> {
 function buildPayloadShape(
   redactSensitive: boolean,
   amountOverride: number | null = null,
+  includePricing = false,
 ): Record<string, unknown> {
   const normalizedAmount =
     amountOverride === null ? Number(amount.value) : amountOverride;
   const normalizedCount = Number(count.value);
   const campaign = campaignMetadata();
   const cash: Record<string, unknown> = {
-    amount: Number.isFinite(normalizedAmount) ? normalizedAmount : amount.value,
+    amount: philhealthSettlement.value || isPayableVoucher.value ? 0 : (Number.isFinite(normalizedAmount) ? normalizedAmount : amount.value),
     currency: currency.value.trim() || "PHP",
     validation: validationSummary.value,
   };
@@ -5611,14 +6020,57 @@ function buildPayloadShape(
 
   cash.validation = validation;
 
+  const preserveLegacyExecution = includeExecutionInstruction.value && executionSchema.value.trim() === "voucher.execution.v1";
+  const execution = philhealthSettlement.value ? {
+    schema: "voucher.execution.v2",
+    driver: "settlement_envelope",
+    settlement: { driver: "philhealth-bst", readiness_gate: "settleable" },
+    events: {
+      attest: { actor: "beneficiary", surface: "claim", authentication: "anonymous", requires: [] },
+      review: { actor: "hospital_reviewer", surface: "claim", authentication: "required", requires: ["attestation_recorded"] },
+      settle: { actor: "payer", surface: "pay", authentication: "optional", requires: ["settlement_ready", "confirmed_payment"] },
+    },
+  } : reusableBalance.value ? (preserveLegacyExecution ? null : { schema: "voucher.execution.v2", driver: "stored_value" }) : onboardingEnabled.value
+    ? { schema: preserveLegacyExecution ? "voucher.execution.v1" : "voucher.execution.v2", driver: "onboarding_account_provisioning" }
+    : voucherType.value === "payable" && eventSubscriptions.value.length > 0 && eventWebhookError.value === null
+    ? { schema: "voucher.execution.v2", driver: "default", events: { settle: { actor: "payer", surface: "pay", authentication: "optional", requires: ["confirmed_payment"] } } }
+    : executionSummary.value ??
+    (!reusableBalance.value && !onboardingEnabled.value
+      ? { schema: "voucher.execution.v2", driver: "default" }
+      : null);
+  const destination = valueFlowVisible.value && valueFlowDestination.value
+    ? { destination: redactSensitive
+        ? valueFlowDestination.value.replace(/:[0-9]+(?=\.client_funds$|$)/, ":[redacted]")
+        : valueFlowDestination.value }
+    : null;
+  const isV2Execution = execution?.schema === "voucher.execution.v2";
+  const estimate = includePricing ? livePricingEstimate.value : null;
+  const reference = estimate?.commercial_quote_reference;
+  const pricing = isV2Execution && typeof reference === "string"
+    && /^commercial-quote:[a-f0-9]{64}$/.test(reference)
+    && typeof estimate?.currency === "string"
+    && livePricingEstimatePayload.value === JSON.stringify(livePricingPayload.value)
+    ? { quote_reference: reference, currency: estimate.currency,
+        fee_bearer: isPayableVoucher.value || isSettlementVoucher.value ? feeBearer.value : "issuer",
+        quote_hash: reference.slice("commercial-quote:".length) }
+    : null;
+  const stamp = riderSummary.value.stamp as Record<string, unknown> | undefined;
+  const presentation = isV2Execution && typeof stamp?.design_id === "string" && typeof stamp?.design_version === "number"
+    ? { stamp: {
+        design_id: stamp.design_id,
+        design_version: stamp.design_version,
+        show_logo: stamp.show_logo,
+        show_tagline: stamp.show_tagline,
+        claim_marker: stamp.claim_marker,
+      } }
+    : null;
+
   const payload: Record<string, unknown> = {
     cash,
+    ...(pricing === null ? {} : { pricing }),
+    ...(presentation === null ? {} : { presentation }),
     ...((isPayableVoucher.value || isSettlementVoucher.value) ? { fee_bearer: feeBearer.value } : {}),
-    ...(valueFlowVisible.value && valueFlowDestination.value
-      ? { value_flow: { destination: redactSensitive
-          ? valueFlowDestination.value.replace(/:[0-9]+(?=\.client_funds$|$)/, ":[redacted]")
-          : valueFlowDestination.value } }
-      : {}),
+    ...(destination && !isV2Execution ? { value_flow: destination } : {}),
     ...(executableSlicePlan.value === null
       ? {}
       : { slice_plan: executableSlicePlan.value }),
@@ -5639,6 +6091,7 @@ function buildPayloadShape(
     inputs: {
       fields: selectedInputFields.value,
       requirements: verificationSummary.value,
+      ...(selectedInputFields.value.includes("documents") ? { documents: claimDocuments.value.map((document) => ({ ...document, label: document.label.trim() })) } : {}),
     },
     count:
       Number.isFinite(normalizedCount) && normalizedCount > 0
@@ -5682,8 +6135,23 @@ function buildPayloadShape(
           } : {}),
         } }),
         ...(stampPresentation.value && !usesRiderArtwork.value ? { stamp_presentation: stampPresentation.value } : {}),
+        ...(selectedTemplate.value === 'loan' && voucherType.value === 'settlement' && settlementRepayment.value ? {
+          claim_presentation: {
+            title: 'Receive your loan',
+            primary_action_label: 'Receive loan',
+            confirmation_title: 'Confirm loan details',
+            confirmation_label: 'Confirm loan details',
+          },
+          loan_presentation: {
+            destination_title: 'Where should we send your loan?',
+            destination_description: 'Provide the destination for your loan.',
+            confirmation_title: 'Confirm loan details',
+            confirmation_label: 'Confirm Loan Details',
+          },
+        } : {}),
         cockpit: {
           template_key: selectedTemplate.value,
+          ...(selectedTemplate.value === 'loan' && voucherType.value === 'settlement' && settlementRepayment.value ? { template_version: 1 } : {}),
           ...(activeSavedTemplate.value === null
             ? {}
             : {
@@ -5767,11 +6235,28 @@ function buildPayloadShape(
     payload.rules = settlementRulesSummary.value;
   }
 
-  if (executionSummary.value !== null) {
-    payload.execution = executionSummary.value;
+  if (execution !== null) {
+    payload.execution = {
+      ...execution,
+      ...(isV2Execution && isSettlementVoucher.value && settlementWorkflowChosen.value && !settlementRepayment.value && !philhealthSettlement.value
+        ? { metadata: { ...((execution.metadata as Record<string, unknown> | undefined) ?? {}), settlement_workflow: 'collect_for_settlement' } }
+        : {}),
+      ...(destination && isV2Execution ? { value_flow: destination } : {}),
+      ...(isV2Execution && (isPayableVoucher.value || isSettlementVoucher.value) && requestedDocuments.value.length
+        ? { document_requirements: requestedDocuments.value.filter((item) => !(philhealthSettlement.value && invoiceDraft.value && item.type === "HOSPITAL_BILL")).map((item) => ({ ...item })) }
+        : {}),
+    };
   }
 
-  const flowType = metadataFlowType.value.trim();
+  if (isV2Execution && (isPayableVoucher.value || isSettlementVoucher.value)) {
+    const fields = paymentFields.value.filter((field) => field.label.trim() && field.value.trim()).map((field) => ({ label: field.label.trim(), value: field.value.trim() }));
+    const documents = invoiceUploads.value.map((item) => ({ id: item.documentId, type: "invoice", label: item.name }));
+    if (paymentDescription.value.trim() || paymentReference.value.trim() || fields.length || documents.length) {
+      payload.payment_details = { description: paymentDescription.value.trim() || null, reference: paymentReference.value.trim() || null, fields, documents };
+    }
+  }
+
+  const flowType = philhealthSettlement.value ? "settlement" : metadataFlowType.value.trim();
   const issuerId = metadataIssuerId.value.trim();
 
   if (flowType !== "") {
@@ -6684,6 +7169,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
 
 <template>
   <form
+    novalidate
     class="-mx-4 border-y border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-sky-50 p-4 shadow-none md:mx-0 md:rounded-3xl md:border md:shadow-sm dark:border-emerald-900/70 dark:from-emerald-950/40 dark:via-slate-950 dark:to-sky-950/30"
     data-testid="cockpit-quick-generate-submit-panel"
     @submit.prevent="submit"
@@ -6981,6 +7467,31 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
             </h4>
           </div>
         </div>
+        <div v-if="reserveProgress.checking.value || reserveProgress.error.value || reserveProgress.issuance.value" class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-slate-900" role="status" data-testid="reserve-issuance-progress">
+          <p v-if="reserveProgress.checking.value">Checking your Pay Code request…</p>
+          <template v-else-if="reserveProgress.error.value">
+            <p>We could not check your existing request. Please check again before issuing another Pay Code.</p>
+            <button type="button" class="mt-2 underline" @click="reserveProgress.issuance.value ? reserveProgress.refresh() : reserveProgress.restore()">Check again</button>
+          </template>
+          <template v-else-if="reserveProgress.issuance.value?.status === 'processing'">
+            <p>Your Pay Code is being prepared. Please do not submit it again.</p>
+          </template>
+          <template v-else-if="reserveProgress.issuance.value?.status === 'needs_review'">
+            <p>Your request needs review. Please do not submit it again.</p>
+          </template>
+          <template v-else-if="reserveProgress.issuance.value?.status === 'issued'">
+            <p>Pay Code || {{ reserveProgress.issuance.value.pay_code }} || is ready.</p>
+            <a v-if="reserveProgress.issuance.value.detail_url" :href="reserveProgress.issuance.value.detail_url" class="mt-2 inline-block underline">View Pay Code</a>
+          </template>
+          <p v-else>The request could not be completed. Please review your account before trying again.</p>
+        </div>
+        <CockpitIssuanceProgressCard
+          v-if="onDemandFundingProjection && !onDemandFundingDialogOpen && !issuedPayCodeDialogOpen"
+          :projection="onDemandFundingProjection"
+          :delayed="issuanceProgress.delayed.value"
+          :error="issuanceProgress.error.value"
+          @view="viewIssuanceProgress"
+        />
         <div
           class="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300"
           data-testid="cockpit-quick-generate-order-mode-row"
@@ -7015,7 +7526,39 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               <p class="text-xs text-slate-500 sm:col-span-2 dark:text-slate-400">The Pay Code amount below is the externally quoted PHP payout. No exchange rate is calculated here.</p>
             </div>
           </section>
+          <fieldset v-if="!publicMode" class="grid min-w-0 gap-2 sm:col-span-2" data-testid="cockpit-quick-generate-voucher-kind">
+            <legend class="mb-2 text-sm font-semibold text-slate-900 dark:text-slate-100">What would you like to do?</legend>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Pay Code purpose" data-testid="cockpit-quick-generate-voucher-type">
+              <label v-for="option in voucherTypeOptions" :key="option.value" class="relative min-w-0" :data-testid="`cockpit-quick-generate-voucher-type-${option.value}`">
+                <input v-model="voucherType" type="radio" name="cockpit-quick-generate-voucher-type" :value="option.value" :aria-label="option.label" :disabled="processing" class="peer sr-only" />
+                <span class="flex min-h-14 cursor-pointer flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-left transition peer-checked:border-emerald-500 peer-checked:bg-emerald-50 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-emerald-600 peer-disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:peer-checked:border-emerald-500 dark:peer-checked:bg-emerald-950/40">
+                  <span class="text-sm font-semibold text-slate-900 dark:text-slate-100">{{ option.label }}</span>
+                  <span class="text-xs leading-5 text-slate-500 dark:text-slate-400">{{ option.value === 'redeemable' ? 'Send value' : option.value === 'payable' ? 'Receive a payment' : 'Coordinate settlement' }}</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset v-if="!publicMode" class="grid gap-2 sm:col-span-2" data-testid="cockpit-quick-generate-issuance-type">
+            <legend class="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-300">Issue as</legend>
+            <div class="flex flex-wrap gap-2" role="group" aria-label="Issuance type">
+              <button type="button" data-testid="cockpit-quick-generate-mode-paycode" :aria-pressed="!onboardingEnabled" :disabled="processing" @click="selectIssueAction(false)" :class="!onboardingEnabled ? 'border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'" class="min-h-11 rounded-xl border px-4 text-sm font-semibold">Pay Code</button>
+              <button type="button" data-testid="cockpit-quick-generate-mode-invitation" :aria-pressed="onboardingEnabled" :disabled="processing || philhealthSettlement" @click="selectIssueAction(true)" :class="onboardingEnabled ? 'border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'" class="min-h-11 rounded-xl border px-4 text-sm font-semibold">Invitation</button>
+            </div>
+            <p v-if="philhealthSettlement" class="text-xs text-slate-500 dark:text-slate-400">Invitation is unavailable for the PhilHealth settlement workflow.</p>
+          </fieldset>
+          <label v-if="isSettlementVoucher && !publicMode" class="grid gap-2 text-sm font-semibold text-slate-800 sm:col-span-2 dark:text-slate-200">
+            Settlement workflow
+            <select :value="settlementWorkflow" :disabled="processing" class="min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal dark:border-slate-700 dark:bg-slate-900" data-testid="settlement-workflow" @change="selectSettlementWorkflow">
+              <option value="" disabled>Select a workflow</option>
+              <option value="other">Collect for settlement</option>
+              <option value="repayment">Disburse, then collect</option>
+              <option value="philhealth" :disabled="onboardingEnabled">PhilHealth settlement</option>
+            </select>
+            <span v-if="!settlementWorkflowChosen" class="text-xs font-normal text-slate-600 dark:text-slate-300">Choose how this settlement should work before issuing.</span>
+            <span v-if="selectedTemplate === 'loan' && !settlementRepayment" class="text-xs font-normal text-rose-600 dark:text-rose-300">The Loan template requires disburse, then collect. Choose another template to use a different workflow.</span>
+          </label>
           <div
+            v-if="!philhealthSettlement"
             class="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 sm:col-span-2 dark:text-slate-300"
             data-testid="cockpit-quick-generate-amount-field"
           >
@@ -7042,132 +7585,192 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               <span v-if="checkoutDraftMessage" role="status" class="text-slate-600 dark:text-slate-300">{{ checkoutDraftMessage }}</span>
             </div>
             <div
-              class="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-start justify-start gap-x-2 gap-y-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,18rem)]"
+              class="grid min-w-0 grid-cols-1 items-start gap-1.5"
               data-testid="cockpit-quick-generate-amount-action-row"
             >
               <CockpitAmountPicker
                 ref="amountInputElement"
                 v-model="amount"
                 class="col-start-1 row-start-1 min-w-0 w-full max-w-72"
-                :disabled="processing"
+                :disabled="processing || philhealthSettlement"
                 :estimated-cost="amountCalculatorEstimatedCost"
                 :estimate-pending="amountCalculatorEstimatePending"
                 :estimate-affordability="liveAccountDebitAffordability"
                 @preview="previewAmountInCalculator"
               />
-              <div
-                class="col-start-2 row-start-1 inline-flex w-full min-w-0 self-start rounded-xl shadow-sm"
-                data-testid="cockpit-quick-generate-mode-control"
-                role="group"
-                aria-label="Issue action"
+              <span
+                v-if="amountFieldError"
+                class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
+                data-testid="cockpit-quick-generate-amount-error"
               >
-                <button
-                  type="submit"
-                  class="inline-flex min-h-12 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap bg-emerald-600 px-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 sm:px-4 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
-                  :class="publicMode ? 'rounded-xl' : 'rounded-l-xl'"
-                  data-testid="cockpit-quick-generate-submit-button"
-                  :aria-label="issueActionLabel"
-                  :disabled="!canSubmit || processing"
-                >
-                  <LoaderCircle
-                    v-if="processing"
-                    class="size-4 animate-spin"
-                    aria-hidden="true"
-                    data-testid="cockpit-quick-generate-issue-spinner"
-                  />
-                  <TicketCheck
-                    v-else
-                    class="size-4 shrink-0"
-                    aria-hidden="true"
-                    data-testid="cockpit-quick-generate-issue-icon"
-                  />
-                  <span v-if="processing">Issuing…</span>
-                  <template v-else>
-                    <span class="sm:hidden">
-                      {{
-                        onboardingEnabled
-                          ? "Invite"
-                          : requiresOnDemandFunding
-                            ? "Fund & Issue"
-                            : "Pay Code"
-                      }}
-                    </span>
-                    <span class="hidden sm:inline">
-                      {{ issueActionLabel }}
-                    </span>
-                  </template>
-                </button>
-                <details
-                  v-if="!publicMode"
-                  ref="issueActionMenuElement"
-                  class="relative"
-                  data-testid="cockpit-quick-generate-issue-action-menu"
-                  @keydown.esc.prevent.stop="closeIssueActionMenu(true)"
-                >
-                  <summary
-                    class="flex min-h-12 w-10 cursor-pointer list-none items-center justify-center rounded-r-xl border-l border-emerald-500 bg-emerald-600 text-white transition marker:hidden hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 [&::-webkit-details-marker]:hidden"
-                    aria-label="Choose issue action"
-                    :aria-disabled="processing"
-                    data-testid="cockpit-quick-generate-issue-action-toggle"
-                    @click.prevent="toggleIssueActionMenu"
-                  >
-                    <ChevronDown class="size-4" aria-hidden="true" />
-                  </summary>
-                  <div
-                    class="absolute right-0 z-50 mt-2 grid min-w-48 gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
-                    role="menu"
-                    aria-label="Issue as"
-                    data-testid="cockpit-quick-generate-issue-action-options"
-                  >
-                    <button
-                      type="button"
-                      :aria-pressed="!onboardingEnabled"
-                      :class="[
-                        'flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-sm font-semibold transition',
-                        !onboardingEnabled
-                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
-                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
-                      ]"
-                      :disabled="processing"
-                      role="menuitemradio"
-                      :aria-checked="!onboardingEnabled"
-                      data-testid="cockpit-quick-generate-mode-paycode"
-                      @click="selectIssueAction(false)"
-                    >
-                      Issue Pay Code
-                      <Check
-                        v-if="!onboardingEnabled"
-                        class="size-4"
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      :aria-pressed="onboardingEnabled"
-                      :class="[
-                        'flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-sm font-semibold transition',
-                        onboardingEnabled
-                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
-                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
-                      ]"
-                      :disabled="processing"
-                      role="menuitemradio"
-                      :aria-checked="onboardingEnabled"
-                      data-testid="cockpit-quick-generate-mode-invitation"
-                      @click="selectIssueAction(true)"
-                    >
-                      Issue Invitation
-                      <Check
-                        v-if="onboardingEnabled"
-                        class="size-4"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
-                </details>
-              </div>
+                {{ amountFieldError }}
+              </span>
+            </div>
+          </div>
+          <div
+            v-if="isSettlementVoucher"
+            class="grid min-w-0 max-w-72 gap-1.5 text-xs font-medium text-slate-700 sm:col-span-2 dark:text-slate-300"
+            data-testid="cockpit-quick-generate-target-amount-field"
+          >
+            <label for="cockpit-quick-generate-target-amount" class="flex items-center gap-1">
+              {{ philhealthSettlement ? 'Settlement Amount' : 'Total to Collect' }}
+              <CockpitFieldHelp
+                :label="philhealthSettlement ? 'About Settlement Amount' : 'About Total to Collect'"
+                :tooltip="philhealthSettlement ? 'The amount to be paid after the patient attestation and hospital review.' : 'The total collection target, separate from any amount disbursed.'"
+              />
+            </label>
+            <CockpitAmountPicker
+              v-model="targetAmount"
+              input-id="cockpit-quick-generate-target-amount"
+              test-id="cockpit-quick-generate-target-amount"
+              :label="philhealthSettlement ? 'Settlement amount' : 'Total to collect'"
+              :title="philhealthSettlement ? 'Settlement Amount' : 'Total to Collect'"
+              :show-estimate="false"
+              :invalid="Boolean(targetAmountError)"
+              :disabled="processing"
+            />
+            <span
+              v-if="targetAmountError"
+              class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
+              data-testid="cockpit-quick-generate-target-amount-error"
+            >
+              {{ targetAmountError }}
+            </span>
+          </div>
+          <div v-if="isSettlementVoucher && settlementRepayment && !philhealthSettlement" class="grid min-w-0 gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:col-span-2 dark:border-slate-700 dark:bg-slate-900/50" data-testid="cockpit-quick-generate-installment-controls">
+            <fieldset v-if="isSettlementVoucher && settlementRepayment && !philhealthSettlement" class="grid gap-2" data-testid="settlement-repayment-control">
+              <label for="settlement-repayment-amount" class="text-sm">{{ selectedTemplate === 'loan' ? 'Fixed repayment amount' : 'Fixed collection amount' }}</label>
+              <CockpitAmountPicker
+                :model-value="rulesMinPayment"
+                input-id="settlement-repayment-amount"
+                test-id="settlement-repayment-amount"
+                :label="selectedTemplate === 'loan' ? 'Fixed repayment amount' : 'Fixed collection amount'"
+                :title="selectedTemplate === 'loan' ? 'Fixed Repayment Amount' : 'Fixed Collection Amount'"
+                :show-estimate="false"
+                :disabled="processing"
+                class="w-full max-w-72"
+                @update:model-value="rulesMinPayment = $event; rulesMaxPayment = $event"
+              />
+              <p class="text-xs text-slate-600 dark:text-slate-400">Collections begin after the initial disbursement is accepted and continue until the target is paid.</p>
+              <p v-if="settlementInstallmentRemainder > 0" role="alert" class="text-xs text-rose-600 dark:text-rose-300">The total to collect must be a multiple of the fixed collection amount. Adjust either amount to continue.</p>
+            </fieldset>
+
+
+
+          </div>
+          <label
+            class="grid w-full min-w-0 max-w-72 content-start gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300"
+            data-testid="cockpit-quick-generate-recipient-field"
+          >
+            <span class="flex items-center gap-1">
+              Pay To
+              <CockpitFieldHelp
+                label="About Pay To"
+                tooltip="Leave blank or use CASH for an open claim. A mobile, email, @vendor, or quoted secret adds the matching safeguards."
+              />
+            </span>
+            <input
+              v-model="recipientReference"
+              :type="
+                payeeRequiresSecret && !payeeInputFocused ? 'password' : 'text'
+              "
+              class="h-12 w-full rounded-xl border bg-white px-3 text-sm text-slate-950 shadow-sm dark:bg-slate-900 dark:text-slate-50"
+              :class="
+                payeePolicy.kind === 'invalid' || payeePolicy.kind === 'email'
+                  ? 'border-rose-300 ring-2 ring-rose-100 dark:border-rose-800 dark:ring-rose-950'
+                  : 'border-slate-200 dark:border-slate-800'
+              "
+              data-testid="cockpit-quick-generate-primary-recipient"
+              :disabled="processing"
+              @focus="payeeInputFocused = true"
+              @blur="payeeInputFocused = false"
+            />
+            <span
+              v-if="payeeType !== 'anyone'"
+              class="min-h-5 px-0.5 text-[0.7rem] font-normal leading-5"
+              :class="
+                payeePolicy.kind === 'invalid' || payeePolicy.kind === 'email'
+                  ? 'text-rose-600 dark:text-rose-300'
+                  : 'text-slate-500 dark:text-slate-400'
+              "
+              data-testid="cockpit-quick-generate-primary-recipient-help"
+            >
+              {{ payeeHelpText }}
+            </span>
+          </label>
+          <div
+            class="grid w-full min-w-0 max-w-72 content-start gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300"
+            data-testid="cockpit-quick-generate-purpose-field"
+          >
+            <label for="cockpit-primary-purpose" class="flex items-center gap-1">
+              Purpose
+              <CockpitFieldHelp
+                label="About Purpose"
+                tooltip="Shown to the recipient as the Rider Message."
+              />
+            </label>
+            <div class="relative">
+              <input
+                id="cockpit-primary-purpose"
+                v-model="purpose"
+                type="text"
+                class="h-12 w-full rounded-xl border border-slate-200 bg-white pl-3 pr-12 text-sm text-slate-950 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-50"
+                data-testid="cockpit-quick-generate-primary-purpose"
+                :aria-invalid="Boolean(fieldError('rider.message'))"
+                :disabled="processing"
+              />
+              <button type="button" class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:opacity-50 dark:text-sky-300" aria-label="Edit rider" :disabled="processing" data-testid="open-rider-editor" @click="riderEditorOpen = true"><Pencil class="size-4" aria-hidden="true" /></button>
+            </div>
+            <p v-if="fieldError('rider.message')" role="alert" class="text-xs text-rose-700">{{ fieldError('rider.message') }}</p>
+            <button v-if="riderLinkError" type="button" class="text-left text-xs text-rose-700 underline" @click="focusIssuanceField('rider.url')" data-testid="rider-link-correction">Rider → Link: {{ riderLinkError }}</button>
+          </div>
+          <section
+            v-if="metadataFlowType.trim() === 'collectible' && !isPayableVoucher && !isSettlementVoucher"
+            class="grid min-w-0 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 sm:col-span-2 dark:border-emerald-900 dark:bg-emerald-950/30"
+            data-testid="cockpit-quick-generate-collection-destination"
+            aria-label="Collection destination"
+          >
+            <div class="flex min-w-0 items-center justify-between gap-3">
+              <span
+                class="flex min-w-0 items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                <span class="truncate">{{ philhealthSettlement ? 'Hospital payout destination' : 'Collection destination' }}</span>
+                <CockpitFieldHelp
+                  label="About Collection destination"
+                  :tooltip="philhealthSettlement ? 'Choose the hospital account in Options. Verified payment is routed to that account.' : 'Payments are credited automatically to the collection account authorized for the signed-in operator.'"
+                />
+              </span>
+              <span
+                class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-1 text-[0.68rem] font-semibold text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100"
+              >
+                <Check class="size-3" aria-hidden="true" />
+                {{ philhealthSettlement ? (valueFlowDestination ? 'Selected' : 'Required') : 'Automatic' }}
+              </span>
+            </div>
+            <p
+              class="truncate text-sm font-semibold text-slate-950 dark:text-slate-50"
+              data-testid="cockpit-quick-generate-collection-destination-label"
+            >
+              {{ philhealthSettlement ? (valueFlowDestination ? 'Bank / Wallet selected' : 'Choose a bank or wallet in Options') : (collectionDestination?.label ?? "Your Client Funds") }}
+            </p>
+            <p class="text-xs leading-5 text-slate-600 dark:text-slate-400">
+              {{
+                philhealthSettlement ? 'The hospital receives the verified settlement through its selected account.' : (collectionDestination?.description ??
+                "Payments are credited to the collection account authorized for the signed-in operator.")
+              }}
+            </p>
+            <span
+              v-if="collectionDestinationError"
+              class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
+              data-testid="cockpit-quick-generate-collection-destination-error"
+            >
+              {{ collectionDestinationError }}
+            </span>
+          </section>
+          <div class="grid gap-2 sm:col-span-2" data-testid="cockpit-quick-generate-final-action">
+              <p v-if="valueUseModeError" class="text-xs font-medium text-rose-700 dark:text-rose-300" role="alert">{{ valueUseModeError }} Open Options to change Value Use.</p>
               <div
-                class="col-start-1 row-start-2 flex min-h-5 w-full max-w-72 min-w-0 items-baseline justify-between gap-2 px-0.5 text-[0.7rem] leading-5"
+                class="flex min-h-5 w-full min-w-0 items-baseline justify-between gap-2 px-0.5 text-xs leading-5"
                 data-testid="cockpit-quick-generate-account-debit"
                 :data-affordability="liveAccountDebitAffordability"
                 :title="
@@ -7219,214 +7822,48 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                   —
                 </span>
               </div>
-              <fieldset
-                v-if="!publicMode"
-                class="col-start-2 row-start-2 min-w-0"
-                data-testid="cockpit-quick-generate-voucher-kind"
-              >
-                <legend class="sr-only">Value flow</legend>
-                <div
-                  class="flex min-w-0 flex-nowrap items-center gap-1"
-                  data-testid="cockpit-quick-generate-value-flow-row"
-                >
-                  <span
-                    class="flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[0.625rem] font-medium text-slate-600 dark:text-slate-400"
-                    data-testid="cockpit-quick-generate-value-flow-label"
-                  >
-                    <span class="sm:hidden">Flow</span>
-                    <span class="hidden sm:inline">Value flow</span>
-                    <CockpitFieldHelp
-                      label="About Value Flow"
-                      tooltip="Disburse sends claimable value, Collect receives a payment, and Settle combines redeemable value with a collection target."
-                    />
-                  </span>
-                  <div
-                    class="grid min-w-0 flex-1 grid-cols-3 rounded-md bg-slate-100 p-px dark:bg-slate-900"
-                    role="radiogroup"
-                    aria-label="Pay Code value flow"
-                    data-testid="cockpit-quick-generate-voucher-type"
-                  >
-                    <label
-                      v-for="option in voucherTypeOptions"
-                      :key="option.value"
-                      class="relative min-w-0"
-                      :data-testid="`cockpit-quick-generate-voucher-type-${option.value}`"
-                    >
-                      <input
-                        v-model="voucherType"
-                        class="peer sr-only"
-                        type="radio"
-                        name="cockpit-quick-generate-voucher-type"
-                        :value="option.value"
-                        :aria-label="option.label"
-                        :disabled="processing"
-                      />
-                      <span
-                        class="flex min-h-6 min-w-0 cursor-pointer items-center justify-center overflow-hidden rounded-sm px-0 text-[0.5625rem] font-semibold whitespace-nowrap text-slate-600 transition peer-checked:bg-white peer-checked:text-emerald-800 peer-checked:shadow-sm peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-emerald-600 peer-disabled:cursor-not-allowed peer-disabled:opacity-60 sm:px-1 sm:text-[0.625rem] dark:text-slate-300 dark:peer-checked:bg-slate-800 dark:peer-checked:text-emerald-200"
-                        :title="option.label"
-                      >
-                        <span
-                          v-if="'compactLabel' in option"
-                          class="sm:hidden"
-                          >{{ option.compactLabel }}</span
-                        >
-                        <span
-                          :class="
-                            'compactLabel' in option ? 'hidden sm:inline' : ''
-                          "
-                          >{{ option.label }}</span
-                        >
-                      </span>
-                    </label>
-                  </div>
+              <div v-if="!publicMode && liveFundingPreflight?.funding" class="grid gap-1 text-xs text-slate-600 dark:text-slate-300" aria-live="polite" data-testid="cockpit-funding-summary">
+                <div class="flex justify-between gap-3">
+                  <span>Selected account Client Funds</span><span class="font-semibold tabular-nums">{{ !balanceValuesVisible ? '••••••' : typeof liveFundingPreflight.funding.available_client_funds_minor === 'number' ? formatAccountMoney(liveFundingPreflight.funding.available_client_funds_minor / 100) : 'Not available' }}</span>
                 </div>
-              </fieldset>
-              <span
-                v-if="amountFieldError"
-                class="col-start-1 row-start-3 text-[11px] font-medium text-rose-600 dark:text-rose-300"
-                data-testid="cockpit-quick-generate-amount-error"
+                <div v-if="typeof liveFundingPreflight.funding.account_shortfall_minor === 'number'" class="flex justify-between gap-3">
+                  <span>Additional funding required</span><span class="font-semibold tabular-nums">{{ formatAccountMoney(liveFundingPreflight.funding.account_shortfall_minor / 100) }}</span>
+                </div>
+                <div v-else class="flex justify-between gap-3"><span>Additional funding required</span><span>Not available</span></div>
+              </div>
+              <p v-else-if="!publicMode && liveFundingPreflighting" class="text-xs text-slate-500 dark:text-slate-400" role="status">Checking funding…</p>
+              <div
+                class="inline-flex w-full min-w-0 rounded-xl shadow-sm"
+                data-testid="cockpit-quick-generate-mode-control"
+                role="group"
+                aria-label="Issue action"
               >
-                {{ amountFieldError }}
-              </span>
-            </div>
+                <button
+                  type="submit"
+                  class="inline-flex min-h-12 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 sm:px-4 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+                  data-testid="cockpit-quick-generate-submit-button"
+                  :aria-label="issueActionLabel"
+                  :disabled="!canSubmit || processing"
+                >
+                  <LoaderCircle
+                    v-if="processing"
+                    class="size-4 animate-spin"
+                    aria-hidden="true"
+                    data-testid="cockpit-quick-generate-issue-spinner"
+                  />
+                  <TicketCheck
+                    v-else
+                    class="size-4 shrink-0"
+                    aria-hidden="true"
+                    data-testid="cockpit-quick-generate-issue-icon"
+                  />
+                  <span v-if="processing">Issuing…</span>
+                  <template v-else>
+                    <span>{{ issueActionLabel }}</span>
+                  </template>
+                </button>
+              </div>
           </div>
-          <label
-            v-if="isSettlementVoucher"
-            class="grid min-w-0 max-w-72 gap-1.5 text-xs font-medium text-slate-700 sm:col-span-2 dark:text-slate-300"
-            data-testid="cockpit-quick-generate-target-amount-field"
-          >
-            <span class="flex items-center gap-1">
-              Target Value
-              <CockpitFieldHelp
-                label="About Target Value"
-                tooltip="Collection target tracked independently from the redeemable settlement amount."
-              />
-            </span>
-            <input
-              v-model="targetAmount"
-              type="number"
-              min="0"
-              step="0.01"
-              class="h-12 w-full min-w-0 rounded-xl border bg-white px-3 text-sm text-slate-950 shadow-sm dark:bg-slate-900 dark:text-slate-50"
-              :class="
-                targetAmountError
-                  ? 'border-rose-300 ring-2 ring-rose-100 dark:border-rose-800 dark:ring-rose-950'
-                  : 'border-slate-200 dark:border-slate-800'
-              "
-              data-testid="cockpit-quick-generate-target-amount"
-              :disabled="processing"
-              :aria-invalid="targetAmountError ? 'true' : undefined"
-            />
-            <span
-              v-if="targetAmountError"
-              class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
-              data-testid="cockpit-quick-generate-target-amount-error"
-            >
-              {{ targetAmountError }}
-            </span>
-          </label>
-          <label
-            class="grid w-full min-w-0 max-w-72 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300"
-            data-testid="cockpit-quick-generate-recipient-field"
-          >
-            <span class="flex items-center gap-1">
-              Pay To
-              <CockpitFieldHelp
-                label="About Pay To"
-                tooltip="Leave blank or use CASH for an open claim. A mobile, email, @vendor, or quoted secret adds the matching safeguards."
-              />
-            </span>
-            <input
-              v-model="recipientReference"
-              :type="
-                payeeRequiresSecret && !payeeInputFocused ? 'password' : 'text'
-              "
-              class="h-12 w-full rounded-xl border bg-white px-3 text-sm text-slate-950 shadow-sm dark:bg-slate-900 dark:text-slate-50"
-              :class="
-                payeePolicy.kind === 'invalid' || payeePolicy.kind === 'email'
-                  ? 'border-rose-300 ring-2 ring-rose-100 dark:border-rose-800 dark:ring-rose-950'
-                  : 'border-slate-200 dark:border-slate-800'
-              "
-              data-testid="cockpit-quick-generate-primary-recipient"
-              :disabled="processing"
-              @focus="payeeInputFocused = true"
-              @blur="payeeInputFocused = false"
-            />
-            <span
-              v-if="payeeType !== 'anyone'"
-              class="min-h-5 px-0.5 text-[0.7rem] font-normal leading-5"
-              :class="
-                payeePolicy.kind === 'invalid' || payeePolicy.kind === 'email'
-                  ? 'text-rose-600 dark:text-rose-300'
-                  : 'text-slate-500 dark:text-slate-400'
-              "
-              data-testid="cockpit-quick-generate-primary-recipient-help"
-            >
-              {{ payeeHelpText }}
-            </span>
-          </label>
-          <label
-            class="grid w-full min-w-0 max-w-72 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
-            data-testid="cockpit-quick-generate-purpose-field"
-          >
-            <span class="flex items-center gap-1">
-              Purpose
-              <CockpitFieldHelp
-                label="About Purpose"
-                tooltip="Shown to the recipient as the Rider Message."
-              />
-            </span>
-            <input
-              v-model="purpose"
-              type="text"
-              class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-950 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-50"
-              data-testid="cockpit-quick-generate-primary-purpose"
-              :disabled="processing"
-            />
-          </label>
-          <section
-            v-if="requiresCollectionDestination"
-            class="grid min-w-0 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 sm:col-span-2 dark:border-emerald-900 dark:bg-emerald-950/30"
-            data-testid="cockpit-quick-generate-collection-destination"
-            aria-label="Collection destination"
-          >
-            <div class="flex min-w-0 items-center justify-between gap-3">
-              <span
-                class="flex min-w-0 items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                <span class="truncate">Collection destination</span>
-                <CockpitFieldHelp
-                  label="About Collection destination"
-                  tooltip="Payments are credited automatically to the collection account authorized for the signed-in operator."
-                />
-              </span>
-              <span
-                class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-1 text-[0.68rem] font-semibold text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100"
-              >
-                <Check class="size-3" aria-hidden="true" />
-                Automatic
-              </span>
-            </div>
-            <p
-              class="truncate text-sm font-semibold text-slate-950 dark:text-slate-50"
-              data-testid="cockpit-quick-generate-collection-destination-label"
-            >
-              {{ collectionDestination?.label ?? "Your Client Funds" }}
-            </p>
-            <p class="text-xs leading-5 text-slate-600 dark:text-slate-400">
-              {{
-                collectionDestination?.description ??
-                "Payments are credited to the collection account authorized for the signed-in operator."
-              }}
-            </p>
-            <span
-              v-if="collectionDestinationError"
-              class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
-              data-testid="cockpit-quick-generate-collection-destination-error"
-            >
-              {{ collectionDestinationError }}
-            </span>
-          </section>
         </div>
 
         <section
@@ -7435,6 +7872,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           <button
             type="button"
             class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-sm font-semibold text-slate-800 transition hover:border-slate-300 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-100 dark:hover:border-slate-700 dark:hover:bg-slate-900"
+            aria-haspopup="dialog"
             :aria-expanded="orderOptionsOpen"
             :aria-label="orderOptionsAccessibleLabel"
             aria-controls="cockpit-quick-generate-order-options-panel"
@@ -7459,17 +7897,16 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                 {{ summary.label }}
               </span>
             </span>
-            <ChevronDown
-              class="size-4 shrink-0 transition-transform"
-              :class="{ 'rotate-180': orderOptionsOpen }"
-              aria-hidden="true"
-            />
+            <Pencil class="size-4 shrink-0" aria-hidden="true" />
           </button>
 
+          <Dialog v-model:open="orderOptionsOpen">
+          <DialogContent class="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none sm:h-[min(42rem,90dvh)] sm:max-h-[90dvh] sm:max-w-xl sm:rounded-lg" :show-close-button="false">
+            <DialogTitle>Options</DialogTitle>
+            <DialogDescription>Configure the claim, updates, value use and transfer network.</DialogDescription>
           <div
-            v-show="orderOptionsOpen"
             id="cockpit-quick-generate-order-options-panel"
-            class="mt-3 grid min-w-0 gap-4 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-950"
+            class="grid min-h-0 min-w-0 flex-1 content-start gap-4 overflow-y-auto"
             role="region"
             aria-label="Options"
             data-testid="cockpit-quick-generate-order-options-panel"
@@ -7479,10 +7916,16 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                 :options="claimRequirementOptions"
                 :presets="claimRequirementPresets"
                 :disabled="processing"
+                :editable-values="['documents']"
                 help-tooltip="Information or evidence the recipient must provide before claiming."
                 @toggle="toggleInputField"
                 @preset="applyClaimRequirementPreset"
+                @edit="showClaimDocumentSetup"
               />
+              <div v-if="documentPricingMessage" class="mt-2 text-xs text-amber-700 dark:text-amber-300" role="status" data-testid="document-pricing-status">
+                {{ documentPricingMessage }}
+                <button v-if="livePricingEstimateError && canEstimateLivePricing" type="button" class="ml-1 underline" @click="refreshLivePricingEstimate">Retry</button>
+              </div>
             </div>
 
             <div
@@ -7508,7 +7951,31 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                 :disabled="processing"
                 @validation="feedbackTokenErrors = $event"
               />
+              <p v-for="error in submissionErrors.filter(item => item.path?.startsWith('feedback.'))" :key="error.path" class="text-xs text-rose-600 dark:text-rose-300" role="alert" data-testid="feedback-server-error">
+                {{ error.field }}: {{ error.message }}
+              </p>
             </div>
+
+            <fieldset v-if="!publicMode && (availableNotificationEvents.length > 0 || eventSubscriptions.length > 0)" class="grid gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700" data-testid="v2-event-subscriptions">
+              <legend class="px-1 text-xs font-semibold">Event updates</legend>
+              <div v-for="(subscription, index) in eventSubscriptions" :key="index" class="grid gap-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700" :data-testid="`v2-event-subscription-${index}`">
+                <label class="grid gap-1 text-xs font-medium">
+                  Event webhook URL
+                  <input v-model="subscription.url" type="url" class="w-full rounded-xl border bg-white px-3 py-2 text-sm dark:bg-slate-900" :disabled="processing" :data-testid="`v2-event-webhook-url-${index}`" />
+                </label>
+                <label v-for="event in availableNotificationEvents" :key="event.key" class="flex items-center gap-2 text-sm">
+                  <input v-model="subscription.events" type="checkbox" :value="event.key" :disabled="processing" :data-testid="`v2-event-${index}-${event.key}`" />
+                  {{ event.label }}
+                </label>
+                <label v-for="event in subscription.events.filter((key) => !availableNotificationEvents.some((available) => available.key === key))" :key="event" class="flex items-center gap-2 text-xs text-rose-600 dark:text-rose-300">
+                  <input v-model="subscription.events" type="checkbox" :value="event" :disabled="processing" />
+                  Unavailable event: {{ event }}
+                </label>
+                <button type="button" class="justify-self-start text-xs underline" :disabled="processing" @click="eventSubscriptions.splice(index, 1)">Remove webhook</button>
+              </div>
+              <button v-if="availableNotificationEvents.length > 0" type="button" class="justify-self-start text-xs underline" :disabled="processing" data-testid="v2-event-add-webhook" @click="eventSubscriptions.push({ url: '', events: [] })">Add event webhook</button>
+              <p v-if="eventWebhookError" class="text-xs text-rose-600 dark:text-rose-300">{{ eventWebhookError }}</p>
+            </fieldset>
 
             <label
               v-if="publicMode"
@@ -7628,39 +8095,6 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               </p>
             </div>
 
-            <fieldset v-if="isSettlementVoucher" class="grid gap-2" data-testid="settlement-repayment-control">
-              <label class="flex items-center gap-2 text-sm">
-                <input v-model="settlementRepayment" type="checkbox" :disabled="processing" data-testid="settlement-repayment-enabled" />
-                Disburse first, then collect repayments
-              </label>
-              <template v-if="settlementRepayment">
-                <label class="grid gap-1 text-sm">
-                  Fixed repayment amount
-                  <input :value="rulesMinPayment" type="number" min="0.01" step="0.01" :disabled="processing" data-testid="settlement-repayment-amount" @input="rulesMinPayment = ($event.target as HTMLInputElement).value; rulesMaxPayment = rulesMinPayment" />
-                </label>
-                <p class="text-xs text-muted-foreground">The amount is disbursed once. Repayments start after confirmed disbursement and continue until the target is paid.</p>
-              </template>
-            </fieldset>
-
-            <fieldset v-if="isPayableVoucher || isSettlementVoucher" class="grid gap-2" data-testid="fee-bearer-control">
-              <legend class="text-xs font-semibold">Who pays the service fee?</legend>
-              <label class="flex items-center gap-2 text-sm">
-                <input v-model="feeBearer" type="radio" value="issuer" :disabled="processing" data-testid="fee-bearer-issuer" />
-                Issuer pays at issuance
-              </label>
-              <label class="flex items-center gap-2 text-sm">
-                <input v-model="feeBearer" type="radio" value="payer" :disabled="processing" data-testid="fee-bearer-payer" />
-                Customer pays with the payment
-              </label>
-            </fieldset>
-
-            <ValueFlowDestination
-              v-if="valueFlowVisible"
-              v-model="valueFlowDestination"
-              :stored-value="reusableBalance"
-              :disabled="processing"
-            />
-
             <fieldset
               v-if="!publicMode && !isAccountFundingClaim && !reusableBalance"
               class="grid min-w-0 gap-1.5 border-t border-slate-200 pt-4 dark:border-slate-800"
@@ -7710,28 +8144,90 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               </p>
             </fieldset>
           </div>
+          <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" @click="orderOptionsOpen = false">Done</button>
+          </DialogContent>
+          </Dialog>
         </section>
+        <div v-if="isPayableVoucher || isSettlementVoucher || reusableBalance" class="mt-4 grid min-w-0 gap-3" data-testid="cockpit-quick-generate-money-flow-controls">
+            <button v-if="valueFlowVisible" type="button" class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" aria-haspopup="dialog" :disabled="processing" data-testid="open-value-flow-editor" @click="valueFlowEditorOpen = true">
+              <span class="flex min-w-0 flex-wrap items-center gap-2"><span>Value Flow</span><span class="min-w-0 break-all rounded-xl bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" data-testid="value-flow-summary">{{ valueFlowSummary }}</span></span>
+              <Pencil class="size-4 shrink-0" aria-hidden="true" />
+            </button>
+
+            <button v-if="isPayableVoucher || isSettlementVoucher" type="button" class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" aria-haspopup="dialog" :disabled="processing" data-testid="open-payer-documents-editor" @click="payerDocumentsEditorOpen = true">
+              <span class="flex min-w-0 flex-wrap items-center gap-2"><span>Payment Details</span><span class="min-w-0 rounded-xl bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" data-testid="payer-documents-summary">{{ invoiceUploading ? 'Uploading…' : invoiceUploads.length ? `${invoiceUploads.length} ${invoiceUploads.length === 1 ? 'document' : 'documents'} added` : (paymentDescription.trim() || paymentReference.trim() || paymentFields.length) ? 'Details added' : 'Optional · None added' }}</span><span v-if="invoiceError" class="text-xs text-rose-600 dark:text-rose-300">Upload needs attention</span></span>
+              <Pencil class="size-4 shrink-0" aria-hidden="true" />
+            </button>
+
+            <button v-if="isPayableVoucher || isSettlementVoucher" type="button" class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" aria-haspopup="dialog" :disabled="processing" data-testid="fee-bearer-control" @click="feeBearerEditorOpen = true">
+              <span class="flex min-w-0 flex-wrap items-center gap-2"><span>Service Fee</span><span class="min-w-0 rounded-xl bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" data-testid="fee-bearer-summary">{{ feeBearer === 'issuer' ? issuerFeeLabel : payerFeeLabel }}</span><span v-if="serviceFeeStatus" class="text-xs font-normal text-slate-500 dark:text-slate-400" data-testid="fee-bearer-estimate-status">{{ serviceFeeStatus }}</span></span>
+              <Pencil class="size-4 shrink-0" aria-hidden="true" />
+            </button>
+
+            <div v-if="documentRequestsEnabled && (isPayableVoucher || isSettlementVoucher) && (philhealthSettlement || !includeExecutionInstruction || executionSchema !== 'voucher.execution.v1')">
+              <button type="button" class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" aria-haspopup="dialog" :disabled="processing" data-testid="open-document-requests-editor" @click="requestedDocumentsEditorOpen = true">
+                <span class="flex min-w-0 flex-wrap items-center gap-2"><span>Document Requests</span><span class="rounded-xl bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" data-testid="document-requests-summary">{{ requestedDocuments.length === 0 ? 'None requested' : `${requestedDocuments.length} ${requestedDocuments.length === 1 ? 'document' : 'documents'} requested` }}</span></span>
+                <Pencil class="size-4 shrink-0" aria-hidden="true" />
+              </button>
+              <Dialog v-model:open="requestedDocumentsEditorOpen">
+              <DialogContent class="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none sm:h-[min(42rem,90dvh)] sm:max-h-[90dvh] sm:max-w-xl sm:rounded-lg" :show-close-button="false">
+                <DialogTitle>Document Requests</DialogTitle>
+                <DialogDescription>Choose documents to request from the payer or claimant.</DialogDescription>
+            <fieldset class="grid min-h-0 content-start gap-3 overflow-y-auto" data-testid="document-requirement-control">
+              <legend class="sr-only">Request a document from the payer or claimant</legend>
+              <div v-for="(document, index) in requestedDocuments" :key="index" class="grid gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                <p v-if="philhealthSettlement && invoiceDraft && document.type === 'HOSPITAL_BILL'" class="text-xs text-slate-600 dark:text-slate-400">The uploaded invoice supplies the hospital bill.</p>
+                <label class="grid gap-1 text-sm">Document type
+                  <select v-model="document.type" :disabled="processing || philhealthSettlement" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900">
+                    <option v-for="type in documentTypes" :key="type" :value="type" :disabled="requestedDocuments.some((item, i) => i !== index && item.type === type)">{{ type.replaceAll('_', ' ') }}</option>
+                  </select>
+                </label>
+                <label class="grid gap-1 text-sm">When is it needed?
+                  <select v-model="document.timing" :disabled="processing || philhealthSettlement" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900">
+                    <option value="optional">Optional</option>
+                    <option value="before_payment">Before payment</option>
+                    <option value="later_review">For later review</option>
+                  </select>
+                </label>
+                <label class="grid gap-1 text-sm">Who provides it?
+                  <select v-model="document.contributor" :disabled="processing || (philhealthSettlement && !!invoiceDraft && document.type === 'HOSPITAL_BILL')" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900">
+                    <option value="payer">Payer</option><option v-if="isSettlementVoucher" value="claimant">Claimant</option><option value="invited">Invited contributor</option>
+                  </select>
+                </label>
+                <label class="flex items-center gap-2 text-sm"><input v-model="document.requires_acceptance" type="checkbox" :disabled="processing || (philhealthSettlement && !!invoiceDraft && document.type === 'HOSPITAL_BILL')" /> Reviewer acceptance required</label>
+                <button v-if="!philhealthSettlement" type="button" :disabled="processing" class="w-fit text-xs font-semibold underline" @click="requestedDocuments.splice(index, 1)">Remove document</button>
+              </div>
+              <button v-if="requestedDocuments.length < documentTypes.length" type="button" :disabled="processing" class="w-fit rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold dark:border-slate-700" data-testid="add-document-requirement" @click="addRequestedDocument">Add document</button>
+            </fieldset>
+                <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" data-testid="document-requests-editor-done" @click="requestedDocumentsEditorOpen = false">Done</button>
+              </DialogContent>
+              </Dialog>
+            </div>
+
+
+            <p v-if="collectionDestinationError" class="text-xs font-medium text-rose-600 dark:text-rose-300" data-testid="cockpit-quick-generate-collection-destination-error">{{ collectionDestinationError }}</p>
+        </div>
         <section
           v-if="!publicMode"
-          class="mt-4 border-t border-emerald-100 pt-4 dark:border-emerald-900/70"
+          class="mt-4"
           data-testid="cockpit-quick-generate-starting-point"
         >
-          <div class="flex items-center justify-between gap-2">
-            <p
-              class="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700 dark:text-emerald-300"
-            >
-              Templates
-            </p>
+          <button type="button" class="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left text-sm font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" aria-haspopup="dialog" data-testid="open-templates-editor" @click="templatesEditorOpen = true">
+            <span class="flex min-w-0 flex-wrap items-center gap-2"><span>Templates</span>
             <span
-              class="min-w-0 truncate rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[0.68rem] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              class="min-w-0 break-words rounded-xl bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
               data-testid="cockpit-quick-generate-current-template"
             >
               Current · {{ currentTemplateName }}
             </span>
-          </div>
-
+            </span><Pencil class="size-4 shrink-0" aria-hidden="true" />
+          </button>
+          <Dialog v-model:open="templatesEditorOpen">
+          <DialogContent class="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden" :show-close-button="false">
+          <DialogTitle>Templates</DialogTitle>
+          <DialogDescription>Choose a starting point or save this Pay Code as a template.</DialogDescription>
           <div
-            class="mt-2 grid grid-cols-2 gap-1.5 sm:flex sm:flex-nowrap sm:items-center sm:overflow-x-auto sm:pb-1"
+            class="grid grid-cols-2 gap-2 overflow-y-auto"
             data-testid="cockpit-quick-generate-template-toolbar"
           >
             <button
@@ -7744,7 +8240,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                   : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-900',
               ]"
               data-testid="cockpit-quick-generate-start-blank"
-              @click="startBlank"
+              @click="templatesEditorOpen = false; startBlank()"
             >
               <Check
                 v-if="startingPoint === 'blank'"
@@ -7767,7 +8263,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                   : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-900',
               ]"
               data-testid="cockpit-quick-generate-repeat-last"
-              @click="repeatLastDesign"
+              @click="templatesEditorOpen = false; repeatLastDesign()"
             >
               <Check
                 v-if="startingPoint === 'last'"
@@ -7782,7 +8278,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               type="button"
               class="inline-flex h-9 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 sm:w-auto sm:shrink-0 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-900"
               data-testid="cockpit-quick-generate-choose-template"
-              @click="templatePickerOpen = true"
+              @click="templatesEditorOpen = false; templatePickerOpen = true"
             >
               <LayoutTemplate class="size-3.5" aria-hidden="true" />
               Choose Template
@@ -7792,12 +8288,15 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               type="button"
               class="inline-flex h-9 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 sm:w-auto sm:shrink-0 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-900"
               data-testid="cockpit-quick-generate-save-template"
-              @click="openSaveTemplateDialog"
+              @click="templatesEditorOpen = false; openSaveTemplateDialog()"
             >
               <Save class="size-3.5" aria-hidden="true" />
               Save Template
             </button>
           </div>
+          <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" data-testid="templates-editor-done" @click="templatesEditorOpen = false">Done</button>
+          </DialogContent>
+          </Dialog>
         </section>
       </div>
 
@@ -7852,10 +8351,10 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           </template>
           <template #claim>
             <CockpitClaimExperiencePreview
-              :status="previewStatus"
+              :status="isSettlementVoucher && !settlementWorkflowChosen ? 'idle' : previewStatus"
               :processing="previewProcessing"
-              :message="previewMessage"
-              :manifest="previewResult"
+              :message="isSettlementVoucher && !settlementWorkflowChosen ? 'Choose a settlement workflow to see its claim journey.' : previewMessage"
+              :manifest="isSettlementVoucher && !settlementWorkflowChosen ? null : previewResult"
               :stale="previewStale"
               :can-generate="canGenerateClaimPreview"
               :simulation-state="previewSimulationState"
@@ -7863,6 +8362,9 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               @refresh="generateClaimPreview(true)"
               @simulation-state-change="selectClaimPreviewSimulationState"
             />
+          </template>
+          <template v-if="!publicMode" #flow>
+            <CockpitOrderFlowSummary :voucher-type="voucherType" :amount="amount" :target-amount="targetAmount" :destination="valueFlowVisible ? valueFlowDestination : ''" :default-destination="collectionDestination?.label ?? 'Client Funds'" :fee-bearer="feeBearer" :repayment="settlementRepayment" :repayment-amount="rulesMinPayment" :philhealth="philhealthSettlement" />
           </template>
         </CockpitPayCodeCanvas>
         <div v-if="costPreviewOpen" class="sticky bottom-0 z-10 mt-4 flex flex-wrap justify-end gap-3 border-t bg-white py-4 dark:bg-slate-950" data-testid="pay-code-review-actions">
@@ -7881,6 +8383,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
     </div>
 
     <CockpitOnDemandIssuanceFundingDialog
+      :tracker="issuanceProgress"
       :open="onDemandFundingDialogOpen"
       :projection="onDemandFundingProjection"
       :stamp-preview="stampPreviewProjection"
@@ -7889,20 +8392,15 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
       @closed="handleOnDemandClosed"
     />
 
-    <button
-      v-if="
-        onDemandFundingProjection &&
-        !onDemandFundingDialogOpen &&
-        onDemandFundingProjection.status !== 'issued'
-      "
-      type="button"
-      class="fixed bottom-5 right-5 z-40 inline-flex min-h-12 items-center gap-2 rounded-full bg-emerald-600 px-5 font-bold text-white shadow-xl hover:bg-emerald-700"
-      data-testid="cockpit-quick-generate-resume-funding"
-      @click="onDemandFundingDialogOpen = true"
-    >
-      <LoaderCircle class="size-4" aria-hidden="true" />
-      Resume funding
-    </button>
+    <Teleport to="body">
+    <div v-if="issuanceReadyNotice && onDemandFundingProjection?.status === 'issued'"
+      class="fixed bottom-5 right-5 z-40 flex max-w-[calc(100vw-2.5rem)] items-center gap-3 rounded-xl border border-emerald-300 bg-white p-4 text-slate-900 shadow-xl dark:border-emerald-800 dark:bg-slate-900 dark:text-slate-100"
+      data-testid="issuance-ready-notice">
+      <span class="text-sm font-semibold">Your Pay Code is ready</span>
+      <button type="button" class="min-h-10 px-2 font-semibold text-emerald-700 dark:text-emerald-300" @click="viewIssuanceProgress">View</button>
+      <button type="button" class="min-h-10 px-2" aria-label="Dismiss notification" @click="issuanceReadyNotice = false"><X class="size-4" /></button>
+    </div>
+    </Teleport>
 
     <CockpitIssuedPayCodeDialog
       :open="issuedPayCodeDialogOpen"
@@ -8025,6 +8523,9 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
             <p v-if="isPayableVoucher" class="text-xs text-slate-600 dark:text-slate-300">
               Collect {{ formatAccountMoney(Number(amount) || 0) }} from the payer. No value is funded upfront.
             </p>
+            <p v-else-if="philhealthSettlement" class="text-xs text-slate-600 dark:text-slate-300">
+              Patient attestation and hospital review precede the verified settlement payment of {{ formatAccountMoney(Number(targetAmount) || 0) }}.
+            </p>
             <p v-else-if="isSettlementVoucher" class="text-xs text-slate-600 dark:text-slate-300">
               Collect {{ formatAccountMoney(Number(targetAmount) || 0) }} and release {{ formatAccountMoney(Number(amount) || 0) }} under the settlement rules.
             </p>
@@ -8038,15 +8539,6 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           <span class="self-start rounded-full bg-white px-3 py-1 text-xs font-semibold text-emerald-800 dark:bg-slate-900 dark:text-emerald-200">
             {{ reusableBalance ? 'Reusable balance' : sliceMode === 'whole' ? 'Whole value' : sliceMode === 'fixed' ? 'Equal portions' : sliceMode === 'open' ? 'Flexible portions' : 'Scheduled portions' }}
           </span>
-          <fieldset v-if="!publicMode" class="grid gap-2 border-t border-emerald-200 pt-3 sm:col-span-2 dark:border-emerald-900" data-testid="cockpit-claim-experience-mode">
-            <legend class="text-xs font-semibold">Value flow</legend>
-            <div class="grid gap-2 sm:grid-cols-3">
-              <label v-for="option in voucherTypeOptions" :key="option.value" class="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-white p-3 text-xs font-semibold dark:border-emerald-900 dark:bg-slate-900">
-                <input v-model="voucherType" type="radio" name="claim-experience-voucher-type" :value="option.value" :disabled="processing" :data-testid="`cockpit-claim-experience-mode-${option.value}`" />
-                {{ option.label }}
-              </label>
-            </div>
-          </fieldset>
         </section>
         <nav class="flex gap-2 overflow-x-auto pb-1" aria-label="Claim Experience sections" data-testid="cockpit-claim-experience-navigation">
           <button
@@ -8161,11 +8653,6 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               </div>
             </label>
 
-            <label v-if="isSettlementVoucher" class="grid min-w-0 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
-              Collection target
-              <input v-model="targetAmount" type="number" min="0.01" step="0.01" class="w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-50" data-testid="cockpit-claim-experience-target-amount" :disabled="processing" />
-              <span v-if="targetAmountError" class="text-rose-700 dark:text-rose-300">{{ targetAmountError }}</span>
-            </label>
 
             <label
               class="grid min-w-0 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
@@ -8224,7 +8711,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                     class="mt-0.5 rounded-full border-slate-300 text-emerald-600"
                     data-testid="cockpit-quick-generate-claim-outcome-provider"
                     :disabled="
-                      capabilitySelectionDisabled(
+                      onboardingEnabled || capabilitySelectionDisabled(
                         'feedback.email',
                         feedbackEmailEnabled,
                       )
@@ -8716,6 +9203,11 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                   </span>
                 </span>
               </label>
+            </div>
+            <div v-if="selectedInputFields.includes('documents')" class="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700" data-testid="claim-document-configuration">
+              <p class="font-semibold">Documents from the recipient</p>
+              <p v-for="document in claimDocuments" :key="document.key" class="mt-1 text-xs text-slate-500">{{ document.label || 'Unnamed document' }} · {{ document.required ? 'Required' : 'Optional' }}</p>
+              <button type="button" class="mt-2 text-xs font-medium text-sky-700 underline dark:text-sky-300" @click="showClaimDocumentSetup">Edit documents</button>
             </div>
           </div>
         </details>
@@ -9314,7 +9806,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                     label: 'Scheduled Portions',
                     helper: 'Set each portion’s value, label, and dates.',
                   },
-                ]"
+                ] as const"
                 :key="option.value"
                 type="button"
                 class="rounded-xl border p-3 text-left text-xs transition"
@@ -10113,7 +10605,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                         :position="riderStampPosition"
                         :preview-document="riderCanvasArtworkDocument"
                         :url-artwork-resolving="riderUrlArtworkResolving"
-                        :url-artwork-message="riderUrlArtworkMessage"
+                        :url-artwork-message="riderUrlArtworkMessage ?? undefined"
                       />
                     </div>
                     <fieldset
@@ -11209,6 +11701,13 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
       data-testid="cockpit-quick-generate-submission-errors"
     >
       <p class="font-semibold">{{ submissionErrorHeading }}</p>
+      <div v-if="submissionReference" class="mt-2" data-testid="issuance-diagnostic-reference">
+        <span>Reference: {{ submissionReference }}</span>
+        <button type="button" class="ml-2 underline" @click="copyDiagnosticReference">{{ diagnosticCopied ? 'Copied' : 'Copy reference' }}</button>
+        <p v-if="diagnosticReportState === 'saved'">Diagnostic report saved.</p>
+        <p v-else-if="diagnosticReportState === 'saving'">Saving diagnostic report…</p>
+        <p v-else-if="diagnosticReportState === 'unavailable'">The diagnostic report could not be saved. Keep this reference for support.</p>
+      </div>
       <ul class="mt-2 space-y-1">
         <li
           v-for="error in submissionErrors"
@@ -11216,7 +11715,8 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           class="leading-5"
           data-testid="cockpit-quick-generate-submission-error"
         >
-          <span class="font-semibold">{{ error.field }}:</span>
+          <button v-if="error.path" type="button" class="font-semibold underline" @click="focusIssuanceField(error.path)">{{ error.field }}:</button>
+          <span v-else class="font-semibold">{{ error.field }}:</span>
           {{ error.message }}
         </li>
       </ul>
@@ -11973,6 +12473,77 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
         </div>
       </details>
     </div>
+    <Dialog v-model:open="riderEditorOpen">
+      <DialogContent class="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none sm:h-[min(42rem,90dvh)] sm:max-h-[90dvh] sm:max-w-3xl sm:rounded-lg" :show-close-button="false">
+        <DialogTitle>Rider</DialogTitle>
+        <DialogDescription>Customize the message, destination and introduction for this Pay Code.</DialogDescription>
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <CockpitRiderEditor ref="riderEditorElement" :url-error="riderLinkError" @url-observed="riderEditorObservedUrl = $event" v-model:message="purpose" v-model:message-format="riderMessageFormat" v-model:url="riderUrl" v-model:redirect-timeout="riderRedirectTimeout" v-model:splash="riderSplash" v-model:splash-format="riderSplashFormat" v-model:splash-timeout="riderSplashTimeout" v-model:splash-headline="riderSplashHeadline" v-model:splash-cta-text="riderSplashCtaText" :disabled="processing" :url-preview-document="riderUrlPreviewDocument" :splash-preview-document="riderSplashPreviewDocument" :url-preview-message="riderUrlArtworkMessage ?? undefined" :url-preview-loading="riderUrlArtworkResolving" />
+        </div>
+        <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" @click="riderEditorOpen = false">Done</button>
+      </DialogContent>
+    </Dialog>
+    <Dialog v-model:open="valueFlowEditorOpen">
+      <DialogContent class="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden" :show-close-button="false">
+        <DialogTitle>Value Flow</DialogTitle>
+        <DialogDescription>Choose where collected value should go.</DialogDescription>
+        <div class="min-h-0 overflow-y-auto">
+          <ValueFlowDestination v-model="valueFlowDestination" :stored-value="reusableBalance" :disabled="processing" />
+        </div>
+        <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900" :disabled="!valueFlowValid" data-testid="value-flow-editor-done" @click="valueFlowEditorOpen = false">Done</button>
+      </DialogContent>
+    </Dialog>
+    <Dialog v-model:open="feeBearerEditorOpen">
+      <DialogContent class="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden" :show-close-button="false">
+        <DialogTitle>Service Fee</DialogTitle>
+        <DialogDescription>Choose who pays the service fee.</DialogDescription>
+        <fieldset class="grid gap-3 py-2">
+          <legend class="sr-only">Who pays the service fee?</legend>
+          <label class="flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 px-3 text-sm dark:border-slate-700"><input v-model="feeBearer" type="radio" value="issuer" :disabled="processing" data-testid="fee-bearer-issuer" />{{ issuerFeeLabel }}</label>
+          <label class="flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 px-3 text-sm dark:border-slate-700"><input v-model="feeBearer" type="radio" value="payer" :disabled="processing" data-testid="fee-bearer-payer" />{{ payerFeeLabel }}</label>
+        </fieldset>
+        <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" data-testid="fee-bearer-editor-done" @click="feeBearerEditorOpen = false">Done</button>
+      </DialogContent>
+    </Dialog>
+    <Dialog v-model:open="payerDocumentsEditorOpen">
+      <DialogContent class="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden" :show-close-button="false">
+        <DialogTitle>Payment Details</DialogTitle>
+        <DialogDescription>Describe the payment and optionally share documents with the payer.</DialogDescription>
+        <div class="grid min-h-0 content-start gap-4 overflow-y-auto">
+        <fieldset class="grid gap-3" data-testid="issuer-payment-details">
+          <legend class="sr-only">Payment details for the payer</legend>
+          <label class="grid gap-1 text-sm">What is this payment for?<textarea v-model="paymentDescription" maxlength="2000" class="min-h-20 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900" /></label>
+          <label class="grid gap-1 text-sm">Reference (optional)<input v-model="paymentReference" maxlength="255" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900" /></label>
+          <div v-for="(field, index) in paymentFields" :key="index" class="grid gap-2 sm:grid-cols-2">
+            <input v-model="field.label" placeholder="Label" aria-label="Detail label" maxlength="100" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900" />
+            <input v-model="field.value" placeholder="Value" aria-label="Detail value" maxlength="1000" class="min-h-12 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900" />
+            <button type="button" class="w-fit text-xs underline" @click="paymentFields.splice(index, 1)">Remove detail</button>
+          </div>
+          <button v-if="paymentFields.length < 20" type="button" class="w-fit text-xs underline" @click="paymentFields.push({ label: '', value: '' })">Add detail</button>
+        </fieldset>
+        <div v-if="!publicMode && invoiceDraftUrl" class="grid gap-3 text-sm" data-testid="issuer-invoice-upload">
+          <span class="font-medium">Documents for the payer <span class="font-normal text-slate-500 dark:text-slate-400">(optional)</span></span>
+          <label class="inline-flex min-h-11 w-fit cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-sm transition hover:border-emerald-500 hover:text-emerald-700 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-600 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-emerald-400">
+            <FilePlus2 class="size-4" aria-hidden="true" />
+            <span>{{ invoiceUploading ? 'Uploading…' : 'Upload document' }}</span>
+            <input type="file" multiple class="sr-only" :accept="philhealthSettlement ? '.pdf,.jpg,.jpeg,.png' : '.pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png'" :disabled="processing || invoiceUploading || invoiceUploads.length >= 5" @change="stageInvoice" />
+          </label>
+          <span class="text-xs">{{ philhealthSettlement ? 'PDF, JPEG, or PNG up to 5 MB each.' : 'Up to five files, 10 MB each.' }}</span>
+          <span v-for="(item, index) in invoiceUploads" :key="item.documentId" class="flex gap-2 text-xs">{{ item.name }} <button type="button" class="underline" @click.prevent="invoiceUploads.splice(index, 1)">Remove</button></span>
+          <span v-if="invoiceError" role="alert" class="text-xs text-rose-600">{{ invoiceError }}</span>
+        </div>
+        </div>
+        <button type="button" class="shrink-0 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" data-testid="payer-documents-editor-done" @click="payerDocumentsEditorOpen = false">Done</button>
+      </DialogContent>
+    </Dialog>
+    <Dialog v-model:open="documentEditorOpen">
+      <DialogContent class="h-[100dvh] max-h-[100dvh] w-full max-w-none overflow-y-auto rounded-none sm:h-auto sm:max-h-[90dvh] sm:max-w-xl sm:rounded-lg" :show-close-button="false">
+        <DialogTitle>Documents from the recipient</DialogTitle>
+        <DialogDescription>Choose the documents and formats the recipient can provide.</DialogDescription>
+        <CockpitDocumentEditor title="Document requirements" mode="requirements" :documents="claimDocuments" :formats="claimDocumentFormats" :valid="claimDocumentsValid" :disabled="processing" @update:documents="claimDocuments = $event" @add="addClaimDocument" />
+        <button type="button" class="rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900" @click="documentEditorOpen = false">Done</button>
+      </DialogContent>
+    </Dialog>
   </form>
 </template>
 if (instructionBuilder !== null) { instructionBuilder.open = true; }

@@ -14,6 +14,8 @@ use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Contracts\DisbursementStatusResolverContract;
 use LBHurtado\XChange\Events\DisbursementConfirmed;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
+use LBHurtado\XChange\Services\Banking\RecoveryPayoutSourceGuard;
+use LBHurtado\XChange\Services\PayoutResultAudit;
 use RuntimeException;
 
 final readonly class RetryFailedPayCodeDisbursement
@@ -50,7 +52,21 @@ final readonly class RetryFailedPayCodeDisbursement
                 ->firstOrFail();
 
             $this->assertRetryable($voucher, $reconciliation);
-            $request = PayoutRequestData::from((array) $reconciliation->raw_request);
+            app(RecoveryPayoutSourceGuard::class)->assertMatches($voucher, $reconciliation);
+            $requestData = (array) $reconciliation->raw_request;
+            unset($requestData['source_account']);
+            if (is_array($reconciliation->bank_source_snapshot)) {
+                $requestData['source_account'] = $reconciliation->bank_source_snapshot;
+            }
+            $snapshot = $reconciliation->payout_identity_snapshot;
+            if (is_array($snapshot)) {
+                foreach (['sender', 'recipient'] as $role) {
+                    if (is_array($snapshot[$role] ?? null)) {
+                        $requestData[$role] = $snapshot[$role];
+                    }
+                }
+            }
+            $request = PayoutRequestData::from($requestData);
             $result = $this->payouts->disburse($request);
             $status = $this->statuses->resolveFromGatewayResponse($result);
 
@@ -76,7 +92,7 @@ final readonly class RetryFailedPayCodeDisbursement
                     'error_message' => $status === 'failed'
                         ? 'Provider rejected guarded disbursement recovery.'
                         : null,
-                    'raw_response' => $result->toArray(),
+                    'raw_response' => app(PayoutResultAudit::class)->summarize($result),
                     'meta' => [
                         ...(array) $reconciliation->meta,
                         'recovery' => [

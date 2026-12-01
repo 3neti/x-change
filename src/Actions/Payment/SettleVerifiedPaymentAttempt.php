@@ -11,10 +11,18 @@ use LBHurtado\Voucher\Data\ExecutionInstructionData;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Voucher\Services\ExecutionEngine;
 use LBHurtado\XChange\Actions\Settlement\AdvanceSettlementCampaignLifecycle;
+use LBHurtado\XChange\Actions\MachineSale\QueueMachineSaleAuthorization;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
+use LBHurtado\XChange\Exceptions\LatePaymentRequiresReview;
+use LBHurtado\XChange\Exceptions\ProviderPaymentAlreadyApplied;
+use LBHurtado\XChange\Models\FundingEvidenceClaim;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Models\VoucherCollection;
+use LBHurtado\XChange\Services\Payment\LatePaymentEligibility;
+use LBHurtado\XChange\Services\Payment\ProviderEvidenceLock;
+use LBHurtado\XChange\Services\Settlement\DocumentPaymentGate;
+use LBHurtado\XChange\Services\Settlement\V2EvidenceEventJournal;
 use LogicException;
 
 class SettleVerifiedPaymentAttempt
@@ -22,6 +30,11 @@ class SettleVerifiedPaymentAttempt
     public function __construct(
         private readonly RecognizeSettlementVoucherCollection $recognizeCampaignPayment,
         private readonly AdvanceSettlementCampaignLifecycle $advanceCampaignLifecycle,
+        private readonly V2EvidenceEventJournal $v2Events,
+        private readonly LatePaymentEligibility $lateEligibility,
+        private readonly ProviderEvidenceLock $evidenceLock,
+        private readonly DocumentPaymentGate $documentGate,
+        private readonly QueueMachineSaleAuthorization $machineSaleAuthorization,
     ) {}
 
     public function handle(
@@ -32,6 +45,17 @@ class SettleVerifiedPaymentAttempt
             $locked = PaymentAttempt::query()->lockForUpdate()->findOrFail($attempt->getKey());
 
             if ($locked->status === PaymentAttemptStatus::Settled) {
+                $voucher = Voucher::query()->lockForUpdate()->findOrFail($locked->voucher_id);
+                if (data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
+                    && is_array(data_get($voucher->metadata, 'instructions.execution.events.settle'))) {
+                    $collection = VoucherCollection::query()
+                        ->whereKey($locked->voucher_collection_id)
+                        ->where('voucher_id', $voucher->getKey())
+                        ->where('idempotency_key', 'payment-attempt:'.$locked->reference)
+                        ->sole();
+                    $this->v2Events->paymentCollected($voucher, $collection);
+                }
+
                 return $locked->load(['events', 'voucher']);
             }
 
@@ -40,14 +64,24 @@ class SettleVerifiedPaymentAttempt
             }
 
             $observation = $this->observation($locked);
+            $this->evidenceLock->acquire($observation->provider_code, $observation->provider_transaction_id);
+            if (FundingEvidenceClaim::query()->where('provider_code', $observation->provider_code)
+                ->where('provider_transaction_hash', hash('sha256', implode('|', [$observation->provider_code, $observation->provider_transaction_id])))
+                ->exists()) {
+                throw new ProviderPaymentAlreadyApplied('The provider transaction has already been claimed for funding.');
+            }
             $voucher = Voucher::query()->lockForUpdate()->findOrFail($locked->voucher_id);
+            $this->documentGate->ensureReady($voucher, lockEnvelope: true);
+            if (! $this->lateEligibility->canApply($locked, $voucher, $observation)) {
+                throw new LatePaymentRequiresReview('The payment requires operator review.');
+            }
             $duplicate = VoucherCollection::query()
                 ->where('provider', $locked->provider_code)
                 ->where('provider_transaction_id', $observation->provider_transaction_id)
                 ->first();
 
             if ($duplicate instanceof VoucherCollection) {
-                throw new LogicException('The provider transaction has already been applied.');
+                throw new ProviderPaymentAlreadyApplied('The provider transaction has already been applied.');
             }
 
             $idempotencyKey = 'payment-attempt:'.$locked->reference;
@@ -93,6 +127,8 @@ class SettleVerifiedPaymentAttempt
                 ->where('idempotency_key', $idempotencyKey)
                 ->sole();
 
+            $this->v2Events->paymentCollected($voucher->refresh(), $collection);
+
             $nextVersion = $locked->version + 1;
 
             $locked->forceFill([
@@ -118,6 +154,8 @@ class SettleVerifiedPaymentAttempt
 
             return $locked->refresh()->load(['events', 'voucher']);
         }, 5);
+
+        $this->machineSaleAuthorization->handle($settled);
 
         if (is_string(data_get(
             $settled->voucher->metadata,

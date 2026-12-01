@@ -23,10 +23,18 @@ use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
 use LBHurtado\XChange\Enums\IssuanceBatchStatus;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Jobs\Payment\QueueIssuedPayCodeSmsJob;
+use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\Checkout;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
+use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
+use LBHurtado\XChange\Services\Funding\SettlementIssuanceRecoveryAssessment;
+use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
+use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\ReserveTransferJournal;
+use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use RuntimeException;
 use Throwable;
 
@@ -69,13 +77,20 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
         TransitionPayCodeIssuanceFundingOrder $transition,
         GeneratePayCode $generatePayCode,
         IssueIssuanceBatchPayCodes $issueBatch,
+        SettlementIssuanceRecoveryAssessment $settlementFunding,
+        PartnerIssuanceReservationService $partnerReservations,
     ): void {
-        DB::transaction(function () use ($holds, $portfolios, $accountBalances, $transition, $generatePayCode, $issueBatch): void {
+        DB::transaction(function () use ($holds, $portfolios, $accountBalances, $transition, $generatePayCode, $issueBatch, $settlementFunding, $partnerReservations): void {
             $order = PayCodeIssuanceFundingOrder::query()
                 ->lockForUpdate()
                 ->findOrFail($this->fundingOrderId);
 
             if ($order->status === PayCodeIssuanceFundingOrderStatus::Issued) {
+                return;
+            }
+
+            if ($order->status === PayCodeIssuanceFundingOrderStatus::Issuing
+                && ReserveTransfer::query()->where('funding_order_id', $order->getKey())->exists()) {
                 return;
             }
 
@@ -100,6 +115,7 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
             }
 
             $issuer = $this->issuer($order);
+            $assignedConnection = app(AssignedFundingTreasuryConnection::class)->resolveForOrder($issuer, $order);
             $positions = $portfolios->provision(
                 $issuer,
                 [$order->connection_reference],
@@ -151,26 +167,64 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
             }
 
             $issuanceProvider = (string) data_get($instructions, 'provider', $order->provider);
-            $availableMinor = $accountBalances->providerBalanceMinor(
-                $issuer,
-                $issuanceProvider,
-                $order->currency,
-            );
+            if ($assignedConnection !== null && $issuanceProvider !== $order->provider) {
+                throw new RuntimeException('The issuance provider does not match the frozen funding account.');
+            }
+            $availableMinor = $assignedConnection === null
+                ? $accountBalances->providerBalanceMinor($issuer, $issuanceProvider, $order->currency)
+                : app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor(
+                    $issuer, $issuanceProvider, $assignedConnection->reference, $order->currency,
+                );
 
-            if ($availableMinor === null || $availableMinor < $order->required_amount_minor) {
+            $requiredMinor = $order->required_amount_minor + $settlementFunding->assess($order)['required_minor'];
+            if ($availableMinor === null || $availableMinor < $requiredMinor) {
                 throw new RuntimeException(sprintf(
-                    'The consumed issuance hold did not restore authoritative Client Funds [provider=%s; available=%s; required=%d].',
+                    'Authoritative Client Funds are insufficient for issuance [provider=%s; available=%s; required=%d].',
                     $issuanceProvider,
                     $availableMinor === null ? 'unavailable' : (string) $availableMinor,
-                    $order->required_amount_minor,
+                    $requiredMinor,
                 ));
+            }
+
+            if ($assignedConnection !== null && ! in_array(data_get($instructions, 'voucher_type'), ['payable', 'settlement'], true)) {
+                if (! (bool) config('x-change.reserve_transfer.enabled', false)) {
+                    throw new RuntimeException('Reserve-backed issuance is unavailable; the verified payment remains held.');
+                }
+                if (data_get($order->metadata, 'issuance_batch_reference') !== null
+                    || data_get($instructions, 'metadata.issuance_batch_reference') !== null
+                    || (int) data_get($instructions, 'count', 1) !== 1) {
+                    throw new RuntimeException('A dedicated-account funded order requires a single reserve-backed Pay Code.');
+                }
+                $accountLinkId = data_get($order->metadata, 'funding_source.account_link_id');
+                $amount = data_get($instructions, 'cash.amount');
+                if (! is_int($accountLinkId) || $accountLinkId <= 0 || ! is_numeric($amount)
+                    || (float) $amount <= 0 || abs((float) $amount * 100 - round((float) $amount * 100)) > 0.000001) {
+                    throw new RuntimeException('The frozen funding account or Pay Code amount is invalid.');
+                }
+                $reserve = app(PrepareReserveBackedIssuance::class)->prepareSelected(
+                    $issuer, $accountLinkId, (int) round((float) $amount * 100), $order->currency,
+                    'funded-order:'.$order->reference, $instructions,
+                );
+                if ($reserve->source_treasury_connection !== $order->connection_reference
+                    || $reserve->amount_minor + $reserve->fee_minor !== $order->required_amount_minor
+                    || ($reserve->funding_order_id !== null && $reserve->funding_order_id !== $order->getKey())) {
+                    throw new RuntimeException('The reserve does not match the frozen paid order.');
+                }
+                $reserve->forceFill(['funding_order_id' => $order->getKey()])->save();
+                $metadata = (array) $order->metadata;
+                data_set($metadata, 'reserve_transfer_reference', $reserve->reference);
+                $order->forceFill(['metadata' => $metadata])->saveQuietly();
+                app(ReserveTransferJournal::class)->recordFundingOrderLink($reserve, $order);
+                DB::afterCommit(static fn () => AdvanceReserveIssuanceJob::dispatch($reserve->getKey()));
+
+                return;
             }
 
             $batchReference = data_get($order->metadata, 'issuance_batch_reference')
                 ?? data_get($instructions, 'metadata.issuance_batch_reference');
             if (is_string($batchReference) && $batchReference !== '') {
                 $batch = IssuanceBatch::query()->where('reference', $batchReference)->lockForUpdate()->firstOrFail();
-                $issueBatch->handle($batch, $issuer, $order->reference);
+                $issueBatch->handle($batch, $issuer, $order->reference, $order);
                 $batch->refresh();
                 $batchIssued = $batch->status === IssuanceBatchStatus::Issued;
                 $transition->handle(
@@ -196,7 +250,11 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
             data_set($instructions, 'metadata.issuer_id', (string) $issuer->getKey());
             data_set($instructions, '_meta.issuer_type', $issuer::class);
             data_set($instructions, '_meta.on_demand_funding_order', $order->reference);
-            $result = $generatePayCode->handle($instructions);
+            $result = $generatePayCode->handleFunded($instructions, $order);
+            $reservationId = data_get($instructions, '_meta.partner_issuance_reservation_id');
+            if ($reservationId !== null) {
+                $partnerReservations->complete((int) $reservationId, $order, $result);
+            }
 
             $transition->handle(
                 order: $order,

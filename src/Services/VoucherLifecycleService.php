@@ -221,6 +221,9 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
 
             $label = $terminalReason === 'cancelled' ? 'cancelled' : 'expired';
 
+            $returnQueued = (bool) config('x-change.reserve_transfer.returns_enabled', false)
+                && is_string(data_get($metadata, 'treasury.pay_code_reservation.reserve_transfer_reference'));
+
             return [
                 'voucher_id' => $locked->id,
                 'code' => $locked->code,
@@ -228,7 +231,9 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
                 $label => true,
                 'reason' => $reason,
                 'treasury_release' => $release->toArray(),
-                'messages' => ["Pay Code {$label}. Reserved principal returned to Client Funds."],
+                'messages' => [$returnQueued
+                    ? "Pay Code {$label}. Escrow return to the originating bank account is being processed."
+                    : "Pay Code {$label}. Reserved principal returned to Client Funds."],
             ];
         }, attempts: 5);
     }
@@ -1238,6 +1243,13 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
             'payload_version' => $envelope->payload_version,
             'settleable' => $envelope->isSettleable(),
             'checklist' => $envelope->getChecklistStatus(),
+            'checklist_items' => $envelope->checklistItems->map(fn (Model $item): array => [
+                'key' => (string) $item->getAttribute('key'),
+                'label' => (string) $item->getAttribute('label'),
+                'status' => $item->getAttribute('status') instanceof \BackedEnum
+                    ? $item->getAttribute('status')->value : (string) $item->getAttribute('status'),
+                'required' => (bool) $item->getAttribute('required'),
+            ])->values()->all(),
             'gates' => collect($envelope->gates_cache ?? [])
                 ->map(fn (mixed $value, mixed $key): array => [
                     'key' => (string) $key,
@@ -1252,7 +1264,7 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
             ])->values()->all(),
             'attachments' => $envelope->attachments->map(fn (Model $attachment): array => [
                 'id' => (int) $attachment->getKey(),
-                'label' => (string) $attachment->getAttribute('original_filename'),
+                'label' => (string) (data_get($attachment->getAttribute('metadata'), 'label') ?: $attachment->getAttribute('original_filename')),
                 'document_type' => (string) $attachment->getAttribute('doc_type'),
                 'mime_type' => (string) $attachment->getAttribute('mime_type'),
                 'size' => (int) $attachment->getAttribute('size'),

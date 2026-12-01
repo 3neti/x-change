@@ -20,6 +20,19 @@ afterEach(() => {
 });
 
 describe('issued Pay Code dialog', () => {
+    it('falls back to the Pay Code canvas if the finalized stamp image fails', async () => {
+        const wrapper = mount(CockpitIssuedPayCodeDialog, {
+            props: {
+                open: true, code: 'PAY-1', amount: 35, currency: 'PHP',
+                claimOutcome: 'provider_disbursement', voucherType: 'payable',
+                shareCardUrl: 'https://example.test/x/claim/PAY-1/share-card.png',
+            },
+            global: { stubs: { Teleport: true } },
+        });
+        await wrapper.get('[data-testid="cockpit-issued-pay-code-artifact-image"]').trigger('error');
+        expect(wrapper.find('[data-testid="cockpit-issued-pay-code-artifact-image"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="cockpit-pay-code-canvas"]').exists()).toBe(true);
+    });
     it('offers a public receipt and professional account handoff', () => {
         const wrapper = mount(CockpitIssuedPayCodeDialog, {
             props: {
@@ -93,6 +106,135 @@ describe('issued Pay Code dialog', () => {
                 .attributes('href'),
         ).toBe('https://example.test/x/pay/PAYABLE-7');
         expect(wrapper.text()).toContain('separate from the claim QR');
+    });
+
+    it('checks a payable QR payment from the Cockpit session', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    attempt: {
+                        reference: '01PAYMENT',
+                        status: 'awaiting_payment',
+                        provider: 'netbank',
+                        amount_minor: 12550,
+                        currency: 'PHP',
+                        expires_at: null,
+                        can_check: true,
+                        qr_code: {
+                            mime_type: 'image/png',
+                            base64_payload: 'PAYMENTQR',
+                        },
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    attempt: {
+                        reference: '01PAYMENT',
+                        status: 'settled',
+                        provider: 'netbank',
+                        amount_minor: 12550,
+                        currency: 'PHP',
+                        expires_at: null,
+                        can_check: false,
+                        qr_code: null,
+                    },
+                    message: 'Payment confirmed.',
+                }),
+            });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const wrapper = mount(CockpitIssuedPayCodeDialog, {
+            props: {
+                open: true,
+                code: 'PAYABLE-7',
+                amount: '125.50',
+                currency: 'PHP',
+                claimOutcome: 'provider_disbursement',
+                voucherType: 'payable',
+                collectionAttemptUrl:
+                    '/x/cockpit/pay-codes/PAYABLE-7/collection-attempts',
+            },
+            global: { stubs: { Teleport: true } },
+        });
+
+        await flushPromises();
+        await wrapper
+            .get('[data-testid="cockpit-issued-pay-code-check-payment"]')
+            .trigger('click');
+        await flushPromises();
+
+        expect(fetchMock.mock.calls[1][0]).toBe(
+            '/x/cockpit/pay-codes/PAYABLE-7/payment-attempts/01PAYMENT/checks',
+        );
+        expect(
+            wrapper.get('[data-testid="cockpit-issued-pay-code-payment-check-status"]').text(),
+        ).toBe('Payment confirmed.');
+        expect(
+            wrapper.find('[data-testid="cockpit-issued-pay-code-check-payment"]').exists(),
+        ).toBe(false);
+    });
+
+    it('retains the QR and public payment fallback when a check is unavailable', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: vi.fn().mockResolvedValue({
+                    attempt: {
+                        reference: '01PAYMENT-UNAVAILABLE',
+                        status: 'awaiting_payment',
+                        provider: 'netbank',
+                        amount_minor: 12550,
+                        currency: 'PHP',
+                        expires_at: null,
+                        can_check: true,
+                        qr_code: {
+                            mime_type: 'image/png',
+                            base64_payload: 'PAYMENTQR',
+                        },
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: false,
+                json: vi.fn().mockResolvedValue({}),
+            });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const wrapper = mount(CockpitIssuedPayCodeDialog, {
+            props: {
+                open: true,
+                code: 'PAYABLE-8',
+                amount: '125.50',
+                currency: 'PHP',
+                claimOutcome: 'provider_disbursement',
+                voucherType: 'payable',
+                collectionAttemptUrl:
+                    '/x/cockpit/pay-codes/PAYABLE-8/collection-attempts',
+                paymentUrl: 'https://example.test/x/pay/PAYABLE-8',
+            },
+            global: { stubs: { Teleport: true } },
+        });
+
+        await flushPromises();
+        await wrapper
+            .get('[data-testid="cockpit-issued-pay-code-check-payment"]')
+            .trigger('click');
+        await flushPromises();
+
+        expect(
+            wrapper.find('[data-testid="cockpit-issued-pay-code-payment-qr"]').exists(),
+        ).toBe(true);
+        expect(
+            wrapper.get('[data-testid="cockpit-issued-pay-code-payment-link"]').attributes('href'),
+        ).toBe('https://example.test/x/pay/PAYABLE-8');
+        expect(
+            wrapper.get('[data-testid="cockpit-issued-pay-code-payment-check-status"]').text(),
+        ).toContain('temporarily unavailable');
     });
 
     it('keeps the public payment fallback when QR preparation fails', async () => {

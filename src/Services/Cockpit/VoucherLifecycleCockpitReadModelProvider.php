@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use JsonSerializable;
+use LBHurtado\SettlementEnvelope\Services\DriverService;
 use LBHurtado\Voucher\Data\VoucherOperationalSummaryData;
 use LBHurtado\Voucher\Enums\VoucherState;
 use LBHurtado\Voucher\Models\Voucher;
@@ -72,6 +73,7 @@ use LBHurtado\XChange\Data\Cockpit\CockpitVoucherEvidenceSummaryData;
 use LBHurtado\XChange\Data\Cockpit\CockpitVoucherReadModelData;
 use LBHurtado\XChange\Data\Payment\VoucherCollectionProgressData;
 use LBHurtado\XChange\Exceptions\VoucherNotFound;
+use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\StoredValueHolderBinding;
 use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Models\VoucherCollection;
@@ -158,8 +160,80 @@ class VoucherLifecycleCockpitReadModelProvider implements CockpitReadModelProvid
             $voucher = Voucher::query()->find((int) $voucherId);
 
             if ($voucher instanceof Voucher) {
+                $actor = auth()->user();
+                if ($actor instanceof Model && $voucher->owner_type === $actor->getMorphClass()
+                    && (string) $voucher->owner_id === (string) $actor->getKey()
+                    && is_array(data_get($detail, 'settlement_envelope'))) {
+                    $detail['settlement_envelope']['attachments'] = array_map(function (array $attachment) use ($voucher): array {
+                        $attachment['review_href'] = Route::has('x-change.cockpit.documents.review')
+                            ? route('x-change.cockpit.documents.review', ['code' => $voucher->code, 'attachment' => $attachment['id']])
+                            : null;
+
+                        return $attachment;
+                    }, data_get($detail, 'settlement_envelope.attachments', []));
+                    if (($envelope = $voucher->envelope()->first()) !== null) {
+                        $rejectionReasons = $envelope->attachments()->pluck('rejection_reason', 'id');
+                        $detail['settlement_envelope']['attachments'] = array_map(
+                            static function (array $attachment) use ($rejectionReasons): array {
+                                $attachment['rejection_reason'] = $rejectionReasons->get($attachment['id']);
+
+                                return $attachment;
+                            },
+                            $detail['settlement_envelope']['attachments'],
+                        );
+                        $detail['settlement_envelope']['signals'] = $envelope->signals()->get()
+                            ->map(fn ($signal): array => [
+                                'key' => (string) $signal->key,
+                                'label' => Str::headline((string) $signal->key),
+                                'present' => filled($signal->value),
+                                'value' => $signal->type === 'boolean' ? $signal->getBoolValue() : null,
+                            ])->all();
+                        $detail['settlement_envelope']['activity'] = $envelope->auditLogs()->limit(50)->get()
+                            ->map(fn ($entry): array => [
+                                'action' => (string) $entry->action,
+                                'occurred_at' => $entry->created_at?->toIso8601String(),
+                            ])->all();
+                        $driver = app(DriverService::class)->load($envelope->driver_id, $envelope->driver_version);
+                        $types = collect($driver->documents->items())
+                            ->map(fn ($document): string => $document->type)
+                            ->filter()->unique()->values()->all();
+                    }
+                    if (isset($envelope) && $envelope !== null && $types !== []) {
+                        $detail['settlement_envelope']['contribution'] = [
+                            'types' => $types,
+                            'create_url' => route('x-change.cockpit.contribution-invitations.store', ['code' => $voucher->code]),
+                            'page_url' => route('x-change.contributions.show'),
+                            'invitations' => $envelope->contributionTokens()->latest()->orderByDesc('id')->limit(50)->get()->map(fn ($invitation): array => [
+                                'id' => $invitation->getKey(),
+                                'expires_at' => $invitation->expires_at->toIso8601String(),
+                                'revoked' => $invitation->revoked_at !== null,
+                                'types' => data_get($invitation->metadata, 'scope.document_types', []),
+                                'revoke_url' => route('x-change.cockpit.contribution-invitations.destroy', ['code' => $voucher->code, 'invitation' => $invitation->getKey()]),
+                            ])->all(),
+                        ];
+                    }
+                }
                 $sliceProjection = ($this->slicePlans ?? app(VoucherSlicePlanProjection::class))->forVoucher($voucher);
                 $detail['pos_reference'] = $this->posSaleReferenceService()->forVoucher($voucher);
+                if (is_array($detail['collection'] ?? null)) {
+                    $payouts = DisbursementReconciliation::query()
+                        ->where('voucher_id', $voucher->getKey())
+                        ->where('claim_type', 'value_flow')
+                        ->get(['id', 'status', 'internal_status', 'needs_review', 'meta']);
+                    if ($payouts->isNotEmpty()) {
+                        $byId = $payouts->keyBy('id');
+                        $superseded = $payouts->filter(function ($payout) use ($byId): bool {
+                            $next = $byId->get(data_get($payout->meta, 'recovery_retry.payout_id'));
+
+                            return $next !== null
+                                && (int) data_get($next->meta, 'recovery.original_payout_id') === (int) $payout->id;
+                        })->modelKeys();
+                        $current = $payouts->reject(fn ($payout): bool => in_array($payout->id, $superseded, true));
+                        $needsAttention = $current->isEmpty() || $current->contains(fn ($payout): bool => (bool) $payout->needs_review || $payout->status === 'failed');
+                        $allFinalized = $current->isNotEmpty() && $current->every(fn ($payout): bool => $payout->status === 'succeeded' && $payout->internal_status === 'finalized');
+                        $detail['collection']['payout_status'] = $needsAttention ? 'needs_attention' : ($allFinalized ? 'completed' : 'processing');
+                    }
+                }
             }
         }
         $summary = $this->summary($detail, $code);
@@ -508,6 +582,13 @@ class VoucherLifecycleCockpitReadModelProvider implements CockpitReadModelProvid
                     description: 'Begin with only the essentials and shape the Pay Code yourself.',
                     profile: 'custom',
                     estimated_time: 'Build your own',
+                ),
+                new CockpitQuickGenerateTemplateData(
+                    key: 'loan',
+                    name: 'Loan',
+                    description: 'Disburse a principal, then collect fixed repayments.',
+                    profile: 'settlement',
+                    estimated_time: 'Configure amounts',
                 ),
                 new CockpitQuickGenerateTemplateData(
                     key: 'ofw-remittance',
@@ -1733,6 +1814,8 @@ class VoucherLifecycleCockpitReadModelProvider implements CockpitReadModelProvid
             return [];
         }
 
+        $vouchersById = $vouchers->keyBy(fn (Voucher $voucher): int => (int) $voucher->getKey());
+
         return VoucherClaim::query()
             ->withCount('evidence')
             ->whereIn('voucher_id', $voucherIds->all())
@@ -1740,22 +1823,30 @@ class VoucherLifecycleCockpitReadModelProvider implements CockpitReadModelProvid
             ->orderByDesc('id')
             ->get()
             ->unique('voucher_id')
-            ->mapWithKeys(function (VoucherClaim $claim): array {
+            ->mapWithKeys(function (VoucherClaim $claim) use ($vouchersById): array {
                 $claimedAt = $claim->completed_at
                     ?? $claim->attempted_at
                     ?? $claim->created_at;
                 $mobile = $this->maskedMobile($claim->claimer_mobile);
+                $isPaid = in_array($claim->status, ['paid', 'succeeded', 'withdrawn'], true);
+                $voucher = $vouchersById->get((int) $claim->voucher_id);
+                $payoutStatus = strtolower((string) data_get($voucher?->metadata, 'disbursement.status', ''));
+                $payoutUnresolved = data_get($voucher?->metadata, 'disbursement.requires_recovery') === true
+                    || in_array($payoutStatus, ['pending', 'processing', 'queued', 'accepted', 'submitted', 'failed', 'rejected', 'payout_rejected'], true);
+                $hasDisbursedAmount = $isPaid && ! $payoutUnresolved && $claim->disbursed_amount_minor > 0;
+                $amount = $hasDisbursedAmount
+                    ? $claim->disbursed_amount_minor
+                    : $claim->requested_amount_minor;
 
                 return [
                     (string) $claim->voucher_id => [
                         'schema' => 'x-change.cockpit.pay-code-claim-summary.v1',
-                        'status' => in_array($claim->status, ['paid', 'succeeded', 'withdrawn'], true)
-                            ? 'paid'
-                            : (string) $claim->status,
+                        'status' => $isPaid ? 'paid' : (string) $claim->status,
                         'claimed_at' => $claimedAt?->toIso8601String(),
                         'claimed_by_label' => $mobile,
                         'claimed_mobile_masked' => $mobile,
-                        'amount_minor' => $claim->disbursed_amount_minor ?? $claim->requested_amount_minor,
+                        'amount_minor' => $amount > 0 ? $amount : null,
+                        'amount_kind' => $amount > 0 ? ($hasDisbursedAmount ? 'disbursed' : 'requested') : null,
                         'currency' => $claim->currency ?? 'PHP',
                         'location_label' => null,
                         'evidence_count' => (int) $claim->evidence_count,

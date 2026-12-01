@@ -84,7 +84,6 @@ final readonly class CompleteVoucherCollection
 
             $this->settlementCollectionGate->ensureCollectibleSettlementIsReady(
                 voucher: $locked,
-                context: $this->settlementCollectionGate->contextFromVoucher($locked),
             );
 
             if ($data->executionDriver !== 'provider_wallet'
@@ -204,6 +203,7 @@ final readonly class CompleteVoucherCollection
             ) {
                 $locked->forceFill([
                     'state' => VoucherState::CLOSED,
+                    'closed_at' => $locked->closed_at ?? $collection->completed_at ?? now(),
                 ])->saveQuietly();
             }
 

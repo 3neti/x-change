@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Actions\Funding;
 
+use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\XChange\Enums\FundingIntentPurpose;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
@@ -15,6 +16,8 @@ use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 
 final class AssessPaidOnDemandIssuanceRecovery
 {
+    public function __construct(private readonly AssessIssuanceFundingAttribution $attribution) {}
+
     public function order(FundingSuspenseCase $case): ?PayCodeIssuanceFundingOrder
     {
         $intent = $case->fundingIntent;
@@ -47,6 +50,7 @@ final class AssessPaidOnDemandIssuanceRecovery
         PayCodeIssuanceFundingOrder $order,
     ): bool {
         return in_array($case->status, ['open', 'monitoring'], true)
+            && ! DB::table('x_change_partner_issuance_reservations')->where('funding_order_id', $order->getKey())->where('status', 'released')->exists()
             && $case->reason_code === 'on_demand_issuance_provider_evidence_mismatch'
             && (int) $case->funding_intent_id === (int) $intent->getKey()
             && (int) $case->provider_funding_observation_id === (int) $observation->getKey()
@@ -77,8 +81,14 @@ final class AssessPaidOnDemandIssuanceRecovery
             && $observation->settled_at !== null
             && $observation->occurred_at !== null
             && $observation->occurred_at->greaterThanOrEqualTo($order->created_at)
+            && $intent->instructions_created_at !== null
+            && $observation->occurred_at->greaterThanOrEqualTo($intent->instructions_created_at)
+            && $intent->expires_at !== null
+            && $observation->occurred_at->lessThanOrEqualTo($intent->expires_at)
             && $observation->occurred_at->lessThanOrEqualTo($order->expires_at)
+            && $this->attribution->isUnambiguous($order, $observation)
             && data_get($observation->metadata, 'destination_verified') === true
+            && (data_get($observation->metadata, 'payer_identity_required') !== true || data_get($observation->metadata, 'payer_identity_matched') === true)
             && ! FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->exists();
     }
 }

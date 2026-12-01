@@ -7,6 +7,8 @@ namespace LBHurtado\XChange\Http\Controllers\Web\Claim;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Gate;
+use Inertia\Inertia;
 use Inertia\Response;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Claim\ResolveClaimExperience;
@@ -20,6 +22,7 @@ use LBHurtado\XChange\Data\Claim\ClaimSurfaceData;
 use LBHurtado\XChange\Enums\ClaimAuthenticationMode;
 use LBHurtado\XChange\Http\Responses\ClaimEntryResponseFactory;
 use LBHurtado\XChange\Services\Payment\PaymentReceiptReadModel;
+use LBHurtado\XChange\Services\Settlement\ParticipantDocumentSession;
 use LBHurtado\XChange\Services\SettlementRepaymentPolicy;
 use LBHurtado\XChange\Services\VoucherCollectionProgressService;
 use LBHurtado\XChange\Support\Claim\ClaimAuthenticationIntent;
@@ -48,6 +51,21 @@ class ClaimPageController extends Controller
                 message: 'Invalid Pay Code.',
                 code: $code,
             );
+        }
+
+        if (data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
+            && data_get($voucher->metadata, 'instructions.execution.settlement.driver') === 'philhealth-bst'
+            && is_array(data_get($voucher->metadata, 'instructions.execution.events.review'))
+            && data_get($voucher->metadata, 'settlement_envelope.attestation.claim_id')) {
+            if ($request->user() !== null && Gate::forUser($request->user())->allows('x-change.settlement.verify-amount', $voucher)) {
+                return redirect()->route('x-change.claim.settlement-review.show', ['code' => $code]);
+            }
+
+            return Inertia::render('x-change/claim/SettlementWaiting', [
+                'code' => $code,
+                'reviewed' => is_array(data_get($voucher->metadata, 'settlement_envelope.amount_review')),
+                'paid' => $collectionProgress->compute($voucher)->is_fully_collected,
+            ]);
         }
 
         $flowCapabilities = $capabilities->resolve($voucher);
@@ -127,7 +145,9 @@ class ClaimPageController extends Controller
             );
         }
 
-        return $this->renderEntry($responses, $shareMetadata, $shareCardUrls, $voucher, $code, $surface);
+        app(ParticipantDocumentSession::class)->grant($request, $voucher, 'claimant');
+
+        return $this->renderEntry($responses, $shareMetadata, $shareCardUrls, $voucher, $code, $surface, $this->claimDocuments($request, $voucher));
     }
 
     private function requiresAuthentication(
@@ -145,6 +165,7 @@ class ClaimPageController extends Controller
         Voucher $voucher,
         string $code,
         ClaimSurfaceData $surface,
+        ?array $claimDocuments = null,
     ): Response {
         return $responses->render(
             initialCode: $code,
@@ -158,6 +179,32 @@ class ClaimPageController extends Controller
                 $shareCardUrls->resolve($voucher),
             ),
             claimSurface: $surface,
+            claimDocuments: $claimDocuments,
         );
+    }
+
+    private function claimDocuments(Request $request, Voucher $voucher): ?array
+    {
+        $sessions = app(ParticipantDocumentSession::class);
+        $items = collect((array) data_get($voucher->metadata, 'instructions.execution.document_requirements', []))
+            ->filter(fn ($item) => is_array($item) && ($item['contributor'] ?? null) === 'claimant'
+                && is_string($item['type'] ?? null) && is_string($item['timing'] ?? null) && is_bool($item['requires_acceptance'] ?? null)
+                && $sessions->allows($request, $voucher, 'claimant', $item['type']))
+            ->map(fn ($item) => ['type' => $item['type'], 'timing' => $item['timing'], 'requires_acceptance' => $item['requires_acceptance']])
+            ->values()->all();
+        if ($items === []) {
+            return null;
+        }
+        $fingerprint = $sessions->fingerprint($request, $voucher, 'claimant');
+        $attachments = $voucher->envelope()->first()?->attachments()->orderByDesc('id')->get() ?? collect();
+        foreach ($items as &$item) {
+            $own = $attachments->first(fn ($document) => $document->doc_type === $item['type']
+                && data_get($document->metadata, 'contributor_role') === 'claimant'
+                && is_string($fingerprint) && data_get($document->metadata, 'participant_session_hash') === $fingerprint);
+            $item['status'] = $own?->review_status;
+        }
+        unset($item);
+
+        return ['requirements' => $items, 'upload_url' => route('x-change.claim.documents.store', ['code' => $voucher->code])];
     }
 }

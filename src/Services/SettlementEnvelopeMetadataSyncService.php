@@ -5,15 +5,73 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services;
 
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use LBHurtado\SettlementEnvelope\Services\EnvelopeService;
 use LBHurtado\Voucher\Models\Voucher;
+use LBHurtado\XChange\Models\VoucherClaim;
+use LBHurtado\XChange\Services\Settlement\V2EvidenceEventJournal;
 
 class SettlementEnvelopeMetadataSyncService
 {
-    public function syncPatientAttestation(Voucher $voucher, array $payload): Voucher
+    public function __construct(private readonly V2EvidenceEventJournal $events) {}
+
+    public function syncPatientAttestation(Voucher $voucher, array $payload, ?VoucherClaim $evidenceClaim = null): Voucher
+    {
+        return DB::transaction(function () use ($voucher, $payload, $evidenceClaim): Voucher {
+            $locked = Voucher::query()->lockForUpdate()->findOrFail($voucher->getKey());
+            $updated = $this->persistPatientAttestation($locked, $payload, $evidenceClaim);
+            $this->events->settlementReadyAfterReview($updated);
+
+            return $updated;
+        });
+    }
+
+    /** @param array{payload?: array, documents?: array, checklist?: array} $evidence */
+    public function syncEvidence(Voucher $voucher, array $evidence): Voucher
+    {
+        if (array_diff(array_keys($evidence), ['payload', 'documents', 'checklist']) !== []) {
+            throw new \InvalidArgumentException('Unsupported settlement evidence section.');
+        }
+        foreach ($evidence as $section) {
+            if (! is_array($section)) {
+                throw new \InvalidArgumentException('Settlement evidence sections must be arrays.');
+            }
+        }
+
+        return DB::transaction(function () use ($voucher, $evidence): Voucher {
+            $locked = Voucher::query()->lockForUpdate()->findOrFail($voucher->getKey());
+            $metadata = $this->metadata($locked);
+            $driver = $this->validatedInstructionDriver($metadata);
+            if ($driver !== null && array_key_exists('amount_verified', $evidence['checklist'] ?? [])
+                && data_get($metadata, 'settlement_envelope.checklist.amount_verified') !== $evidence['checklist']['amount_verified']) {
+                throw new \InvalidArgumentException('Amount verification requires an authorized settlement review.');
+            }
+
+            $envelope = (array) data_get($metadata, 'settlement_envelope', []);
+            if ($driver !== null) {
+                $envelope['driver'] = $driver;
+            }
+            foreach (['payload', 'documents', 'checklist'] as $section) {
+                $value = [...(array) ($envelope[$section] ?? $metadata['settlement_'.$section] ?? []), ...($evidence[$section] ?? [])];
+                $envelope[$section] = $value;
+                $metadata['settlement_'.$section] = $value;
+            }
+            $envelope['updated_at'] = now()->toISOString();
+            $metadata['settlement_envelope'] = $envelope;
+            $locked->forceFill(['metadata' => $metadata])->save();
+            $this->events->settlementReadyAfterReview($locked);
+
+            return $locked->refresh();
+        });
+    }
+
+    private function persistPatientAttestation(Voucher $voucher, array $payload, ?VoucherClaim $evidenceClaim): Voucher
     {
         $metadata = $this->metadata($voucher);
 
         $existingEnvelope = (array) Arr::get($metadata, 'settlement_envelope', []);
+
+        $instructionDriver = $this->validatedInstructionDriver($metadata);
 
         $bioFields = (array) Arr::get($payload, 'bio_fields', []);
         $walletInfo = (array) Arr::get($payload, 'wallet_info', []);
@@ -46,7 +104,11 @@ class SettlementEnvelopeMetadataSyncService
         $attestation = [
             ...(array) Arr::get($existingEnvelope, 'attestation', []),
             'attested' => true,
-            'attested_at' => now()->toISOString(),
+            'attested_at' => $evidenceClaim?->attempted_at?->toISOString() ?? now()->toISOString(),
+            ...($evidenceClaim === null ? [] : [
+                'claim_id' => $evidenceClaim->getKey(),
+                'evidence_manifest_sha256' => data_get($evidenceClaim->meta, 'evidence.manifest_sha256'),
+            ]),
             'claim_type' => Arr::get($payload, 'claim_type', 'redeem'),
             'mobile' => Arr::get($payload, 'mobile'),
             'inputs' => $inputs,
@@ -62,7 +124,8 @@ class SettlementEnvelopeMetadataSyncService
 
         $envelope = [
             ...$existingEnvelope,
-            'driver' => Arr::get($existingEnvelope, 'driver')
+            'driver' => $instructionDriver
+                ?? Arr::get($existingEnvelope, 'driver')
                 ?? Arr::get($metadata, 'settlement_driver')
                     ?? Arr::get($metadata, 'instructions.metadata.settlement_driver')
                     ?? Arr::get($metadata, 'instructions.metadata.envelope_driver')
@@ -96,6 +159,28 @@ class SettlementEnvelopeMetadataSyncService
             'metadata' => $metadata,
         ])->save();
 
+        if ($instructionDriver === 'philhealth-bst') {
+            $record = $voucher->envelope()->lockForUpdate()->first();
+            if ($record !== null) {
+                if ($record->driver_id !== 'philhealth.bst.demo' || $record->driver_version !== '1.0.0') {
+                    throw new \LogicException('The attached envelope is not the supported PhilHealth evidence envelope.');
+                }
+                $projection = array_intersect_key($envelopePayload, array_flip(['patient_name', 'patient_mobile', 'reference']));
+                if (filled($projection['patient_name'] ?? null) && filled($projection['patient_mobile'] ?? null) && filled($projection['reference'] ?? null)) {
+                    $existingReference = data_get($record->payload, 'reference');
+                    if (is_string($existingReference) && $existingReference !== $projection['reference']) {
+                        throw new \LogicException('The PhilHealth envelope reference cannot be changed.');
+                    }
+                    if ($projection !== $record->payload) {
+                        if (data_get($metadata, 'settlement_envelope.amount_review') !== null) {
+                            throw new \LogicException('Reviewed PhilHealth envelope evidence cannot be changed.');
+                        }
+                        app(EnvelopeService::class)->updatePayload($record, $projection);
+                    }
+                }
+            }
+        }
+
         return $voucher->refresh();
     }
 
@@ -118,5 +203,29 @@ class SettlementEnvelopeMetadataSyncService
         $metadata = $voucher->metadata ?? null;
 
         return is_array($metadata) ? $metadata : [];
+    }
+
+    public function assertInstructionCompatible(Voucher $voucher): void
+    {
+        $this->validatedInstructionDriver($this->metadata($voucher));
+    }
+
+    private function validatedInstructionDriver(array $metadata): ?string
+    {
+        if (Arr::get($metadata, 'instructions.execution.schema') !== 'voucher.execution.v2') {
+            return null;
+        }
+
+        $driver = Arr::get($metadata, 'instructions.execution.settlement.driver');
+        if (! is_string($driver) || trim($driver) === '') {
+            throw new \InvalidArgumentException('V2 settlement requires an explicit driver.');
+        }
+
+        $envelopeDriver = Arr::get($metadata, 'settlement_envelope.driver');
+        if ($envelopeDriver !== null && $envelopeDriver !== $driver) {
+            throw new \InvalidArgumentException('Settlement envelope driver does not match the v2 instruction.');
+        }
+
+        return $driver;
     }
 }

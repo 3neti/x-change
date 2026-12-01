@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import ClaimWidget from '@/components/x-change/ClaimWidget.vue';
+import type { ClaimSurfaceLike } from '@/components/x-change/ClaimSurfaceRenderer.vue';
 import ClaimStepShell from '@/components/x-change/ClaimStepShell.vue';
+import ParticipantDocuments from '@/components/x-change/ParticipantDocuments.vue';
 import ProvisioningSetup from '../../../components/x-change/ProvisioningSetup.vue';
 import {
     normalizeProvisioningRequirement,
@@ -16,13 +18,14 @@ import {
 import type { RawCompiledClaimFormPayload } from '@/components/x-change/compiledClaimFormSubmission';
 import { store as startClaimFlow } from '@/routes/x-change/claim/flows';
 
-defineOptions({ layout: null });
+defineOptions({ layout: undefined });
 
 const props = defineProps<{
     initial_code?: string | null;
     claim_experience?: Record<string, unknown> | null;
     provisioning_requirement?: ProvisioningRequirement | null;
-    claim_surface?: Record<string, unknown> | null;
+    claim_surface?: ClaimSurfaceLike | null;
+    claim_documents?: { requirements: { type: string; timing: string; requires_acceptance: boolean; status?: string | null }[]; upload_url: string } | null;
 }>();
 
 const compiledFormSubmitted = ref(false);
@@ -83,6 +86,12 @@ function resetCompiledFormSubmitState(): void {
                 :requirement="provisioningRequirement"
                 resume-label="Continue setup"
                 @resume="resumeClaimFlow"
+            />
+            <ParticipantDocuments
+                v-if="!hasProvisioningRequirement && claim_documents"
+                :requirements="claim_documents.requirements"
+                :upload-url="claim_documents.upload_url"
+                reload-only="claim_documents"
             />
             <ClaimWidget
                 v-if="!hasProvisioningRequirement"

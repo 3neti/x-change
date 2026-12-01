@@ -167,6 +167,15 @@ it('compiles onboarding into explicit execution and required claim capabilities'
         ->toBeTrue();
 });
 
+it('rejects a funded onboarding instruction that selects provider disbursement', function (): void {
+    expect(fn () => app(VoucherIssuancePayloadNormalizer::class)->normalize([
+        'onboarding' => true,
+        'cash' => ['amount' => 5, 'currency' => 'PHP'],
+        'inputs' => ['fields' => []],
+        'claim' => ['outcomes' => [['key' => 'provider_disbursement']], 'default_outcome' => 'provider_disbursement'],
+    ]))->toThrow(ValidationException::class);
+});
+
 it('allows the local onboarding OTP policy to omit OTP capabilities', function () {
     config()->set('x-change.onboarding.voucher.require_otp', false);
 
@@ -184,6 +193,18 @@ it('allows the local onboarding OTP policy to omit OTP capabilities', function (
         ->and(data_get($normalized, 'execution.metadata.onboarding.mobile_verification_required'))
         ->toBeFalse();
 });
+
+it('retains the requested onboarding execution version while compiling its requirements', function (string $schema): void {
+    $normalized = app(VoucherIssuancePayloadNormalizer::class)->normalize([
+        'onboarding' => true,
+        'cash' => ['amount' => 100],
+        'inputs' => ['fields' => []],
+        'execution' => ['schema' => $schema, 'driver' => 'onboarding_account_provisioning'],
+    ]);
+    expect(data_get($normalized, 'execution.schema'))->toBe($schema)
+        ->and(data_get($normalized, 'execution.driver'))->toBe('onboarding_account_provisioning')
+        ->and(data_get($normalized, 'inputs.fields'))->toContain('name', 'email', 'mobile');
+})->with(['voucher.execution.v1', 'voucher.execution.v2']);
 
 it('forces OTP for a specifically restricted mobile despite the local bypass', function () {
     config()->set('x-change.onboarding.voucher.require_otp', false);
@@ -291,6 +312,24 @@ it('freezes collector authorization for newly issued reusable balances without a
         ->toBe(0);
 });
 
+it('compiles a v2 reusable balance while retaining its fixed destination', function (): void {
+    $input = [
+        'cash' => ['amount' => '100.00', 'currency' => 'PHP'],
+        'stored_value' => ['enabled' => true],
+        'execution' => [
+            'schema' => 'voucher.execution.v2', 'driver' => 'stored_value',
+            'value_flow' => ['destination' => 'instapay.gcash.mobile:09179999999'],
+        ],
+    ];
+    $normalized = app(VoucherIssuancePayloadNormalizer::class)->normalize($input);
+    expect(data_get($normalized, 'execution.schema'))->toBe('voucher.execution.v2')
+        ->and(data_get($normalized, 'execution.value_flow.destination'))->toBe('instapay.gcash.mobile:09179999999')
+        ->and(data_get($normalized, 'execution.metadata.stored_value.initial_balance'))->toBe(10000)
+        ->and(data_get($normalized, 'execution.metadata.value_flow'))->toBeNull();
+    $input['execution']['metadata'] = ['stored_value' => ['initial_balance' => 999999]];
+    expect(fn () => app(VoucherIssuancePayloadNormalizer::class)->normalize($input))->toThrow(ValidationException::class);
+});
+
 it('rejects stored value policy conflicts and direct generic-driver bypasses', function (): void {
     $normalizer = app(VoucherIssuancePayloadNormalizer::class);
 
@@ -350,6 +389,27 @@ it('rejects an invalid payout destination before issuance', function (): void {
         'voucher_type' => 'payable', 'cash' => ['amount' => 100],
         'value_flow' => ['destination' => 'instapay.gcash.account:123456'],
     ]))->toThrow(ValidationException::class);
+});
+
+it('requires an explicit workflow for new v2 default settlement instructions', function (): void {
+    $input = [
+        'voucher_type' => 'settlement', 'cash' => ['amount' => 50, 'currency' => 'PHP'],
+        'target_amount' => 75, 'execution' => ['schema' => 'voucher.execution.v2', 'driver' => 'default'],
+    ];
+    $normalizer = app(VoucherIssuancePayloadNormalizer::class);
+    expect(fn () => $normalizer->normalize($input))->toThrow(ValidationException::class);
+    data_set($input, 'execution.metadata.settlement_workflow', 'collect_for_settlement');
+    expect(data_get($normalizer->normalize($input), 'execution.metadata.settlement_workflow'))->toBe('collect_for_settlement');
+});
+
+it('rejects a loan template that does not declare its versioned disburse then collect workflow', function (): void {
+    $input = [
+        'voucher_type' => 'settlement', 'cash' => ['amount' => 50, 'currency' => 'PHP'],
+        'target_amount' => 75, 'execution' => ['schema' => 'voucher.execution.v2', 'driver' => 'default'],
+        'rules' => ['settlement_mode' => 'collect_for_settlement'],
+        'metadata' => ['custom' => ['cockpit' => ['template_key' => 'loan', 'template_version' => 1]]],
+    ];
+    expect(fn () => app(VoucherIssuancePayloadNormalizer::class)->normalize($input))->toThrow(ValidationException::class);
 });
 
 it('rejects repayment instructions whose fixed installments cannot settle the target', function (array $changes): void {

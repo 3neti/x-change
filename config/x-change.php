@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use LBHurtado\Instruction\Models\InstructionItem;
-use LBHurtado\PaymentGateway\Adapters\NetbankPayoutProvider;
 use LBHurtado\XChange\Actions\Payment\Pipes\AssociateSettledPayerContact;
 use LBHurtado\XChange\Actions\Payment\Pipes\QueueSettledPaymentSms;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
@@ -62,6 +61,7 @@ use LBHurtado\XChange\Services\ConfigMinimumWithdrawalPolicyResolver;
 use LBHurtado\XChange\Services\ConfigProviderRuntimeSettingsResolver;
 use LBHurtado\XChange\Services\ConfigProviderTopologyResolver;
 use LBHurtado\XChange\Services\ConfigSettlementRailCapabilityRegistry;
+use LBHurtado\XChange\Services\Configuration\AdditionalTreasuryConnectionConfiguration;
 use LBHurtado\XChange\Services\ContextUserResolver;
 use LBHurtado\XChange\Services\DefaultClaimExecutionFactory;
 use LBHurtado\XChange\Services\DefaultDisbursementReconciliationService;
@@ -175,7 +175,40 @@ $defaultDeploymentRuntimeTier = match ((string) env('APP_ENV', 'production')) {
     default => 'production',
 };
 
+$additionalTreasuryConnections = AdditionalTreasuryConnectionConfiguration::decode(
+    env('XCHANGE_TREASURY_ADDITIONAL_CONNECTIONS_JSON'),
+    ['netbank-primary', 'paynamics-primary'],
+);
+
 return [
+
+    'reserve_transfer' => [
+        'enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_ENABLED', false),
+        'live_submission_enabled' => (bool) env('XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED', false),
+        'returns_enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED', false),
+        'queue' => env('XCHANGE_RESERVE_TRANSFER_QUEUE', 'x-change-issuance'),
+        'provider_class' => env('XCHANGE_RESERVE_TRANSFER_PROVIDER_CLASS'),
+        'destination_bank_code' => env('XCHANGE_RESERVE_DESTINATION_BANK_CODE'),
+    ],
+    'account_lifecycle' => [
+        'operator_ids' => array_values(array_filter(array_map(
+            static fn (string $id): string => trim($id),
+            explode(',', (string) env('XCHANGE_ACCOUNT_LIFECYCLE_OPERATOR_IDS', '')),
+        ), static fn (string $id): bool => $id !== '')),
+    ],
+    'payout_locality' => [
+        'enabled' => (bool) env('XCHANGE_PAYOUT_LOCALITY_ENABLED', false),
+        'submission_guard_enabled' => (bool) env('XCHANGE_PAYOUT_SUBMISSION_GUARD_ENABLED', false),
+        'dataset_path' => env('XCHANGE_PAYOUT_LOCALITY_DATASET_PATH'),
+        'geolite_database_path' => env('XCHANGE_PAYOUT_GEOIP_DATABASE_PATH', ''),
+        'geolite_max_age_days' => (int) env('XCHANGE_PAYOUT_GEOIP_MAX_AGE_DAYS', 30),
+        'coordinate_endpoint' => env('XCHANGE_PAYOUT_LOCALITY_GEOCODER_ENDPOINT', ''),
+        'coordinate_api_key' => env('XCHANGE_PAYOUT_LOCALITY_GEOCODER_KEY', ''),
+    ],
+    'recovery_simulation' => [
+        'enabled' => (bool) env('XCHANGE_RECOVERY_SIMULATION_ENABLED', false),
+        'database' => env('XCHANGE_RECOVERY_SIMULATION_DATABASE'),
+    ],
     'payment_feedback' => [
         'pipes' => [
             AssociateSettledPayerContact::class,
@@ -277,6 +310,15 @@ return [
                     'treasury.reconciliation.execute',
                 ],
             ],
+            'treasury_bank_account_administrator' => [
+                'label' => 'Treasury Bank Account Administrator',
+                'description' => 'Manages bank-account connections and readiness without becoming the non-interactive System Principal or receiving payout execution authority.',
+                'capabilities' => [
+                    'treasury.bank_accounts.view',
+                    'treasury.bank_accounts.manage',
+                    'treasury.bank_accounts.configure',
+                ],
+            ],
             'api_partner_administrator' => [
                 'label' => 'API Partner Administrator',
                 'description' => 'Manages governed machine clients and sandbox access.',
@@ -320,6 +362,7 @@ return [
             ['key' => 'commercial-checker', 'label' => 'Commercial Checker', 'profile' => 'commercial_checker', 'required' => true],
             ['key' => 'treasury-maker', 'label' => 'Treasury Maker', 'profile' => 'treasury_maker', 'required' => true],
             ['key' => 'treasury-checker', 'label' => 'Treasury Checker', 'profile' => 'treasury_checker', 'required' => true],
+            ['key' => 'treasury-bank-account-administrator', 'label' => 'Treasury Bank Account Administrator', 'profile' => 'treasury_bank_account_administrator', 'required' => false],
             ['key' => 'api-partner-administrator', 'label' => 'API Partner Administrator', 'profile' => 'api_partner_administrator', 'required' => false],
             ['key' => 'api-production-maker', 'label' => 'API Production Maker', 'profile' => 'api_production_maker', 'required' => false],
             ['key' => 'api-production-checker', 'label' => 'API Production Checker', 'profile' => 'api_production_checker', 'required' => false],
@@ -891,6 +934,9 @@ return [
             'enabled' => (bool) env('XCHANGE_PARTNER_FUNDED_ORDERS_ENABLED', false),
             'maximum_open_per_client' => max(1, (int) env('XCHANGE_PARTNER_FUNDED_ORDERS_MAXIMUM_OPEN', 3)),
         ],
+        'account_funded_orders' => [
+            'enabled' => (bool) env('XCHANGE_PARTNER_ACCOUNT_FUNDED_ORDERS_ENABLED', false),
+        ],
         'stored_value_otp_challenge_rate_limit_per_minute' => (int) env(
             'XCHANGE_PARTNER_API_STORED_VALUE_OTP_CHALLENGE_RATE_LIMIT_PER_MINUTE',
             3,
@@ -1214,6 +1260,7 @@ return [
                     'funding_instruction_issue',
                 ],
             ],
+            ...$additionalTreasuryConnections,
         ],
         'provider_attribution_audit' => [
             'max_bytes' => 10 * 1024 * 1024,
@@ -1226,6 +1273,7 @@ return [
     'issuance_funding' => [
         'on_demand' => [
             'enabled' => (bool) env('XCHANGE_ON_DEMAND_ISSUANCE_ENABLED', false),
+            'assigned_netbank_enabled' => (bool) env('XCHANGE_ON_DEMAND_ASSIGNED_NETBANK_ENABLED', false),
             'queue' => env('XCHANGE_ON_DEMAND_ISSUANCE_QUEUE', 'x-change-issuance'),
             'basis' => env('XCHANGE_ON_DEMAND_FUNDING_BASIS', 'full_amount'),
             'ttl_seconds' => max(300, (int) env('XCHANGE_ON_DEMAND_FUNDING_TTL_SECONDS', 1800)),
@@ -1288,6 +1336,13 @@ return [
     ],
 
     'funding' => [
+        // Remains disabled until the account's historical VCA namespace is reconciled.
+        'dedicated_netbank_vca_enabled' => (bool) env('XCHANGE_DEDICATED_NETBANK_VCA_ENABLED', false),
+        // Production use requires an explicit, separate commissioning decision.
+        'dedicated_netbank_production_fresh_commissioning_enabled' => (bool) env('XCHANGE_DEDICATED_NETBANK_PRODUCTION_FRESH_COMMISSIONING_ENABLED', false),
+        'dedicated_netbank_standing_enabled' => (bool) env('XCHANGE_DEDICATED_NETBANK_STANDING_ENABLED', false),
+        // Disabled until direct-QR exception monitoring is commissioned.
+        'dedicated_netbank_direct_qr_enabled' => (bool) env('XCHANGE_DEDICATED_NETBANK_DIRECT_QR_ENABLED', false),
         'provider_balance_max_age_seconds' => (int) env('XCHANGE_PROVIDER_BALANCE_MAX_AGE_SECONDS', 300),
         'api_middleware' => ['auth'],
         'system_pay_codes' => [
@@ -1344,6 +1399,24 @@ return [
                 'provider_history_enabled' => env(
                     'XCHANGE_FUNDING_BANK_TRANSFER_PROVIDER_HISTORY_ENABLED',
                     true,
+                ),
+                'reconciliation_lock_seconds' => max(
+                    1,
+                    (int) env(
+                        'XCHANGE_FUNDING_BANK_TRANSFER_RECONCILIATION_LOCK_SECONDS',
+                        120,
+                    ),
+                ),
+                'scheduled_reconciliation_enabled' => (bool) env(
+                    'XCHANGE_FUNDING_BANK_TRANSFER_SCHEDULED_RECONCILIATION_ENABLED',
+                    true,
+                ),
+                'scheduled_reconciliation_batch_size' => max(
+                    1,
+                    (int) env(
+                        'XCHANGE_FUNDING_BANK_TRANSFER_SCHEDULED_RECONCILIATION_BATCH_SIZE',
+                        100,
+                    ),
                 ),
                 'minimum_requested_amount_minor' => max(
                     1,
@@ -1496,8 +1569,8 @@ return [
                     'settled',
                 )),
             ))),
-            'instruction_middleware' => ['throttle:12,1'],
-            'middleware' => ['throttle:3,1'],
+            'instruction_middleware' => ['throttle:12,1,standing-funding-instructions:'],
+            'middleware' => ['throttle:3,1,standing-funding-operations:'],
             'lock_seconds' => (int) env('XCHANGE_STANDING_FUNDING_LOCK_SECONDS', 120),
             'lock_wait_seconds' => (int) env('XCHANGE_STANDING_FUNDING_LOCK_WAIT_SECONDS', 5),
             'qr_artifact_version' => env(
@@ -1556,6 +1629,7 @@ return [
             env('APP_KEY'),
         ),
         'reference_hash_key' => env('XCHANGE_FUNDING_REFERENCE_HASH_KEY', env('APP_KEY')),
+        'previous_reference_hash_keys' => array_values(array_filter(array_map('trim', explode(',', (string) env('XCHANGE_FUNDING_PREVIOUS_REFERENCE_HASH_KEYS', ''))))),
         'payer_identity_hash_key' => env('XCHANGE_FUNDING_PAYER_IDENTITY_HASH_KEY', env('APP_KEY')),
         'webhook_max_body_bytes' => (int) env('XCHANGE_FUNDING_WEBHOOK_MAX_BODY_BYTES', 262_144),
         'webhook_middleware' => ['throttle:120,1'],
@@ -1578,6 +1652,7 @@ return [
             'XCHANGE_FUNDING_SETTLEMENT_GRACE_SECONDS',
             300,
         ),
+        'issuance_late_reconciliation_days' => (int) env('XCHANGE_ISSUANCE_LATE_RECONCILIATION_DAYS', 7),
         'simulator' => [
             'enabled' => (bool) env(
                 'XCHANGE_QRPH_SIMULATOR_ENABLED',
@@ -1704,18 +1779,19 @@ return [
         ],
         'pricing_schedule' => [
             'reference' => 'beta-pricing-schedule-v1',
-            'version' => 2,
+            'version' => 3,
             'status' => 'approved',
-            'effective_at' => '2026-09-27T00:00:00+08:00',
+            'effective_at' => '2026-11-10T00:00:00+08:00',
             'currency' => 'PHP',
             'catalog_reference' => 'pay-code',
-            'catalog_version' => 4,
-            'catalog_snapshot_hash' => '6a712efc68dd14664fe8dd33e236aaf003376aeb8ac9ec1437634200e7d16fef',
+            'catalog_version' => 5,
+            'catalog_snapshot_hash' => '34cd638eb56ce0f32154898fb0baf01635ecc8a3a51df35d0ea55f80170547b6',
             'principal_treatment' => 'excluded',
             'customer_authorization' => 'explicit_quote_acceptance',
             'tax_treatment' => 'review_required',
             'customer_charging_authorized' => false,
-            'approval_reference' => 'management-approval:2026-10-23:lester-hurtado',
+            'approval_reference' => 'owner-request:document-fee-php-2-per-pay-code',
+            'prior_approval_reference' => 'management-approval:2026-10-23:lester-hurtado',
         ],
         'invoicing_authority' => [
             'status' => env('XCHANGE_COMMERCIAL_INVOICING_STATUS', 'unconfigured'),
@@ -2004,6 +2080,7 @@ return [
             'netbank' => [
                 'enabled' => env('XCHANGE_PROVIDER_NETBANK_ENABLED', true),
                 'provisioning_gateway' => NetbankProviderProvisioningGateway::class,
+                'claimant_bank_provisioning_required' => true,
                 'source_account_readiness' => [
                     'enabled' => env('XCHANGE_PROVIDER_NETBANK_SOURCE_ACCOUNT_READINESS_ENABLED', true),
                     'allow_unavailable' => env('XCHANGE_PROVIDER_NETBANK_SOURCE_ACCOUNT_ALLOW_UNAVAILABLE', false),
@@ -2050,7 +2127,7 @@ return [
         ],
     ],
     'payout' => [
-        'provider' => env('XCHANGE_PAYOUT_PROVIDER', NetbankPayoutProvider::class),
+        'provider' => env('XCHANGE_PAYOUT_PROVIDER', 'netbank'),
         'automatic_rail_threshold_minor' => 5_000_000,
         'wallet_proxy' => SystemWalletProxy::class,
         'system_user_id' => env('XCHANGE_SYSTEM_USER_ID'),
@@ -2309,6 +2386,12 @@ return [
             'price' => 300, // ₱3.00 (large image storage + processing)
             'label' => 'Selfie Photo',
             'description' => 'Camera capture for selfie verification',
+            'category' => 'input_fields',
+        ],
+        'inputs.fields.documents' => [
+            'price' => 200,
+            'label' => 'Document Upload',
+            'description' => 'Document collection per Pay Code',
             'category' => 'input_fields',
         ],
         'inputs.fields.signature' => [
@@ -2949,6 +3032,7 @@ return [
                 'XCHANGE_DISBURSEMENT_RECONCILIATION_SCHEDULED_BATCH_SIZE',
                 50,
             ),
+            'review_after_minutes' => (int) env('XCHANGE_DISBURSEMENT_REVIEW_AFTER_MINUTES', 30),
         ],
     ],
 
@@ -2994,9 +3078,9 @@ return [
 
     'payment' => [
         'monitoring' => [
-            'scheduled_enabled' => (bool) env('X_CHANGE_PAYMENT_MONITORING_SCHEDULED_ENABLED', false),
+            'scheduled_enabled' => (bool) env('X_CHANGE_PAYMENT_MONITORING_SCHEDULED_ENABLED', true),
             'scheduled_batch_size' => (int) env('X_CHANGE_PAYMENT_MONITORING_BATCH_SIZE', 50),
-            'expiry_grace_seconds' => (int) env('X_CHANGE_PAYMENT_MONITORING_EXPIRY_GRACE_SECONDS', 300),
+            'minimum_interval_seconds' => (int) env('X_CHANGE_PAYMENT_MONITORING_MINIMUM_INTERVAL_SECONDS', 300),
         ],
         'default_provider' => env('X_CHANGE_PAYMENT_PROVIDER', 'manual'),
 
@@ -3008,6 +3092,7 @@ return [
         'allow_manual_provider_in_production' => env('X_CHANGE_PAYMENT_ALLOW_MANUAL_PROVIDER_IN_PRODUCTION', false),
 
         'attempts' => [
+            'assigned_netbank_payables_enabled' => (bool) env('XCHANGE_ASSIGNED_NETBANK_PAYABLES_ENABLED', false),
             'enabled' => env('X_CHANGE_PAYMENT_ATTEMPTS_ENABLED', true),
             'provider' => env('X_CHANGE_PAYMENT_ATTEMPT_PROVIDER', 'netbank'),
             'expires_after_minutes' => (int) env('X_CHANGE_PAYMENT_ATTEMPT_EXPIRES_AFTER_MINUTES', 15),
@@ -3021,6 +3106,8 @@ return [
             'scheduled_verification_enabled' => true,
             'scheduled_batch_size' => 100,
             'settlement_grace_seconds' => 300,
+            'late_reconciliation_days' => 7,
+            'late_reconciliation_interval_minutes' => 15,
             'public_read_middleware' => [
                 'throttle:x-change-payment-read',
             ],
@@ -3104,6 +3191,22 @@ return [
             'site_key' => env('XCHANGE_PUBLIC_AUTO_REGISTER_TURNSTILE_SITE_KEY', env('XCHANGE_PUBLIC_AUTO_GENERATE_TURNSTILE_SITE_KEY')),
             'secret_key' => env('XCHANGE_PUBLIC_AUTO_REGISTER_TURNSTILE_SECRET_KEY', env('XCHANGE_PUBLIC_AUTO_GENERATE_TURNSTILE_SECRET_KEY')),
             'hostname' => env('XCHANGE_PUBLIC_AUTO_REGISTER_TURNSTILE_HOSTNAME', env('XCHANGE_PUBLIC_AUTO_GENERATE_TURNSTILE_HOSTNAME')),
+        ],
+    ],
+
+    'machine_sales' => [
+        'initial_verification_delay_seconds' => (int) env(
+            'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
+            15,
+        ),
+        'display_policies' => [
+            'jetinno-jl500' => [
+                'policy_identifier' => 'machine-display:jetinno-jl500',
+                'policy_version' => '1',
+                'maximum_content_length' => 256,
+                'allowed_formats' => ['emv_payload'],
+                'provider_content_required' => true,
+            ],
         ],
     ],
 

@@ -12,14 +12,17 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
+use LBHurtado\XChange\Actions\Funding\MonitorDirectFundingExceptions;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
 use LBHurtado\XChange\Actions\Funding\VerifyFundingIntent;
 use LBHurtado\XChange\Actions\Operations\RecordExternalJobFailure;
 use LBHurtado\XChange\Data\Funding\FundingIntentVerificationData;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
 use LBHurtado\XChange\Enums\FundingVerificationTrigger;
+use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
+use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
 use Throwable;
 
 class VerifyFundingIntentJob implements ShouldBeUnique, ShouldQueue
@@ -27,6 +30,7 @@ class VerifyFundingIntentJob implements ShouldBeUnique, ShouldQueue
     use Dispatchable;
     use HasSafeQueueTags;
     use InteractsWithQueue;
+    use ProviderVerificationRetryPolicy;
     use Queueable;
     use SerializesModels;
 
@@ -64,7 +68,7 @@ class VerifyFundingIntentJob implements ShouldBeUnique, ShouldQueue
                 ->releaseAfter(5)
                 ->expireAfter($this->uniqueFor)
                 ->shared(),
-            new RateLimited('x-change-funding-verification'),
+            new RateLimited('x-change-provider-verification'),
         ];
     }
 
@@ -83,6 +87,18 @@ class VerifyFundingIntentJob implements ShouldBeUnique, ShouldQueue
             return;
         }
 
+        if (data_get($intent->metadata, 'direct_qr_monitor') === true
+            && in_array($intent->status, [FundingIntentStatus::Expired, FundingIntentStatus::Cancelled, FundingIntentStatus::Settled, FundingIntentStatus::Suspense, FundingIntentStatus::Reversed], true)) {
+            if ($intent->status === FundingIntentStatus::Settled) {
+                $intent = $verify->handle($intent, new FundingIntentVerificationData(
+                    trigger: $this->trigger, actorId: $this->actorId, webhookReceiptId: $this->webhookReceiptId,
+                ));
+            }
+            app(MonitorDirectFundingExceptions::class)->handle($intent);
+
+            return;
+        }
+
         $intent = $verify->handle($intent, new FundingIntentVerificationData(
             trigger: $this->trigger,
             actorId: $this->actorId,
@@ -90,7 +106,18 @@ class VerifyFundingIntentJob implements ShouldBeUnique, ShouldQueue
         ));
 
         if ($intent->status === FundingIntentStatus::Verified) {
-            $settle->handle($intent);
+            try {
+                $settle->handle($intent);
+            } catch (FundingSettlementDenied $exception) {
+                $recovered = $verify->recoverClosedVerified($intent, new FundingIntentVerificationData(
+                    trigger: $this->trigger,
+                    actorId: $this->actorId,
+                    webhookReceiptId: $this->webhookReceiptId,
+                ));
+                if ($recovered === null) {
+                    throw $exception;
+                }
+            }
         }
     }
 

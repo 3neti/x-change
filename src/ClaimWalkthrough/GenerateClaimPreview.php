@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\ClaimWalkthrough;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Voucher\Data\VoucherInstructionsData;
+use LBHurtado\Voucher\Data\VoucherMetadataData;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftCompilerContract;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftValidatorContract;
 use LBHurtado\XChange\Contracts\CockpitQuickGenerateDraftFactoryContract;
@@ -15,6 +16,7 @@ use LBHurtado\XChange\Enums\ClaimPreviewProgressState;
 use LBHurtado\XChange\Http\Requests\GeneratePayCodeRequest;
 use LBHurtado\XChange\Models\ClaimPreviewArtifact;
 use LBHurtado\XChange\Services\Cockpit\CompileCockpitQuickGenerateClaimPolicy;
+use LBHurtado\XChange\Services\Cockpit\SettlementAttestationDraftProjection;
 use LBHurtado\XChange\Services\IdempotencyService;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceInstructionPolicy;
 
@@ -52,14 +54,15 @@ final class GenerateClaimPreview
         $key = $this->idempotency->extractKey($request);
         $correlationId = $request->header((string) config('x-change.api.correlation.header', 'X-Correlation-ID'));
 
+        $projection = app(SettlementAttestationDraftProjection::class);
         $draft = $this->quickGenerateDraftFactory->fromPayload(
-            $payload,
+            $projection->forDraft($payload),
             idempotencyKey: $key,
             correlationId: is_string($correlationId) ? $correlationId : null,
         );
         $this->ensureDraftIsValid($this->draftValidator->validate($draft));
 
-        $payload = array_replace_recursive($payload, $this->draftCompiler->compile($draft));
+        $payload = $projection->restore(array_replace_recursive($payload, $this->draftCompiler->compile($draft)), $payload);
         $payload = $this->claimPolicy->handle($payload);
 
         if ($this->context->isPublic($request)) {
@@ -70,8 +73,18 @@ final class GenerateClaimPreview
             data_set($payload, 'metadata.issuer_id', (string) $request->user()->getAuthIdentifier());
         }
 
+        if (in_array(data_get($payload, 'voucher_type'), ['payable', 'settlement'], true)) {
+            data_set($payload, 'metadata.collection_wallet_id', 'claim-preview-only');
+        }
+
+        $instructions = VoucherInstructionsData::createFromAttribs($payload);
+        if (is_array(data_get($payload, 'metadata.custom'))) {
+            $instructions->metadata ??= VoucherMetadataData::from([]);
+            $instructions->metadata->custom = data_get($payload, 'metadata.custom');
+        }
+
         $result = $this->previews->renderFromInstructions(
-            VoucherInstructionsData::createFromAttribs($payload),
+            $instructions,
             new ClaimExperiencePreviewOptions(
                 issuer: $request->user(),
                 storageScope: $this->context->storageScope($request),

@@ -100,6 +100,21 @@ it('recognizes and allocates verified funding exactly once through treasury posi
                 'funding_evidence_read',
             ],
         ],
+        'future-bank-secondary' => [
+            'provider' => 'future_bank',
+            'mode' => 'required',
+            'currency' => 'PHP',
+            'decimal_places' => 2,
+            'inventory_reference' => 'inventory:future-bank:secondary:php',
+            'settlement_resource_reference' => 'resource:future-bank:secondary:php',
+            'settlement_resource_type' => 'cash_at_bank',
+            'custody_mode' => 'provider_projection',
+            'required_capabilities' => [
+                'readiness_probe',
+                'balance_read',
+                'funding_evidence_read',
+            ],
+        ],
     ]);
     $preflight = new TreasuryPreflightService(
         $connections,
@@ -147,6 +162,7 @@ it('recognizes and allocates verified funding exactly once through treasury posi
         amountMinor: 2_000_000_00,
         currency: 'PHP',
         evidenceReference: 'future_bank:transaction:txn-2m',
+        metadata: ['funding_treasury_connection_reference' => 'future-bank-primary'],
     );
     $second = $service->allocate(
         accountReference: 'wallet:'.$account->uuid,
@@ -154,6 +170,7 @@ it('recognizes and allocates verified funding exactly once through treasury posi
         amountMinor: 2_000_000_00,
         currency: 'PHP',
         evidenceReference: 'future_bank:transaction:txn-2m',
+        metadata: ['funding_treasury_connection_reference' => 'future-bank-primary'],
     );
     $clearing = TreasuryPosition::query()
         ->where('purpose', TreasuryPositionPurpose::TreasuryClearing)
@@ -177,4 +194,5 @@ it('recognizes and allocates verified funding exactly once through treasury posi
         ))->toBe(2_000_000_00)
         ->and(TreasuryPositionOperation::query()->count())->toBe(2)
         ->and(Transfer::query()->count())->toBe(1);
+    expect($clearing->connection_reference)->toBe('future-bank-primary');
 });

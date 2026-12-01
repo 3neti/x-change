@@ -8,7 +8,6 @@ use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\XChange\Contracts\PricingServiceContract;
 use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Services\Commercial\CommercialBillingPolicy;
-use LBHurtado\XChange\Services\SettlementRepaymentPolicy;
 use LBHurtado\XChange\Services\VoucherIssuancePayloadNormalizer;
 
 class EstimatePayCodeCost
@@ -23,8 +22,14 @@ class EstimatePayCodeCost
      */
     public function handle(array $input): PricingEstimateData
     {
-        $input = app(VoucherIssuancePayloadNormalizer::class)->normalize($input);
-        $instructions = VoucherInstructionsData::from($input);
+        $input = app(VoucherIssuancePayloadNormalizer::class)->normalize($input, requireSettlementWorkflow: false);
+        $pricingInput = $input;
+        if (data_get($pricingInput, 'execution.schema') === 'voucher.execution.v2'
+            && in_array(data_get($pricingInput, 'voucher_type'), ['payable', 'settlement'], true)
+            && data_get($pricingInput, 'metadata.collection_wallet_id') === null) {
+            data_set($pricingInput, 'metadata.collection_wallet_id', 'pricing-preview-only');
+        }
+        $instructions = VoucherInstructionsData::from($pricingInput);
 
         $estimate = $this->pricing->estimate($instructions);
         $payCodeValue = round(
@@ -37,7 +42,7 @@ class EstimatePayCodeCost
             ['payable', 'settlement'],
             true,
         ) || data_get($input, 'metadata.flow_type') === 'collectible';
-        $collectsFunds = $collectsFunds && ! SettlementRepaymentPolicy::applies($input);
+        $collectsFunds = $collectsFunds && $payCodeValue <= 0;
         $billing = $this->billingPolicy ??= app(CommercialBillingPolicy::class);
         $customerChargeMinor = $billing->isBillable()
             ? (int) round($issueCost * 100)

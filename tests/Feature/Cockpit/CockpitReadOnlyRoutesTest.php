@@ -39,6 +39,15 @@ it('requires authentication before accepting a Pay Code payout correction', func
     ])->assertUnauthorized();
 });
 
+it('supplies the implemented event catalog to the issuance form', function (): void {
+    actingAsTestUser();
+    $response = $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.quick-generate'));
+    $response->assertOk();
+    $catalog = $response->json('props.v2_event_catalog');
+    expect($catalog['settlement.payment_collected']['workflows'])->toContain('payable', 'philhealth')
+        ->and($catalog['settlement.payout_failed']['requires_destination'])->toBeTrue();
+});
+
 it('renders the cockpit documentation hub without exposing operational secrets', function (): void {
     actingAsTestUser();
 
@@ -1348,6 +1357,10 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.integrations.revoke',
         'x-change.cockpit.integrations.test',
         'x-change.cockpit.integrations.rotate',
+        'x-change.cockpit.account-lifecycle.update',
+        'x-change.cockpit.owner-api-clients.store',
+        'x-change.cockpit.owner-api-clients.suspend',
+        'x-change.cockpit.owner-api-clients.revoke',
         'x-change.cockpit.provisioning.requests.store',
         'x-change.cockpit.provisioning.requests.approvals.store',
         'x-change.cockpit.provisioning.requests.rejections.store',
@@ -1420,6 +1433,8 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.campaigns.imports.mapping.update',
         'x-change.cockpit.campaigns.imports.destroy',
         'x-change.cockpit.accounts.scenarios.funding-destinations.store',
+        'x-change.cockpit.accounts.bank-accounts.store',
+        'x-change.cockpit.accounts.bank-accounts.update',
         'x-change.cockpit.accounts.providers.funding-destination.update',
         'x-change.cockpit.accounts.funding-qr-merchant-profile.update',
         'x-change.cockpit.funding.liquidity-refreshes.store',
@@ -1438,6 +1453,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.funding.scenarios.qrph.store',
         'x-change.cockpit.funding.suspense.reconciliation-requests.store',
         'x-change.cockpit.funding.reconciliations.approve',
+        'x-change.cockpit.quick-generate.diagnostics',
         'x-change.cockpit.quick-generate.interpret',
         'x-change.cockpit.quick-generate.funding-preflight',
         'x-change.cockpit.display-sessions.store',
@@ -1445,6 +1461,8 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.display-sessions.reset',
         'x-change.cockpit.instance-keepsakes.download',
         'x-change.cockpit.quick-generate.store',
+        'x-change.cockpit.quick-generate.reserve-issuances.recover',
+        'x-change.cockpit.quick-generate.invoice-drafts.store',
         'x-change.cockpit.quick-generate.funding-orders.acknowledge',
         'x-change.cockpit.quick-generate.funding-orders.verification',
         'x-change.cockpit.quick-generate.funding-orders.retry-issuance',
@@ -1457,7 +1475,14 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.rider-library.store',
         'x-change.cockpit.rider-library.pin',
         'x-change.cockpit.rider-library.forget',
+        'x-change.cockpit.documents.review',
+        'x-change.cockpit.contribution-invitations.store',
+        'x-change.cockpit.contribution-invitations.destroy',
         'x-change.cockpit.pay-codes.collection-attempts.store',
+        'x-change.cockpit.pay-codes.payment-attempts.checks.store',
+        'x-change.cockpit.pay-codes.payment-recovery-reports.review',
+        'x-change.cockpit.pay-codes.value-flow-payouts.check',
+        'x-change.cockpit.pay-codes.value-flow-payouts.retry',
         'x-change.cockpit.pay-codes.payout-corrections.store',
         'x-change.cockpit.pay-codes.terminal-actions.store',
     ])->and(Route::getRoutes()->getByName('x-change.cockpit.funding.intents.store')?->getActionName())

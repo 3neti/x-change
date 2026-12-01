@@ -10,10 +10,14 @@ use InvalidArgumentException;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentQrDeliveryMode;
+use LBHurtado\XChange\Exceptions\UnresolvedPaymentReview;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Payment\PaymentAttemptSessionGuard;
 use LBHurtado\XChange\Services\Payment\PaymentQrDeliveryPolicy;
+use LBHurtado\XChange\Services\Payment\SessionPaymentReview;
+use LBHurtado\XChange\Services\Settlement\DocumentPaymentGate;
+use LBHurtado\XChange\Services\Settlement\V2EvidenceEventJournal;
 use LBHurtado\XChange\Services\SettlementCollectionGate;
 use LBHurtado\XChange\Services\SettlementRepaymentPolicy;
 use LBHurtado\XChange\Services\VoucherCapabilityGuard;
@@ -28,6 +32,9 @@ class CreatePaymentAttempt
         private readonly PaymentAttemptSessionGuard $sessions,
         private readonly SettlementCollectionGate $settlementGate,
         private readonly PaymentQrDeliveryPolicy $qrDelivery,
+        private readonly V2EvidenceEventJournal $v2Events,
+        private readonly DocumentPaymentGate $documentGate,
+        private readonly SessionPaymentReview $paymentReview,
     ) {}
 
     /** @param list<PaymentQrDeliveryMode>|null $qrDeliveryModes */
@@ -39,14 +46,20 @@ class CreatePaymentAttempt
         ?array $qrDeliveryModes = null,
     ): PaymentAttempt {
         $this->capabilities->ensureCanCollect($voucher);
+        $this->documentGate->ensureReady($voucher);
 
-        if (data_get($voucher->metadata, 'instructions.claim.default_outcome') === 'lead_intake'
+        if ((data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
+                && data_get($voucher->metadata, 'instructions.execution.driver') === 'settlement_envelope')
+            || data_get($voucher->metadata, 'instructions.claim.default_outcome') === 'lead_intake'
             || SettlementRepaymentPolicy::forVoucher($voucher)) {
             $this->settlementGate->ensureCollectibleSettlementIsReady($voucher);
         }
 
         $provider = strtolower($this->required($provider, 'Provider'));
         $browserKey = $this->required($browserKey, 'Browser session');
+        if ($this->paymentReview->exists($voucher, $browserKey)) {
+            throw new UnresolvedPaymentReview('A payment in this session requires review.');
+        }
         $idempotencyKey = $this->required($idempotencyKey, 'Idempotency key');
         $progress = $this->progress->compute($voucher);
         $feeMinor = app(PayCodeCommercialSaleService::class)
@@ -68,6 +81,12 @@ class CreatePaymentAttempt
 
         $sessionKeyHash = $this->sessions->hash($browserKey);
         $idempotencyKeyHash = $this->sessions->hash($browserKey."\0".$idempotencyKey);
+        if (PaymentAttempt::query()->where('voucher_id', $voucher->getKey())
+            ->where('session_key_hash', $sessionKeyHash)
+            ->where('idempotency_key_hash', '!=', $idempotencyKeyHash)
+            ->where('status', PaymentAttemptStatus::CreditedToClientFunds->value)->exists()) {
+            throw new UnresolvedPaymentReview('A payment in this session was credited to the issuer. Do not pay again.');
+        }
         $fingerprint = hash('sha256', json_encode([
             'voucher_id' => $voucher->getKey(),
             'provider' => $provider,
@@ -88,6 +107,14 @@ class CreatePaymentAttempt
                 $fingerprint,
                 $qrDeliveryModeValues,
             ): PaymentAttempt {
+                $this->documentGate->ensureReady($voucher->fresh(), lockEnvelope: true);
+                if (data_get($voucher->metadata, 'instructions.execution.settlement.driver') === 'philhealth-bst'
+                    && data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2') {
+                    $lockedVoucher = Voucher::query()->lockForUpdate()->findOrFail($voucher->getKey());
+                    $this->settlementGate->ensureCollectibleSettlementIsReady($lockedVoucher);
+                    $this->v2Events->settlementReadyAfterReview($lockedVoucher);
+                }
+
                 $attempt = PaymentAttempt::query()->create([
                     'voucher_id' => $voucher->getKey(),
                     'provider_code' => $provider,

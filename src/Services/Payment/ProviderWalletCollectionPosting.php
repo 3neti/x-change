@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Payment;
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
@@ -14,11 +16,15 @@ use LBHurtado\XChange\Contracts\VoucherCollectionPostingContract;
 use LBHurtado\XChange\Contracts\WalletAccessContract;
 use LBHurtado\XChange\Data\Payment\ConfirmedVoucherCollectionData;
 use LBHurtado\XChange\Data\Payment\VoucherCollectionPostingData;
+use LBHurtado\XChange\Models\ObservedPaymentTransaction;
+use LBHurtado\XChange\Models\PaymentAttempt;
+use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Cockpit\CockpitPosSaleReferenceService;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Execution\ValueFlowPayoutService;
 use LBHurtado\XChange\Services\Execution\VoucherCollectionWalletSelector;
 use LBHurtado\XChange\Services\Execution\VoucherValueFlowPolicy;
+use LBHurtado\XChange\Services\Funding\SharedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use RuntimeException;
@@ -64,6 +70,21 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
         }
         $provider = mb_strtolower(trim((string) $collection->provider));
         $currency = mb_strtoupper(trim($collection->currency));
+        $splitId = data_get($collection->metadata, 'reviewed_split_id');
+        $split = null;
+        if ($splitId !== null) {
+            $split = DB::table('x_change_reviewed_payment_splits')->where('id', $splitId)->lockForUpdate()->first();
+            $transactionId = trim((string) $collection->providerTransactionId);
+            if ($split === null || (int) $split->voucher_id !== (int) $voucher->getKey()
+                || $split->provider_code !== $provider || $split->currency !== $currency
+                || ! hash_equals($split->provider_transaction_hash, hash('sha256', $transactionId))
+                || (int) $split->provider_observation_id !== (int) data_get($collection->metadata, 'provider_observation_id')
+                || (int) $split->collection_amount_minor !== $collection->amountMinor
+                || (int) $split->excess_amount_minor <= 0
+                || (int) $split->gross_amount_minor !== $collection->amountMinor + (int) $split->excess_amount_minor) {
+                throw new RuntimeException('The reviewed split does not match the collection evidence.');
+            }
+        }
         $connections = collect($this->connections->active())
             ->filter(
                 static fn ($connection): bool => $connection->provider === $provider
@@ -71,7 +92,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
             )
             ->values();
 
-        if ($connections->count() === 0 && ($this->payouts->isExternal($voucher) || data_get($voucher->metadata, 'instructions.fee_bearer', 'issuer') === 'payer')) {
+        if ($connections->count() === 0 && ($split !== null || $this->payouts->isExternal($voucher) || data_get($voucher->metadata, 'instructions.fee_bearer', 'issuer') === 'payer')) {
             throw new RuntimeException('An external destination requires a Treasury-backed collection.');
         }
 
@@ -79,14 +100,58 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
             return $this->postToCompatibilityWallet($voucher, $collection);
         }
 
-        if ($connections->count() !== 1) {
-            throw new RuntimeException(
-                'Voucher collection requires exactly one active Treasury connection.',
-            );
+        $fundingSnapshot = null;
+        $attempt = PaymentAttempt::query()
+            ->where('reference', $collection->providerReference)
+            ->where('voucher_id', $voucher->getKey())
+            ->where('provider_code', $provider)
+            ->where('provider_transaction_id', $collection->providerTransactionId)
+            ->where('matched_observation_id', data_get($collection->metadata, 'provider_observation_id'))
+            ->first();
+        if ($attempt === null && is_string($collection->providerTransactionId)
+            && $collection->providerReference === 'provider-payment:'.hash('sha256', implode('|', [$provider, $collection->providerTransactionId]))) {
+            $observed = ObservedPaymentTransaction::query()->with('paymentAttempt')
+                ->where('provider_code', $provider)
+                ->where('provider_transaction_hash', hash('sha256', $collection->providerTransactionId))->first();
+            $candidate = $observed?->paymentAttempt;
+            $observation = ProviderFundingObservation::query()->find(data_get($collection->metadata, 'provider_observation_id'));
+            if ($candidate !== null && $observed !== null && $observation !== null
+                && (int) $candidate->voucher_id === (int) $voucher->getKey()
+                && app(SpecificPaymentAttribution::class)->matches($candidate, $observed, $observation)) {
+                $attempt = $candidate;
+            }
         }
-
-        $connection = $connections->sole();
-        $wallet = $this->wallets->resolve($voucher, $provider, $currency);
+        $snapshot = $attempt?->destination_snapshot_ciphertext;
+        $frozenFundingConnectionReference = data_get(
+            $collection->metadata,
+            'funding_treasury_connection_reference',
+        );
+        if ($frozenFundingConnectionReference !== null && (! is_string($frozenFundingConnectionReference) || trim($frozenFundingConnectionReference) === '')) {
+            throw new RuntimeException('The frozen funding Treasury connection is invalid.');
+        }
+        if (is_array($snapshot) && data_get($snapshot, 'mode') === 'dedicated') {
+            if (! $voucher->owner instanceof Model) {
+                throw new RuntimeException('The assigned account owner is unavailable.');
+            }
+            $connection = app(AssignedFundingTreasuryConnection::class)->resolve($voucher->owner, $provider, $currency, $snapshot);
+            $fundingSnapshot = $snapshot;
+        } elseif (is_string($frozenFundingConnectionReference)) {
+            $connection = $connections->first(
+                static fn ($connection): bool => $connection->reference === trim($frozenFundingConnectionReference),
+            );
+            if ($connection === null) {
+                throw new RuntimeException('The frozen funding Treasury connection is unavailable.');
+            }
+        } elseif ($connections->count() !== 1) {
+            if (! is_array($snapshot) || data_get($snapshot, 'mode') !== 'shared') {
+                throw new RuntimeException('Voucher collection requires an unambiguous shared Treasury connection.');
+            }
+            $connection = app(SharedFundingTreasuryConnection::class)->resolve($provider, $currency, $snapshot);
+            $fundingSnapshot = $snapshot;
+        } else {
+            $connection = $connections->sole();
+        }
+        $wallet = $this->wallets->resolve($voucher, $provider, $currency, $connection->reference);
         $walletUuid = data_get($wallet, 'uuid');
         $accountReference = is_string($walletUuid) && trim($walletUuid) !== ''
             ? 'wallet:'.trim($walletUuid)
@@ -107,7 +172,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
             $provider,
             $providerTransactionId,
             $currency,
-            (string) $collection->amountMinor,
+            (string) ($split?->gross_amount_minor ?? $collection->amountMinor),
         ]));
         $inventoryOperationReference = 'voucher-collection-recognition:'.$scope;
         $saleReference = $this->posSaleReferences->saleReferenceForVoucherId($voucher->getKey());
@@ -128,7 +193,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                 operationReference: $inventoryOperationReference,
                 inventoryReference: $connection->inventoryReference,
                 settlementResourceReference: $connection->settlementResourceReference,
-                amountMinor: $collection->amountMinor,
+                amountMinor: (int) ($split?->gross_amount_minor ?? $collection->amountMinor),
                 currency: $currency,
                 status: 'requested',
                 idempotencyKey: 'voucher-collection-recognition-key:'.$scope,
@@ -154,10 +219,29 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                 'voucher_code' => (string) $voucher->code,
                 'provider' => $provider,
                 'provider_transaction_id' => $providerTransactionId,
+                'provider_observation_id' => data_get($collection->metadata, 'provider_observation_id'),
+                'payment_attempt_reference' => $attempt?->reference,
                 'inventory_operation_reference' => $recognition->operationReference,
                 'sale_reference' => $saleReference,
+                ...($fundingSnapshot === null ? [] : ['funding_destination_snapshot' => $fundingSnapshot]),
+                ...(is_string($frozenFundingConnectionReference) ? ['funding_treasury_connection_reference' => $frozenFundingConnectionReference] : []),
             ],
         );
+
+        $excessAllocation = null;
+        if ($split !== null) {
+            $issuerWallet = app(WalletAccessContract::class)->resolveForUser($voucher->owner);
+            $excessAllocation = $this->allocations->allocate(
+                accountReference: 'wallet:'.$issuerWallet->uuid,
+                provider: $provider,
+                amountMinor: (int) $split->excess_amount_minor,
+                currency: $currency,
+                evidenceReference: 'reviewed-split-excess:'.$provider.':'.$providerTransactionId,
+                metadata: ['source' => 'reviewed_split_excess', 'reviewed_split_id' => $splitId,
+                    'provider_transaction_id' => $providerTransactionId, 'inventory_operation_reference' => $recognition->operationReference,
+                    ...($fundingSnapshot === null ? [] : ['funding_destination_snapshot' => $fundingSnapshot])],
+            );
+        }
 
         if ($feeMinor > 0) {
             $issuerWallet = app(WalletAccessContract::class)->resolveForUser($voucher->owner);
@@ -171,6 +255,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                     'source' => 'verified_voucher_collection_fee',
                     'voucher_code' => (string) $voucher->code,
                     'inventory_operation_reference' => $recognition->operationReference,
+                    ...($fundingSnapshot === null ? [] : ['funding_destination_snapshot' => $fundingSnapshot]),
                 ],
             );
         }
@@ -196,6 +281,10 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                 'provider_inventory_changed' => true,
                 'principal_amount_minor' => $principalMinor,
                 'fee_amount_minor' => $feeMinor,
+                'provider_gross_amount_minor' => (int) ($split?->gross_amount_minor ?? $collection->amountMinor),
+                'reviewed_split_id' => $splitId,
+                'excess_amount_minor' => (int) ($split?->excess_amount_minor ?? 0),
+                'excess_allocation_reference' => $excessAllocation?->allocationOperationReference,
                 'payout_reference' => $payout?->provider_reference,
                 'payout_status' => $payout?->status,
                 'treasury_position_recognition_reference' => $allocation->recognitionOperationReference,

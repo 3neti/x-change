@@ -180,6 +180,8 @@ describe('Cockpit shell layout baseline', () => {
             'Overview',
             'Account',
             'System Readiness',
+            'API Clients',
+            'Developer Access',
             'Guides',
         ]);
         expect(cockpitNavigationItems.map((item) => item.href)).toEqual([
@@ -190,6 +192,8 @@ describe('Cockpit shell layout baseline', () => {
             '/x/cockpit/overview',
             '/x/cockpit/accounts',
             '/x/cockpit/diagnostics/runtime-profile',
+            '/x/cockpit/api-clients',
+            '/x/developers',
             '/x/cockpit/documentation',
         ]);
         expect(cockpitNavigationItems.map((item) => item.description)).toEqual([
@@ -200,6 +204,8 @@ describe('Cockpit shell layout baseline', () => {
             'Funds, capacity, and activity',
             'Position and connected services',
             'Deployment and runtime checks',
+            'Manage your API credentials',
+            'API and MCP integration',
             'Workflows and terminology',
         ]);
     });
@@ -380,6 +386,8 @@ describe('Cockpit shell layout baseline', () => {
         const strip = wrapper.find('[data-testid="cockpit-balance-strip"]');
 
         expect(labelRows).toHaveLength(3);
+        expect(labelRows[0].text()).toBe('Client Funds (all accounts)');
+        expect(wrapper.findAll('[data-testid="cockpit-balance-metric"]')[0].attributes('aria-label')).toContain('Client Funds (all accounts)');
         expect(valueRows).toHaveLength(3);
         expect(hud.classes()).toContain('max-w-full');
         expect(hud.classes()).toContain('min-w-0');

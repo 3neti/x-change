@@ -57,6 +57,8 @@ final class VoucherClaimFlowCompiler
 
         $instructionPayload = $this->prefillCampaignPayerName($voucher, $instructions->toArray());
         $instructionPayload = $this->prefillContactProfile($voucher, $authenticatedMobile, $instructionPayload);
+        $instructionPayload = $this->prepareSettlementAttestation($voucher, $instructionPayload);
+        $instructionPayload = $this->prepareDocuments($voucher, $instructionPayload);
 
         return new CompiledVoucherClaimFlowData(
             experience: $experience,
@@ -65,6 +67,54 @@ final class VoucherClaimFlowCompiler
                 $this->splashPolicy->apply($instructionPayload),
             ),
         );
+    }
+
+    /** @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private function prepareDocuments(Voucher $voucher, array $payload): array
+    {
+        $fields = (array) data_get($voucher->metadata, 'instructions.inputs.fields', []);
+        $fields = array_map(static fn (mixed $field): mixed => $field instanceof \BackedEnum ? $field->value : $field, $fields);
+        $documents = data_get($voucher->metadata, 'instructions.inputs.documents');
+
+        if (! in_array('documents', $fields, true) || ! is_array($documents) || $documents === []) {
+            return $payload;
+        }
+
+        data_set($payload, 'metadata.voucher_code', strtoupper((string) $voucher->code));
+        $payload['steps'][] = [
+            'handler' => 'documents',
+            'config' => ['step_name' => 'documents', 'documents' => $documents],
+            'required' => true,
+            'priority' => 100,
+        ];
+
+        return $payload;
+    }
+
+    private function prepareSettlementAttestation(Voucher $voucher, array $payload): array
+    {
+        if (data_get($voucher->metadata, 'instructions.execution.schema') !== 'voucher.execution.v2'
+            || data_get($voucher->metadata, 'instructions.execution.settlement.driver') !== 'philhealth-bst'
+            || ! is_array(data_get($voucher->metadata, 'instructions.execution.events.attest'))) {
+            return $payload;
+        }
+
+        foreach ($payload['steps'] ?? [] as $index => $step) {
+            if (data_get($step, 'config.step_name') !== 'wallet_info') {
+                continue;
+            }
+
+            $fields = (array) data_get($step, 'config.fields', []);
+            data_set($payload, "steps.{$index}.config.fields", array_values(array_filter($fields,
+                fn (array $field): bool => ! in_array($field['name'] ?? null, ['amount', 'settlement_rail', 'bank_code', 'account_number'], true))));
+            data_set($payload, "steps.{$index}.config.title", 'Patient details');
+            data_set($payload, "steps.{$index}.config.description", 'Enter your mobile number to continue.');
+            unset($payload['steps'][$index]['config']['auto_sync']);
+        }
+
+        return $payload;
     }
 
     /**

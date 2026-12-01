@@ -6,6 +6,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\Merchant\Contracts\MerchantProfileRepositoryContract;
@@ -50,6 +51,27 @@ beforeEach(function () {
     ]);
 });
 
+it('keeps reusable QR requests independent of stamp traffic and provider checks', function () {
+    actingAsTestUser();
+    Route::get('/test-funding-stamp', fn () => response()->noContent())->middleware('throttle:240,1');
+    Route::get('/test-funding-qr', fn () => response()->noContent())
+        ->middleware(config('x-change.funding.standing_addresses.instruction_middleware'));
+    Route::get('/test-funding-history', fn () => response()->noContent())
+        ->middleware('throttle:3,1,standing-funding-operations:');
+
+    for ($i = 0; $i < 15; $i++) {
+        $this->get('/test-funding-stamp')->assertNoContent();
+    }
+    for ($i = 0; $i < 12; $i++) {
+        $this->get('/test-funding-qr')->assertNoContent();
+    }
+    $this->get('/test-funding-qr')->assertStatus(429);
+    for ($i = 0; $i < 3; $i++) {
+        $this->get('/test-funding-history')->assertNoContent();
+    }
+    $this->get('/test-funding-history')->assertStatus(429);
+});
+
 it('separates reusable QR opening from stricter provider verification throttling', function () {
     $routes = app('router')->getRoutes();
     $open = $routes->getByName(
@@ -63,13 +85,13 @@ it('separates reusable QR opening from stricter provider verification throttling
     );
 
     expect($open)->not->toBeNull()
-        ->and($open?->gatherMiddleware())->toContain('throttle:12,1')
-        ->not->toContain('throttle:3,1')
+        ->and($open?->gatherMiddleware())->toContain('throttle:12,1,standing-funding-instructions:')
+        ->not->toContain('throttle:3,1,standing-funding-operations:')
         ->and($history)->not->toBeNull()
-        ->and($history?->gatherMiddleware())->toContain('throttle:3,1')
-        ->not->toContain('throttle:12,1')
+        ->and($history?->gatherMiddleware())->toContain('throttle:3,1,standing-funding-operations:')
+        ->not->toContain('throttle:12,1,standing-funding-instructions:')
         ->and($approval)->not->toBeNull()
-        ->and($approval?->gatherMiddleware())->toContain('throttle:3,1');
+        ->and($approval?->gatherMiddleware())->toContain('throttle:3,1,standing-funding-operations:');
 });
 
 it('generates an owner-stable Account Funding Address without creating or crediting a Funding Intent', function () {
@@ -151,6 +173,44 @@ it('generates an owner-stable Account Funding Address without creating or credit
         ->filter(fn (array $pair): bool => $pair[0]->url() === 'https://api.netbank.test/v1/qrph/generate')
         ->count())->toBe(1);
     Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/pre-transaction/'));
+});
+
+it('blocks reopening a shared QR when its frozen bank destination changed', function () {
+    $this->withoutMiddleware(ShareXChangeBranding::class);
+    actingAsVerifiedFundingOperator();
+    Http::fake([
+        'https://auth.netbank.test/oauth2/token' => Http::response(['access_token' => 'fixture', 'expires_in' => 3600]),
+        'https://api.netbank.test/v1/qrph/generate' => Http::response(['qr_code' => reusableFundingTestPng()]),
+    ]);
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', '113001000068');
+    config()->set('payment-gateway.netbank.funding.vca_alias', '89628');
+    $this->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), [
+        'confirm_account_funding_address' => true,
+    ])->assertOk();
+    $before = count(Http::recorded());
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', '113001000019');
+    config()->set('payment-gateway.netbank.funding.vca_alias', '91500');
+
+    $this->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), [
+        'confirm_account_funding_address' => true,
+    ])->assertConflict()->assertJsonPath('code', 'standing_funding_destination_mismatch');
+    expect(Http::recorded())->toHaveCount($before);
+});
+
+it('reopens the same shared QR when only bank account formatting changes', function () {
+    $this->withoutMiddleware(ShareXChangeBranding::class);
+    actingAsVerifiedFundingOperator();
+    Http::fake([
+        'https://auth.netbank.test/oauth2/token' => Http::response(['access_token' => 'fixture', 'expires_in' => 3600]),
+        'https://api.netbank.test/v1/qrph/generate' => Http::response(['qr_code' => reusableFundingTestPng()]),
+    ]);
+    $request = ['confirm_account_funding_address' => true];
+    $this->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), $request)->assertOk();
+    $before = count(Http::recorded());
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00001-9');
+
+    $this->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), $request)->assertOk();
+    expect(Http::recorded())->toHaveCount($before);
 });
 
 it('returns a migration-required conflict before calling NetBank for a receipt-bearing legacy binding', function () {

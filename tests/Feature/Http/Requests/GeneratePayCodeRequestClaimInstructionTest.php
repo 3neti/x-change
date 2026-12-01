@@ -52,6 +52,89 @@ function validateClaimInstructionRequest(string $requestClass, array $payload): 
     return $validator;
 }
 
+it('preserves document definitions through pricing and issuance request validation', function (string $requestClass): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['inputs'] = ['fields' => ['documents'], 'documents' => [[
+        'key' => 'id', 'label' => 'Proof of identity', 'accept' => ['application/pdf'], 'required' => true,
+    ]]];
+    $validator = validateClaimInstructionRequest($requestClass, $payload);
+    expect($validator->errors()->all())->toBeEmpty()
+        ->and(data_get($validator->validated(), 'inputs.documents'))->toBe($payload['inputs']['documents']);
+})->with([[GeneratePayCodeRequest::class], [EstimatePayCodeRequest::class]]);
+
+it('retains v2 PhilHealth execution during pricing and accepts its zero disbursement', function (): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['cash']['amount'] = 0;
+    $payload['voucher_type'] = 'settlement';
+    $payload['target_amount'] = 20000;
+    $payload['execution'] = [
+        'schema' => 'voucher.execution.v2', 'driver' => 'settlement_envelope',
+        'settlement' => ['driver' => 'philhealth-bst', 'readiness_gate' => 'settleable'],
+        'value_flow' => ['destination' => 'instapay.gcash.mobile:09179999999'],
+        'events' => ['attest' => ['actor' => 'beneficiary'], 'settle' => ['actor' => 'payer', 'requires' => ['settlement_ready', 'confirmed_payment']]],
+    ];
+    $validator = validateClaimInstructionRequest(EstimatePayCodeRequest::class, $payload);
+    expect($validator->errors()->all())->toBeEmpty()
+        ->and(data_get($validator->validated(), 'execution'))->toBe($payload['execution']);
+    unset($payload['execution']);
+    expect(validateClaimInstructionRequest(EstimatePayCodeRequest::class, $payload)->errors()->has('cash.amount'))->toBeTrue();
+});
+
+it('accepts a zero cash amount when estimating a payable with a positive collection target', function (): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['cash']['amount'] = 0;
+    $payload['voucher_type'] = 'payable';
+    $payload['target_amount'] = 100;
+    $validator = validateClaimInstructionRequest(EstimatePayCodeRequest::class, $payload);
+    expect($validator->errors()->all())->toBeEmpty();
+    $payload['target_amount'] = 0;
+    expect(validateClaimInstructionRequest(EstimatePayCodeRequest::class, $payload)->errors()->has('cash.amount'))->toBeTrue();
+});
+
+it('preserves v2 execution and webhook subscriptions through issuance validation', function (): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['execution'] = [
+        'schema' => 'voucher.execution.v2', 'driver' => 'settlement_envelope',
+        'settlement' => ['driver' => 'philhealth-bst', 'readiness_gate' => 'settleable'],
+        'value_flow' => ['destination' => 'instapay.gcash.mobile:09179999999'],
+        'events' => ['attest' => ['actor' => 'beneficiary'], 'settle' => ['actor' => 'payer', 'requires' => ['settlement_ready', 'confirmed_payment']]],
+    ];
+    $payload['feedback']['webhooks'] = [['url' => 'https://example.test/hook', 'events' => ['settlement.payment_collected']]];
+    $validator = validateClaimInstructionRequest(GeneratePayCodeRequest::class, $payload);
+    expect($validator->errors()->all())->toBeEmpty()
+        ->and(data_get($validator->validated(), 'execution'))->toBe($payload['execution'])
+        ->and(data_get($validator->validated(), 'feedback.webhooks'))->toBe($payload['feedback']['webhooks']);
+});
+
+it('retains a validated v2 pricing decision for issuance and estimation', function (string $requestClass): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['execution'] = ['schema' => 'voucher.execution.v2', 'driver' => 'default'];
+    $payload['pricing'] = ['quote_reference' => 'commercial-quote:'.str_repeat('a', 64), 'currency' => 'PHP', 'fee_bearer' => 'issuer', 'quote_hash' => str_repeat('a', 64)];
+    $payload['feedback']['webhooks'] = [['url' => 'https://example.test/hook', 'events' => ['settlement.payment_collected']]];
+    $validator = validateClaimInstructionRequest($requestClass, $payload);
+    expect($validator->errors()->all())->toBeEmpty()
+        ->and(data_get($validator->validated(), 'pricing'))->toBe($payload['pricing'])
+        ->and(data_get($validator->validated(), 'feedback.webhooks'))->toBe($payload['feedback']['webhooks']);
+
+    $payload['execution']['schema'] = 'voucher.execution.v1';
+    expect(validateClaimInstructionRequest($requestClass, $payload)->errors()->has('pricing'))->toBeTrue();
+})->with([[GeneratePayCodeRequest::class], [EstimatePayCodeRequest::class]]);
+
+it('rejects unsupported v2 fields before request filtering can discard them', function (string $field, string $requestClass): void {
+    $payload = validClaimInstructionPayload([]);
+    unset($payload['claim']);
+    $payload['execution'] = ['schema' => 'voucher.execution.v2'];
+    $payload[$field] = ['value' => 'not-yet-supported'];
+
+    $validator = validateClaimInstructionRequest($requestClass, $payload);
+    expect($validator->errors()->has($field))->toBeTrue();
+})->with(['pricing', 'campaign'])->with([[GeneratePayCodeRequest::class], [EstimatePayCodeRequest::class]]);
+
 it('accepts typed Account Funding claim instructions for generation and estimation', function (string $requestClass): void {
     $validator = validateClaimInstructionRequest($requestClass, validClaimInstructionPayload([
         'outcomes' => [[

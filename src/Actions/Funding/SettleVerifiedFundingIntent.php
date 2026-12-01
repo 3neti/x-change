@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Actions\Funding;
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
@@ -16,12 +17,16 @@ use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Data\Funding\FundingIntentTransitionData;
 use LBHurtado\XChange\Enums\FundingIntentPurpose;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
+use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\FundingEvidenceAlreadyClaimed;
 use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Models\FundingSettlement;
+use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Checkout\CheckoutLifecycle;
+use LBHurtado\XChange\Services\Funding\AssignedAccountFundingPolicy;
+use LBHurtado\XChange\Services\Funding\FreshFundingBoundary;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 
 class SettleVerifiedFundingIntent
@@ -37,14 +42,23 @@ class SettleVerifiedFundingIntent
         private readonly PlaceSettledOnDemandIssuanceHold $onDemandIssuanceHold,
         private readonly RecordLateOnDemandIssuancePayment $lateOnDemandPayment,
         private readonly ClaimFundingEvidence $claimEvidence,
+        private readonly AssessIssuanceFundingAttribution $attribution,
+        private readonly LockIssuanceFundingAttribution $attributionLock,
         private readonly CheckoutLifecycle $checkouts,
         private readonly RecordSettledPayment $settledPayments,
     ) {}
 
-    public function handle(FundingIntent $intent): FundingSettlement
+    public function handle(FundingIntent $intent, bool $reviewedClosedOrder = false): FundingSettlement
     {
-        return DB::transaction(function () use ($intent): FundingSettlement {
+        return DB::transaction(function () use ($intent, $reviewedClosedOrder): FundingSettlement {
+            if ($intent->purpose === FundingIntentPurpose::OnDemandIssuance) {
+                $this->attributionLock->handle($intent->provider_code, $intent->currency);
+            }
             $locked = FundingIntent::query()->lockForUpdate()->findOrFail($intent->getKey());
+
+            if ($locked->provider_code !== $intent->provider_code || $locked->currency !== $intent->currency || $locked->purpose !== ($intent->purpose ?? FundingIntentPurpose::AccountFunding)) {
+                throw FundingSettlementDenied::because('the funding attribution scope changed');
+            }
             $existing = FundingSettlement::query()
                 ->where('funding_intent_id', $locked->getKey())
                 ->first();
@@ -53,11 +67,53 @@ class SettleVerifiedFundingIntent
                 return $existing;
             }
 
+            app(FreshFundingBoundary::class)->assertEligible($locked);
+
             if ($locked->status !== FundingIntentStatus::Verified) {
                 throw FundingSettlementDenied::because('the Funding Intent is not verified');
             }
 
             $observation = $this->verifiedObservation($locked);
+
+            $destinationSnapshot = $locked->destination_snapshot_ciphertext;
+            $dedicatedConnection = null;
+            if ($locked->provider_code === 'netbank' && data_get($destinationSnapshot, 'mode') === 'shared') {
+                $snapshotNumber = preg_replace('/\D+/', '', (string) data_get($destinationSnapshot, 'bankAccountNumber', ''));
+                $sharedNumber = preg_replace('/\D+/', '', (string) config('payment-gateway.netbank.funding.corporate_account_number'));
+                if ($snapshotNumber === '' || $sharedNumber === '' || ! hash_equals($sharedNumber, $snapshotNumber)) {
+                    throw FundingSettlementDenied::because('the shared funding order does not match the current shared bank account');
+                }
+            }
+            if ($locked->provider_code === 'netbank' && data_get($destinationSnapshot, 'mode') === 'dedicated') {
+                $holder = data_get($this->accounts->resolve($locked->account_reference), 'holder');
+                if (! $holder instanceof Model || ! is_array($destinationSnapshot)) {
+                    throw FundingSettlementDenied::because('the dedicated funding account owner is unavailable');
+                }
+                $dedicatedConnection = app(AssignedFundingTreasuryConnection::class)->resolve(
+                    $holder, $locked->provider_code, $locked->currency, $destinationSnapshot,
+                );
+            }
+
+            if ($locked->purpose === FundingIntentPurpose::OnDemandIssuance) {
+                $order = $locked->issuanceFundingOrder()->lockForUpdate()->first();
+                if ($order === null) {
+                    throw FundingSettlementDenied::because('the issuance funding order is missing and requires review');
+                }
+                if ($dedicatedConnection !== null && $order->connection_reference !== $dedicatedConnection->reference) {
+                    throw FundingSettlementDenied::because('the funding order Treasury connection does not match the selected bank account');
+                }
+                if ($dedicatedConnection !== null
+                    && (data_get($destinationSnapshot, 'metadata.require_exact_vca') !== true
+                        || data_get($observation->metadata, 'exact_vca_verified') !== true)) {
+                    throw FundingSettlementDenied::because('the exact dedicated funding VCA has not been verified');
+                }
+                if (! $reviewedClosedOrder && $order !== null && in_array($order->status, [PayCodeIssuanceFundingOrderStatus::Expired, PayCodeIssuanceFundingOrderStatus::Cancelled], true)) {
+                    throw FundingSettlementDenied::because('the closed funding order requires payment review');
+                }
+                if ($order !== null && ! $this->attribution->isUnambiguous($order, $observation)) {
+                    throw FundingSettlementDenied::because('the provider payment cannot be uniquely attributed to the funding order');
+                }
+            }
 
             try {
                 $this->claimEvidence->handle($locked, $observation);
@@ -67,7 +123,13 @@ class SettleVerifiedFundingIntent
                 );
             }
 
-            $treasury = $this->treasuryConfiguration($locked->provider_code);
+            $treasury = $dedicatedConnection === null
+                ? $this->treasuryConfiguration($locked->provider_code)
+                : [
+                    'inventory_reference' => $dedicatedConnection->inventoryReference,
+                    'settlement_resource_reference' => $dedicatedConnection->settlementResourceReference,
+                    'resource_type' => $dedicatedConnection->settlementResourceType,
+                ];
             $evidenceScope = hash('sha256', implode('|', [
                 $locked->provider_code,
                 $observation->provider_transaction_id,
@@ -117,6 +179,7 @@ class SettleVerifiedFundingIntent
                     'provider' => $locked->provider_code,
                     'provider_transaction_id' => $observation->provider_transaction_id,
                     'funding_intent_purpose' => $locked->purpose->value,
+                    ...($dedicatedConnection === null ? [] : ['funding_destination_snapshot' => $destinationSnapshot]),
                 ],
             );
 
@@ -137,6 +200,11 @@ class SettleVerifiedFundingIntent
                 'metadata' => [
                     'settlement_resource_reference' => $treasury['settlement_resource_reference'],
                     'provider_verification_source' => $observation->verification_source,
+                    ...($dedicatedConnection !== null && $locked->purpose === FundingIntentPurpose::AccountFunding ? [
+                        'attribution_policy' => 'assigned_account_client_funds',
+                        'requested_amount_matches' => $observation->gross_amount_minor === $locked->expected_amount_minor,
+                        'payer_identity_matched' => data_get($observation->metadata, 'payer_identity_matched'),
+                    ] : []),
                     'treasury_source_position_reference' => $allocation->sourcePositionReference,
                     'treasury_destination_position_reference' => $allocation->destinationPositionReference,
                     'treasury_position_recognition_reference' => $allocation->recognitionOperationReference,
@@ -150,7 +218,7 @@ class SettleVerifiedFundingIntent
                     $allocation->destinationPositionReference,
                 )
                 : $this->accounts->resolve($locked->account_reference);
-            $recoveryAppliedAmountMinor = $locked->purpose === FundingIntentPurpose::OnDemandIssuance
+            $recoveryAppliedAmountMinor = $locked->purpose !== FundingIntentPurpose::AccountFunding
                 ? 0
                 : $this->applyRecovery->handle(
                     accountReference: $locked->account_reference,
@@ -194,7 +262,7 @@ class SettleVerifiedFundingIntent
             $flow = $locked->purpose === FundingIntentPurpose::OnDemandIssuance
                 ? (data_get($fundingOrder?->metadata, 'source') === 'public.auto-generate'
                     ? 'public_auto_generate' : 'authenticated_issuance')
-                : 'top_up';
+                : ($locked->purpose === FundingIntentPurpose::ReviewedExcess ? 'reviewed_excess' : 'top_up');
             $this->settledPayments->handle(
                 'funding_settlement',
                 (int) $settlement->getKey(),
@@ -218,7 +286,9 @@ class SettleVerifiedFundingIntent
             && $observation->provider_code === $intent->provider_code
             && $observation->provider_transaction_id === $intent->provider_transaction_id
             && $observation->provider_status === 'settled'
-            && $observation->gross_amount_minor === $intent->expected_amount_minor
+            && $observation->gross_amount_minor > 0
+            && ($observation->gross_amount_minor === $intent->expected_amount_minor
+                || app(AssignedAccountFundingPolicy::class)->creditsOwner($intent))
             && $observation->currency === $intent->currency
             && $observation->net_amount_minor > 0
             && $observation->settled_at !== null

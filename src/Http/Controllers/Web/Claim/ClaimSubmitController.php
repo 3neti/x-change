@@ -15,7 +15,12 @@ use LBHurtado\XChange\Actions\Redemption\SubmitWebPayCodeClaim;
 use LBHurtado\XChange\Contracts\ClaimApprovalWorkflowStoreContract;
 use LBHurtado\XChange\Exceptions\ProviderProvisioningRequired;
 use LBHurtado\XChange\Services\BuildProvisioningRequirementViewData;
+use LBHurtado\XChange\Services\Claim\ClaimDocumentEvidence;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityContext;
+use LBHurtado\XChange\Services\ClaimPayoutLocalityEvidence;
+use LBHurtado\XChange\Services\Execution\DurableTreasuryPayout;
 use LBHurtado\XChange\Support\Claim\ClaimApprovalResumePayloadSession;
+use LBHurtado\XChange\Support\Claim\ClaimDestinationReceipt;
 use LBHurtado\XChange\Support\Claim\ClaimEvidenceSynchronizer;
 use LBHurtado\XChange\Support\Claim\ClaimFlowStateGuard;
 use LBHurtado\XChange\Support\Claim\ClaimRiderHandoff;
@@ -64,6 +69,11 @@ class ClaimSubmitController extends Controller
 
         $this->flowStateGuard->assertBelongsToVoucher($state, $code, $referenceId);
 
+        if (isset($state['status']) && $state['status'] !== 'completed') {
+            return redirect()->route('x-change.claim.start', ['code' => $code])
+                ->withErrors(['error' => 'Your claim session was not completed. Please review and submit your details again.']);
+        }
+
         $lockKey = hash('sha256', implode('|', [
             'x-change-claim-submit',
             $code,
@@ -98,6 +108,7 @@ class ClaimSubmitController extends Controller
         Request $request,
     ): RedirectResponse|Response {
         $payload = $this->payloadNormalizer->normalize($state['collected_data'] ?? []);
+        app(ClaimDocumentEvidence::class)->establish($request, $voucher, (string) ($state['flow_id'] ?? ''));
         data_set($payload, '_meta.idempotency_key', $idempotencyKey);
         $onboardingReference = data_get($state, 'instructions.metadata.onboarding_reference');
 
@@ -128,12 +139,32 @@ class ClaimSubmitController extends Controller
         ]);
 
         try {
+            if (config('x-change.payout_locality.enabled', false)) {
+                $location = data_get($payload, 'inputs.location', []);
+                $locationEnabled = in_array('location', (array) data_get($voucher->metadata, 'instructions.inputs.fields', []), true);
+                $evidence = app(ClaimPayoutLocalityEvidence::class)->capture(
+                    $request,
+                    is_array($location) ? $location : [],
+                    $locationEnabled,
+                );
+                app(ClaimPayoutLocalityContext::class)->remember($voucher, $idempotencyKey, $evidence);
+            }
             $this->evidenceSynchronizer->sync($payload);
 
             $receipt = app(CompletionClaimReceipt::class);
             $pendingIssuanceId = $receipt->pendingIssuanceId($voucher);
             $result = $this->submitAction->handle($voucher, $payload);
             $receipt->remember($voucher, $result, $pendingIssuanceId, $idempotencyKey);
+
+            $voucher->refresh();
+            if (data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
+                && data_get($voucher->metadata, 'instructions.execution.settlement.driver') === 'philhealth-bst'
+                && is_array(data_get($voucher->metadata, 'instructions.execution.events.review'))
+                && data_get($voucher->metadata, 'settlement_envelope.attestation.claim_id')) {
+                $this->formFlowService->clearFlow($state['flow_id'] ?? $flowId);
+
+                return redirect()->route('x-change.claim.show', ['code' => $code]);
+            }
 
             if ($result->status === 'approval_required') {
                 $this->compiledClaimResultSession->put($result);
@@ -147,6 +178,21 @@ class ClaimSubmitController extends Controller
                 ]);
 
                 return redirect()->route('x-change.claim.approval', ['code' => $code]);
+            }
+
+            if (config('x-change.payout_locality.submission_guard_enabled', false)
+                && app(DurableTreasuryPayout::class)->isPendingFor($voucher, $idempotencyKey)) {
+                $this->resumePayloadSession->put($voucher, $payload);
+            }
+
+            if ($result->claim_type === 'settlement') {
+                $this->compiledClaimResultSession->put($result);
+            }
+
+            try {
+                app(ClaimDestinationReceipt::class)->remember($voucher, $result, $payload, $idempotencyKey);
+            } catch (\Throwable $exception) {
+                Log::warning('Claim destination receipt unavailable', ['exception' => $exception::class]);
             }
 
             $this->formFlowService->clearFlow($state['flow_id'] ?? $flowId);

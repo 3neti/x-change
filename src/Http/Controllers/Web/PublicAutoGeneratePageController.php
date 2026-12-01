@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Http\Controllers\Web;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -18,6 +19,7 @@ use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceDiscoveryService;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceInput;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceOrderAccess;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceTurnstileVerifier;
+use LBHurtado\XChange\Services\Settlement\V2EventCatalog;
 use LBHurtado\XChange\Support\Cockpit\CockpitReadOnlyPageProps;
 
 final class PublicAutoGeneratePageController extends Controller
@@ -74,7 +76,9 @@ final class PublicAutoGeneratePageController extends Controller
             : 'composer';
 
         return Inertia::render('x-change/public/AutoGenerate', [
+            'rider_url_policy' => Arr::only((array) config('x-rider.redirects', []), ['allowed_schemes', 'allowed_hosts', 'allow_any_host']),
             ...$props,
+            'v2_event_catalog' => app(V2EventCatalog::class)->definitions(),
             'display_campaigns' => [],
             'display_session' => null,
             'checkout_draft' => $draft === null ? null : [

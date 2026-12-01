@@ -6,10 +6,11 @@ namespace LBHurtado\XChange\Actions\Funding;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
-use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
-use LBHurtado\EmiCore\Data\Funding\FundingVerificationData;
+use LBHurtado\EmiCore\Contracts\ProviderFundingHistoryRequestFactory;
+use LBHurtado\EmiCore\Data\Funding\ProviderFundingHistoryRequestData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingVerificationIndeterminate;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
@@ -43,6 +44,28 @@ final readonly class CheckFundingRequestTransfer
 
     public function handle(FundingRequest $fundingRequest): FundingTransferCheckResultData
     {
+        $lock = Cache::lock(
+            'x-change:funding-request:provider-check:'.$fundingRequest->getKey(),
+            max(1, (int) config('x-change.funding.requests.bank_transfer.reconciliation_lock_seconds', 120)),
+        );
+
+        if (! $lock->get()) {
+            return new FundingTransferCheckResultData(
+                status: 'checking_in_progress',
+                message: 'A NetBank check is already in progress.',
+                credited: false,
+            );
+        }
+
+        try {
+            return $this->check($fundingRequest);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function check(FundingRequest $fundingRequest): FundingTransferCheckResultData
+    {
         $request = $fundingRequest->fresh([
             'voucher',
             'transferMatch.providerFundingObservation',
@@ -66,6 +89,20 @@ final readonly class CheckFundingRequestTransfer
                 message: 'This transfer was already credited exactly once.',
                 credited: false,
                 providerTransactionId: $collection?->provider_transaction_id,
+            );
+        }
+
+        if (
+            $request->status === FundingRequestStatus::PayCodeIssued
+            && $request->transferMatch instanceof FundingRequestTransferMatch
+            && $request->transferMatch->providerFundingObservation instanceof ProviderFundingObservation
+        ) {
+            return $this->creditAutomatically(
+                $request,
+                $request->transferMatch,
+                $request->transferMatch->providerFundingObservation,
+                $request->transferMatch->provider_code,
+                $request->transferMatch->connection_reference,
             );
         }
 
@@ -269,43 +306,24 @@ final readonly class CheckFundingRequestTransfer
             return null;
         }
 
-        $configuredAccountNumber = trim((string) config(
-            'payment-gateway.netbank.funding.corporate_account_number',
-        ));
-        $fundingAddress = preg_replace('/\D+/', '', $configuredAccountNumber) ?? '';
-
-        if (strlen($fundingAddress) < 12) {
-            return 'ProviderAccountNotConfigured';
-        }
-
         try {
-            $observation = $this->providers
-                ->for($provider)
-                ->verifyFunding(new FundingVerificationData(
-                    provider: $provider,
-                    fundingIntentReference: 'funding-request:'.$request->reference,
-                    expectedAmountMinor: $expectedAmountMinor,
-                    currency: $request->currency,
-                    fundingAddress: $fundingAddress,
-                    destination: new FundingDestinationData(
-                        provider: $provider,
-                        mode: 'shared_corporate_account',
-                        destinationType: 'bank_account',
-                        accountReference: 'treasury-connection:'.$connectionReference,
-                        displayReference: 'configured-corporate-account',
-                        fingerprint: hash('sha256', $configuredAccountNumber),
-                        verificationStatus: 'configured',
-                        bankAccountNumber: $configuredAccountNumber,
-                        bankAccountName: trim((string) config(
-                            'payment-gateway.netbank.funding.corporate_account_name',
-                        )),
-                        routingAlias: trim((string) config(
-                            'payment-gateway.netbank.funding.vca_alias',
-                        )),
-                    ),
-                    observedAfter: $observedAfter->toDateTimeImmutable(),
-                    observedBefore: $observedBefore->toDateTimeImmutable(),
-                ));
+            $adapter = $this->providers->for($provider);
+            if (! $adapter instanceof ProviderFundingHistoryRequestFactory) {
+                return 'ProviderHistoryNotSupported';
+            }
+            $verification = $adapter->createFundingHistoryRequest(new ProviderFundingHistoryRequestData(
+                provider: $provider,
+                reference: 'funding-request:'.$request->reference,
+                connectionReference: $connectionReference,
+                expectedAmountMinor: $expectedAmountMinor,
+                currency: $request->currency,
+                observedAfter: $observedAfter->toDateTimeImmutable(),
+                observedBefore: $observedBefore->toDateTimeImmutable(),
+            ));
+            if ($verification === null) {
+                return 'ProviderAccountNotConfigured';
+            }
+            $observation = $adapter->verifyFunding($verification);
             $observation->metadata = array_merge(
                 $observation->metadata,
                 [
@@ -527,6 +545,7 @@ final readonly class CheckFundingRequestTransfer
                     'matching_adjustment_minor' => $prepared
                         ->transferAmountReservation?->matching_adjustment_minor,
                     'expected_amount_minor' => $prepared->approved_value_minor,
+                    'funding_treasury_connection_reference' => $connectionReference,
                 ],
             ),
         );

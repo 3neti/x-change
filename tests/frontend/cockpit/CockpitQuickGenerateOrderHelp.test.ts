@@ -73,8 +73,9 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
         ).toBe(false);
     });
 
-    it('exposes no visible documentation placeholders on Amount, Pay To, Purpose, or Status Updates', () => {
+    it('exposes no visible documentation placeholders on Amount, Pay To, Purpose, or Status Updates', async () => {
         const wrapper = mountPanel({ templates: cockpitQuickGenerateTemplates });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
 
         expect(
             wrapper
@@ -111,111 +112,31 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
         ).toBeTruthy();
     });
 
-    it('keeps the workspace controls together and the Issue CTA beside Amount', () => {
-        const wrapper = mountPanel({
-            templates: cockpitQuickGenerateTemplates,
-            onboardingPreset: true,
-        });
-        const orderCard = wrapper.get(
-            '[data-testid="cockpit-quick-generate-order-card"]',
-        );
-        const title = orderCard.get('h4');
-        const submitButton = orderCard.get(
-            '[data-testid="cockpit-quick-generate-submit-button"]',
-        );
-        const valueFlow = orderCard.get(
-            '[data-testid="cockpit-quick-generate-voucher-kind"]',
-        );
-        const surfaceControl = orderCard.get(
-            '[data-testid="cockpit-quick-generate-surface-toggle"]',
-        );
-        const modeControl = orderCard.get(
-            '[data-testid="cockpit-quick-generate-mode-control"]',
-        );
-        const titleRow = title.element.parentElement?.parentElement;
-        const amountActionRow = orderCard.get(
-            '[data-testid="cockpit-quick-generate-amount-action-row"]',
-        );
-
-        expect(titleRow?.contains(submitButton.element)).toBe(false);
-        expect(amountActionRow.element.contains(submitButton.element)).toBe(
-            true,
-        );
-        expect(amountActionRow.classes()).toContain(
-            'grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]',
-        );
-        expect(amountActionRow.classes()).toContain(
-            'sm:grid-cols-[minmax(0,18rem)_minmax(0,18rem)]',
-        );
-
-        const workspaceRow = orderCard.get(
-            '[data-testid="cockpit-quick-generate-order-mode-row"]',
-        );
-        expect(workspaceRow.element.contains(surfaceControl.element)).toBe(
-            true,
-        );
-        expect(workspaceRow.text()).toContain('Workspace');
-        expect(workspaceRow.element.contains(valueFlow.element)).toBe(false);
-        expect(workspaceRow.classes()).toContain('text-sm');
-        expect(orderCard.text()).not.toContain(
-            'Set the value, payee, and purpose.',
-        );
-        expect(workspaceRow.element.contains(submitButton.element)).toBe(
-            false,
-        );
-        expect(amountActionRow.element.contains(modeControl.element)).toBe(
-            true,
-        );
-        expect(amountActionRow.element.contains(valueFlow.element)).toBe(true);
-        expect(valueFlow.element.contains(modeControl.element)).toBe(false);
-        expect(valueFlow.classes()).toContain('row-start-2');
-        expect(modeControl.classes()).toContain('row-start-1');
-        const valueFlowRow = valueFlow.get(
-            '[data-testid="cockpit-quick-generate-value-flow-row"]',
-        );
-        expect(valueFlowRow.classes()).toContain('flex-nowrap');
-        expect(valueFlowRow.text()).toContain('Value flow');
+    it('places purpose before amount and keeps the flow in the Pay Code card', async () => {
+        const wrapper = mountPanel({ templates: cockpitQuickGenerateTemplates });
+        const purpose = wrapper.get('[data-testid="cockpit-quick-generate-voucher-kind"]');
+        const amount = wrapper.get('[data-testid="cockpit-quick-generate-amount-field"]');
+        const action = wrapper.get('[data-testid="cockpit-quick-generate-final-action"]');
+        expect(purpose.element.compareDocumentPosition(amount.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        await wrapper.get('[data-testid="cockpit-pay-code-canvas-flow-button"]').trigger('click');
+        expect(wrapper.get('[data-testid="cockpit-pay-code-canvas-flow"]').text()).toContain('What will happen');
+        expect(purpose.get('[role="radiogroup"]').classes()).toContain('grid-cols-1');
+        expect(purpose.get('[role="radiogroup"]').classes()).toContain('sm:grid-cols-3');
+        expect(action.get('[data-testid="cockpit-quick-generate-submit-button"]').classes()).toContain('min-h-12');
     });
 
-    it('gives the Issue CTA a full-track, non-clippable structure independent of Value Flow', () => {
+    it('keeps the issuance type separate from the primary action', () => {
         const wrapper = mountPanel({ templates: cockpitQuickGenerateTemplates });
-        const orderCard = wrapper.get(
-            '[data-testid="cockpit-quick-generate-order-card"]',
-        );
-        const submitButton = orderCard.get(
-            '[data-testid="cockpit-quick-generate-submit-button"]',
-        );
-        const badge = orderCard.get(
-            '[data-testid="cockpit-quick-generate-voucher-kind"]',
-        );
-
-        expect(submitButton.classes()).toContain('flex-1');
-        expect(submitButton.classes()).not.toContain('absolute');
-        expect(badge.classes()).not.toContain('absolute');
-        // Amount and the wider primary action share row one; Estimated Cost
-        // and the single-line Value Flow control align beneath them.
-        expect(submitButton.element.parentElement).not.toBe(
-            badge.element.parentElement,
-        );
-        expect(badge.classes()).toContain('col-start-2');
-        expect(badge.classes()).toContain('row-start-2');
-        const valueFlowRow = badge.get(
-            '[data-testid="cockpit-quick-generate-value-flow-row"]',
-        );
-        expect(badge.get('legend').classes()).toContain('sr-only');
-        expect(valueFlowRow.classes()).toContain('flex');
-        expect(valueFlowRow.classes()).toContain('items-center');
-        expect(valueFlowRow.classes()).toContain('flex-nowrap');
-        expect(submitButton.element.parentElement?.classList).toContain(
-            'col-start-2',
-        );
-        expect(submitButton.element.parentElement?.classList).toContain(
-            'row-start-1',
-        );
+        const issuance = wrapper.get('[data-testid="cockpit-quick-generate-issuance-type"]');
+        const action = wrapper.get('[data-testid="cockpit-quick-generate-final-action"]');
+        expect(issuance.element.contains(action.element)).toBe(false);
+        expect(issuance.get('[data-testid="cockpit-quick-generate-mode-paycode"]').attributes('aria-pressed')).toBe('true');
+        expect(issuance.get('[data-testid="cockpit-quick-generate-mode-invitation"]').attributes('aria-pressed')).toBe('false');
     });
 
     it('gives each Order-card help glyph a keyboard-focusable trigger with an accessible name and a focus-reachable tooltip', async () => {
         const wrapper = mountPanel({ templates: cockpitQuickGenerateTemplates });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const orderCard = wrapper.get(
             '[data-testid="cockpit-quick-generate-order-card"]',
         );
@@ -223,9 +144,8 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
             '[data-testid="cockpit-field-help"]',
         );
 
-        // Mode, Amount, Pay To, Purpose, Status Updates, Claim
-        // Requirements, Value Use, Transfer Network.
-        expect(glyphs.length).toBe(8);
+        // Check every help glyph in the Order and its open Options dialog.
+        expect(glyphs.length).toBe(7);
 
         for (const glyph of glyphs) {
             const trigger = glyph.get(
@@ -294,6 +214,7 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
                     live_provider_call: false,
                 },
         });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
         const railControl = wrapper.get(
             '[data-testid="cockpit-quick-generate-primary-settlement-rail"]',
         );
@@ -351,6 +272,7 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
         await wrapper
             .get('[data-testid="cockpit-quick-generate-primary-recipient"]')
             .setValue('09173011987');
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
 
         expect(
             wrapper
@@ -376,6 +298,7 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
                 webhook: null,
             },
         });
+        await wrapper.get('[data-testid="cockpit-quick-generate-order-options-toggle"]').trigger('click');
 
         await wrapper
             .get('[data-testid="cockpit-feedback-destination-editor"]')
@@ -430,21 +353,10 @@ describe('Cockpit Quick Generate Order card help glyphs and resting-state cleanu
             '[data-testid="cockpit-quick-generate-order-card"]',
         );
 
-        const issueActionOptions = orderCard.get(
-            '[data-testid="cockpit-quick-generate-issue-action-options"]',
-        );
-        const inFlowOrderHtml = orderCard
-            .html()
-            .replace(issueActionOptions.html(), '');
-        const oversizedMinWidths = inFlowOrderHtml
+        const oversizedMinWidths = orderCard.html()
             .match(/min-w-(\d|\[)/g)
-            ?.filter(
-                (match) => match !== 'min-w-0' && match !== 'min-w-4',
-            );
-
+            ?.filter((match) => match !== 'min-w-0' && match !== 'min-w-4');
         expect(oversizedMinWidths ?? []).toHaveLength(0);
-        expect(issueActionOptions.classes()).toContain('absolute');
-        expect(issueActionOptions.classes()).toContain('min-w-48');
 
         const submitButton = orderCard.get(
             '[data-testid="cockpit-quick-generate-submit-button"]',
