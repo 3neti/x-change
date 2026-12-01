@@ -23,7 +23,7 @@ function executionEventFixture(): array
         'owner_id' => (string) $owner->getKey(),
         'key' => 'unosure-prod',
         'name' => 'UnoSure Production',
-        'base_url' => 'https://receiver.example.test',
+        'base_url' => 'https://receiver.example.invalid',
         'status' => 'active',
         'auth_type' => 'hmac_sha256',
         'secret' => str_repeat('s', 32),
@@ -92,7 +92,7 @@ it('creates one durable delivery from a v2 payment subscription', function (): v
 });
 
 it('delivers a signed post request and keeps replay idempotent', function (): void {
-    Http::fake(['receiver.example.test/*' => Http::response('', 202)]);
+    Http::fake(['receiver.example.invalid/*' => Http::response('', 202)]);
     [, , , $collection] = executionEventFixture();
     app(VoucherEventOutbox::class)->record($collection);
     $delivery = $collection->getConnection()->table('x_change_voucher_event_deliveries')->first();
@@ -100,7 +100,7 @@ it('delivers a signed post request and keeps replay idempotent', function (): vo
     expect(app(VoucherEventDelivery::class)->deliver((int) $delivery->id))->toBeTrue()
         ->and(app(VoucherEventDelivery::class)->deliver((int) $delivery->id))->toBeFalse();
     Http::assertSentCount(1);
-    Http::assertSent(fn ($request): bool => $request->url() === 'https://receiver.example.test/x-change/payment-events'
+    Http::assertSent(fn ($request): bool => $request->url() === 'https://receiver.example.invalid/x-change/payment-events'
         && str_starts_with((string) ($request->header('X-XChange-Signature')[0] ?? ''), 'sha256='));
 });
 
