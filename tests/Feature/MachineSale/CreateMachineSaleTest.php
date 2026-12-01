@@ -7,9 +7,12 @@ use LBHurtado\XChange\Actions\MachineSale\QueueMachineSaleAuthorization;
 use LBHurtado\XChange\Actions\MachineSale\RecordMachineSaleDispensingResult;
 use LBHurtado\XChange\Actions\MachineSale\RequestMachineSaleRefundReview;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
+use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryWithReferenceContract;
+use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
 use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PartnerApiClientStatus;
+use LBHurtado\XChange\Exceptions\MachineSaleQrPolicyRejected;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
@@ -20,6 +23,8 @@ use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 use Illuminate\Support\Facades\Queue;
+use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
 
 beforeEach(function (): void {
     config()->set('x-change.lifecycle.defaults.user_model', User::class);
@@ -55,7 +60,7 @@ it('issues one payable Pay Code and one provider QR for an idempotent machine sa
         'environment' => 'sandbox',
         'status' => PartnerApiClientStatus::Active,
         'scopes' => ['pay-codes:issue'],
-        'mandate' => [],
+        'mandate' => ['machine_display_channel' => 'jetinno-jl500'],
         'activated_at' => now(),
     ]);
     $request = new CreateMachineSaleData(
@@ -83,21 +88,27 @@ it('issues one payable Pay Code and one provider QR for an idempotent machine sa
         ->and($first->qrFormat)->toBe('emv_payload')
         ->and($sale->status)->toBe(MachineSaleStatus::AwaitingPayment)
         ->and($sale->voucher_id)->not->toBeNull()
-        ->and($sale->payment_attempt_id)->not->toBeNull();
+        ->and($sale->payment_attempt_id)->not->toBeNull()
+        ->and((float) data_get($sale->voucher->metadata, 'instructions.cash.amount'))->toBe(0.0)
+        ->and((float) data_get($sale->voucher->metadata, 'instructions.target_amount'))->toBe(125.0);
 
     Queue::assertPushed(VerifyPaymentAttemptJob::class, 1);
 
     app(QueueMachineSaleAuthorization::class)->handle($sale->paymentAttempt);
     $outbox = MachineSaleAuthorizationOutbox::query()->sole();
-    $this->app->instance(MachineSaleAuthorizationDeliveryContract::class, new class implements MachineSaleAuthorizationDeliveryContract
+    $legacyCalls = 0;
+    $this->app->instance(MachineSaleAuthorizationDeliveryWithReferenceContract::class, new stdClass);
+    $this->app->instance(MachineSaleAuthorizationDeliveryContract::class, new class($legacyCalls) implements MachineSaleAuthorizationDeliveryContract
     {
-        public function deliver(MachineSale $sale): void {}
+        public function __construct(private int &$calls) {}
+        public function deliver(MachineSale $sale): void { $this->calls++; }
     });
     (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class));
 
     $authorized = $sale->refresh();
     expect($authorized->status)->toBe(MachineSaleStatus::AuthorizationDelivered)
-        ->and($outbox->refresh()->delivered_at)->not->toBeNull();
+        ->and($outbox->refresh()->delivered_at)->not->toBeNull()
+        ->and($legacyCalls)->toBe(1);
 
     $failed = app(RecordMachineSaleDispensingResult::class)->handle($authorized, false, ['result' => 'ERROR']);
     $refund = app(RequestMachineSaleRefundReview::class)->handle($failed, 'dispense_failed');
@@ -117,7 +128,7 @@ it('rejects a changed replay for the same machine order', function (): void {
         'environment' => 'sandbox',
         'status' => PartnerApiClientStatus::Active,
         'scopes' => ['pay-codes:issue'],
-        'mandate' => [],
+        'mandate' => ['machine_display_channel' => 'jetinno-jl500'],
         'activated_at' => now(),
     ]);
     $request = new CreateMachineSaleData('sandbox', 'JL500-1', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 12_500, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
@@ -127,4 +138,223 @@ it('rejects a changed replay for the same machine order', function (): void {
     expect(fn () => app(CreateMachineSale::class)->handle($client, new CreateMachineSaleData(
         'sandbox', 'JL500-1', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 12_600, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null,
     )))->toThrow(LogicException::class);
+});
+
+it('requires an explicitly commissioned machine display policy', function (): void {
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-uncommissioned', 'name' => 'Uncommissioned machine client',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => [], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'JL500-NO-POLICY', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 1_000, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+
+    expect(fn () => app(CreateMachineSale::class)->handle($client, $request))
+        ->toThrow(InvalidArgumentException::class);
+
+    expect(MachineSale::query()->count())->toBe(0)
+        ->and(\LBHurtado\Voucher\Models\Voucher::query()->count())->toBe(0)
+        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(0);
+});
+
+it('persists an immutable policy snapshot and reuses it after policy changes', function (): void {
+    Queue::fake();
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-snapshot',
+        'name' => 'JL500 snapshot client', 'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(),
+        'environment' => 'sandbox', 'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'JL500-SNAPSHOT', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 12_500, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+
+    $first = app(CreateMachineSale::class)->handle($client, $request);
+    $sale = MachineSale::query()->sole();
+    $snapshot = data_get($sale->metadata, 'machine_display_policy');
+
+    config()->set('x-change.machine_sales.display_policies.jetinno-jl500.policy_version', '2');
+    config()->set('x-change.machine_sales.display_policies.jetinno-jl500.maximum_content_length', 1);
+    $replay = app(CreateMachineSale::class)->handle($client, $request);
+
+    config()->set('x-change.machine_sales.display_policies.jetinno-jl500.maximum_content_length', 256);
+    $newRequest = new CreateMachineSaleData('sandbox', 'JL500-SNAPSHOT', 'ORDER-2', 'MERCHANT-1', 'LATTE', 'Latte', 12_500, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+    app(CreateMachineSale::class)->handle($client, $newRequest);
+    $newSale = MachineSale::query()->where('order_no', 'ORDER-2')->sole();
+
+    expect($replay->replayed)->toBeTrue()
+        ->and($replay->qrContent)->toBe($first->qrContent)
+        ->and(data_get($snapshot, 'policy_version'))->toBe('1')
+        ->and(data_get($snapshot, 'resolved_format'))->toBe('emv_payload')
+        ->and(json_encode($sale->metadata))->not->toContain('000201010212')
+        ->and(data_get($newSale->metadata, 'machine_display_policy.policy_version'))->toBe('2')
+        ->and(MachineSale::query()->count())->toBe(2);
+});
+
+it('creates a recoverable review state when provider content violates policy', function (): void {
+    Queue::fake();
+    config()->set('x-change.machine_sales.display_policies.jetinno-jl500.maximum_content_length', 5);
+    $adapter = app(FakeFundingProviderAdapter::class);
+    $adapter->instructions = new FundingInstructionsData(
+        provider: 'netbank', providerReference: 'provider-reference', amountMinor: 1_000, currency: 'PHP', fundingAddress: '915001234567890123456',
+        qrCode: new FundingQrCodeData(
+            mimeType: 'image/png', base64Payload: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lDoLpwAAAABJRU5ErkJggg==', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true,
+            providerGenerated: true,
+            displayContent: new \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData(
+                format: \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload,
+                value: '000201010212',
+            ),
+        ),
+    );
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-rejected', 'name' => 'JL500 rejected client',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'JL500-REJECTED', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 1_000, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+
+    $firstFailure = null;
+    try {
+        app(CreateMachineSale::class)->handle($client, $request);
+    } catch (MachineSaleQrPolicyRejected $exception) {
+        $firstFailure = $exception;
+    }
+    expect($firstFailure)->toBeInstanceOf(MachineSaleQrPolicyRejected::class);
+
+    $sale = MachineSale::query()->sole();
+    expect($sale->status)->toBe(MachineSaleStatus::ReviewRequired)
+        ->and($sale->voucher_id)->not->toBeNull()
+        ->and($sale->payment_attempt_id)->not->toBeNull()
+        ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(0)
+        ->and(json_encode($sale->metadata))->not->toContain('000201010212');
+
+    $instructionCalls = $adapter->instructionCalls;
+    $secondFailure = null;
+    try {
+        app(CreateMachineSale::class)->handle($client, $request);
+    } catch (MachineSaleQrPolicyRejected $exception) {
+        $secondFailure = $exception;
+    }
+    expect($secondFailure)->toBeInstanceOf(MachineSaleQrPolicyRejected::class)
+        ->and($secondFailure->saleReference)->toBe($firstFailure->saleReference)
+        ->and($secondFailure->classification)->toBe($firstFailure->classification)
+        ->and($adapter->instructionCalls)->toBe($instructionCalls)
+        ->and(MachineSale::query()->count())->toBe(1)
+        ->and(\LBHurtado\Voucher\Models\Voucher::query()->count())->toBe(1)
+        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(1)
+        ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
+
+    expect(fn () => app(RecordMachineSaleDispensingResult::class)->handle($sale, true))
+        ->toThrow(LogicException::class);
+});
+
+it('fails closed when replayed provider content no longer matches the policy snapshot', function (): void {
+    Queue::fake();
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-tamper', 'name' => 'JL500 tamper client',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'JL500-TAMPER', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 1_000, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+    app(CreateMachineSale::class)->handle($client, $request);
+
+    $sale = MachineSale::query()->sole();
+    $attempt = $sale->paymentAttempt;
+    $instructions = $attempt->instructions_ciphertext;
+    data_set($instructions, 'qr_code.display_content.value', 'tampered-provider-content');
+    \LBHurtado\XChange\Models\PaymentAttempt::withoutEvents(fn () => $attempt->forceFill(['instructions_ciphertext' => $instructions])->save());
+    $instructionCalls = app(FakeFundingProviderAdapter::class)->instructionCalls;
+
+    $failure = null;
+    try {
+        app(CreateMachineSale::class)->handle($client, $request);
+    } catch (MachineSaleQrPolicyRejected $exception) {
+        $failure = $exception;
+    }
+
+    expect($failure)->toBeInstanceOf(MachineSaleQrPolicyRejected::class)
+        ->and($failure->classification)->toBe('stored_display_content_hash_mismatch')
+        ->and(app(FakeFundingProviderAdapter::class)->instructionCalls)->toBe($instructionCalls)
+        ->and(MachineSale::query()->count())->toBe(1)
+        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(1)
+        ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
+});
+
+it('records distinct safe policy rejection evidence for each incompatible provider result', function (): void {
+    Queue::fake();
+    $adapter = app(FakeFundingProviderAdapter::class);
+    $cases = [
+        ['name' => 'missing', 'format' => null, 'value' => null, 'providerGenerated' => null, 'classification' => 'missing_display_content'],
+        ['name' => 'unsupported', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::ProviderPayload, 'value' => 'provider-value', 'providerGenerated' => true, 'classification' => 'unsupported_display_format'],
+        ['name' => 'not-provider-generated', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => false, 'classification' => 'display_content_not_provider_generated'],
+        ['name' => 'over-limit', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => true, 'classification' => 'display_content_too_long'],
+    ];
+
+    foreach ($cases as $case) {
+        config()->set('x-change.machine_sales.display_policies.jetinno-jl500.maximum_content_length', $case['name'] === 'over-limit' ? 5 : 256);
+        $adapter->instructions = new FundingInstructionsData(
+            provider: 'netbank', providerReference: 'provider-'.$case['name'], amountMinor: 1_000, currency: 'PHP', fundingAddress: '915001234567890123456',
+            qrCode: new FundingQrCodeData(
+                mimeType: 'image/png', base64Payload: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lDoLpwAAAABJRU5ErkJggg==', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true,
+                providerGenerated: true,
+                displayContent: $case['format'] === null ? null : new \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData(
+                    format: $case['format'], value: $case['value'], providerGenerated: $case['providerGenerated'],
+                ),
+            ),
+        );
+        $issuer = actingAsTestUser();
+        $client = PartnerApiClient::query()->create([
+            'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-'.$case['name'], 'name' => 'JL500 '.$case['name'],
+            'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+            'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+        ]);
+        $request = new CreateMachineSaleData('sandbox', 'JL500-'.strtoupper($case['name']), 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 1_000, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+
+        expect(fn () => app(CreateMachineSale::class)->handle($client, $request))
+            ->toThrow(MachineSaleQrPolicyRejected::class);
+
+        $sale = MachineSale::query()->where('device_no', $request->deviceNo)->sole();
+        $policy = data_get($sale->metadata, 'machine_display_policy');
+        expect(data_get($policy, 'failure.classification'))->toBe($case['classification'])
+            ->and(array_key_exists('resolved_format', $policy))->toBeTrue()
+            ->and(array_key_exists('provider_generated', $policy))->toBeTrue()
+            ->and(array_key_exists('content_hash', $policy))->toBeTrue()
+            ->and(data_get($policy, 'resolved_at'))->not->toBeNull()
+            ->and(json_encode($sale->metadata))->not->toContain('000201010212');
+    }
+});
+
+it('uses the reference-aware delivery only when explicitly bound and falls back to legacy delivery', function (): void {
+    Queue::fake();
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-delivery', 'name' => 'JL500 delivery client',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'JL500-DELIVERY', 'ORDER-1', 'MERCHANT-1', 'LATTE', 'Latte', 1_000, 'PHP', 'JL500 · Latte', 'jetinno-sandbox', null);
+    $sale = tap(app(CreateMachineSale::class)->handle($client, $request), fn () => null);
+    $model = MachineSale::query()->sole();
+    app(QueueMachineSaleAuthorization::class)->handle($model->paymentAttempt);
+    $outbox = MachineSaleAuthorizationOutbox::query()->sole();
+    $received = null;
+    $this->app->instance(MachineSaleAuthorizationDeliveryWithReferenceContract::class, new class implements MachineSaleAuthorizationDeliveryWithReferenceContract
+    {
+        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void { throw new RuntimeException('temporary transport outage'); }
+    });
+    expect(fn () => (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class)))
+        ->toThrow(RuntimeException::class);
+
+    $attemptedReference = $outbox->refresh()->reference;
+    $received = null;
+    $this->app->instance(MachineSaleAuthorizationDeliveryWithReferenceContract::class, new class($received) implements MachineSaleAuthorizationDeliveryWithReferenceContract
+    {
+        public function __construct(private mixed &$received) {}
+        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void { $this->received = $delivery->deliveryReference; }
+    });
+    (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class));
+    expect($received)->toBe($attemptedReference)
+        ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(1)
+        ->and($outbox->refresh()->attempts)->toBe(2)
+        ->and($outbox->delivered_at)->not->toBeNull();
 });

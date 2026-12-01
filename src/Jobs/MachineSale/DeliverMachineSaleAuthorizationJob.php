@@ -11,8 +11,11 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
+use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryWithReferenceContract;
+use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
@@ -49,15 +52,28 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
         return [(new WithoutOverlapping($this->uniqueId()))->releaseAfter(5)->expireAfter(120)->shared()];
     }
 
-    public function handle(MachineSaleAuthorizationDeliveryContract $delivery): void
+    public function handle(MachineSaleAuthorizationDeliveryContract $delivery, ?Container $container = null): void
     {
+        $container ??= app(Container::class);
         $outbox = MachineSaleAuthorizationOutbox::query()->with('sale')->findOrFail($this->outboxId);
         if ($outbox->delivered_at !== null || $outbox->sale === null) {
             return;
         }
 
         try {
-            $delivery->deliver($outbox->sale);
+            if ($container->bound(MachineSaleAuthorizationDeliveryWithReferenceContract::class)) {
+                $candidate = $container->make(MachineSaleAuthorizationDeliveryWithReferenceContract::class);
+                if ($candidate instanceof MachineSaleAuthorizationDeliveryWithReferenceContract) {
+                    $candidate->deliver(new MachineSaleAuthorizationDeliveryData(
+                        deliveryReference: $outbox->reference,
+                        sale: $outbox->sale,
+                    ));
+                } else {
+                    $delivery->deliver($outbox->sale);
+                }
+            } else {
+                $delivery->deliver($outbox->sale);
+            }
         } catch (Throwable $exception) {
             DB::transaction(function () use ($outbox, $exception): void {
                 $locked = MachineSaleAuthorizationOutbox::query()->lockForUpdate()->findOrFail($outbox->getKey());

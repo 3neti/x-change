@@ -3199,6 +3199,15 @@ return [
             'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
             15,
         ),
+        'display_policies' => [
+            'jetinno-jl500' => [
+                'policy_identifier' => 'machine-display:jetinno-jl500',
+                'policy_version' => '1',
+                'maximum_content_length' => 256,
+                'allowed_formats' => ['emv_payload'],
+                'provider_content_required' => true,
+            ],
+        ],
     ],
 
     'app_profile' => [
