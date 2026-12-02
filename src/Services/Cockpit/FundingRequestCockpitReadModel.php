@@ -15,9 +15,14 @@ use LBHurtado\XChange\Enums\FundingTransferWindow;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingRequestNotice;
+use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 
 final readonly class FundingRequestCockpitReadModel
 {
+    public function __construct(
+        private ProviderFailureSupportBrief $supportBrief,
+    ) {}
+
     /**
      * @return array<string, mixed>
      */
@@ -229,11 +234,20 @@ final readonly class FundingRequestCockpitReadModel
                 'provider_transfer_credited',
             ])
             ->last();
+        $diagnostic = $this->providerDiagnostic($request);
         $accountNumber = preg_replace('/\D/', '', (string) $this->bankTransferDestination()?->bankAccountNumber);
         $status = match (true) {
             $request->status === FundingRequestStatus::Completed => 'credited',
             $request->status === FundingRequestStatus::AwaitingApproval
                 && $request->transferMatch !== null => 'approval_required',
+            $diagnostic !== null && $diagnostic['classification'] === 'authentication_failed' => 'provider_authentication_failed',
+            $diagnostic !== null && $diagnostic['classification'] === 'authorization_failed' => 'provider_authorization_failed',
+            $diagnostic !== null && in_array($diagnostic['classification'], [
+                'provider_unavailable',
+                'timeout',
+                'invalid_response',
+            ], true) => 'provider_unavailable',
+            $diagnostic !== null && $diagnostic['classification'] === 'matching_failure' => 'review_required',
             $event?->event_type === 'provider_check_ambiguous' => 'review_required',
             $event?->event_type === 'provider_check_awaiting_evidence' => 'awaiting_provider_evidence',
             default => 'ready_to_check',
@@ -288,13 +302,84 @@ final readonly class FundingRequestCockpitReadModel
                     ->toIso8601String(),
             'full_expected_amount_is_credited' => $reservation !== null,
             'verification_status' => $status,
-            'last_checked_at' => $event?->occurred_at?->toIso8601String(),
+            'last_checked_at' => $diagnostic['occurred_at']
+                ?? $event?->occurred_at?->toIso8601String(),
             'can_check' => in_array($request->status, [
                 FundingRequestStatus::Submitted,
                 FundingRequestStatus::UnderReview,
             ], true),
             'provider_authority_required' => true,
+            'diagnostic' => $diagnostic,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function providerDiagnostic(FundingRequest $request): ?array
+    {
+        $entry = ExecutionJournalEntry::query()
+            ->where('subject_type', 'funding_request')
+            ->where('subject_id', (string) $request->reference)
+            ->where('event_type', 'funding.provider_check_failed')
+            ->latest('occurred_at')
+            ->first();
+
+        if (! $entry instanceof ExecutionJournalEntry || ! is_array($entry->payload)) {
+            return null;
+        }
+
+        $failure = $entry->payload;
+        $classification = is_string($failure['classification'] ?? null)
+            ? $failure['classification']
+            : 'provider_unavailable';
+        $reference = 'journal:'.$entry->getKey();
+        $failure['failed_at'] = $entry->occurred_at?->toIso8601String();
+        $orderReference = $failure['order_reference'] ?? data_get(
+            $request->metadata,
+            'funding_order_reference',
+        );
+        $intentReference = $failure['intent_reference']
+            ?? data_get($request->metadata, 'funding_intent_reference');
+        $failure['order_reference'] = $orderReference;
+        $failure['funding_intent_reference'] = $intentReference;
+
+        return [
+            'reference' => $reference,
+            'operation' => (string) ($failure['operation'] ?? 'provider-request'),
+            'http_status' => is_int($failure['http_status'] ?? null)
+                ? $failure['http_status']
+                : null,
+            'classification' => $classification,
+            'retryable' => ($failure['retryable'] ?? false) === true,
+            'occurred_at' => $entry->occurred_at?->toIso8601String(),
+            'order_reference' => is_string($orderReference) ? $orderReference : null,
+            'intent_reference' => is_string($intentReference) ? $intentReference : null,
+            'user_message' => $this->providerFailureMessage($classification),
+            'support' => [
+                'brief' => $this->supportBrief->make(
+                    $failure,
+                    $request->reference,
+                    data_get($failure, 'last_successful_provider_check'),
+                ),
+                'label' => config('x-change.claim.experience_ui.support_label')
+                    ?: 'Contact Support',
+                'href' => config('x-change.claim.experience_ui.support_href'),
+                'do_not_pay' => true,
+            ],
+        ];
+    }
+
+    private function providerFailureMessage(string $classification): string
+    {
+        return match ($classification) {
+            'authentication_failed' => 'NetBank authentication is unavailable.',
+            'authorization_failed' => 'NetBank authorization was rejected.',
+            'timeout' => 'NetBank did not respond in time.',
+            'invalid_response' => 'NetBank returned an invalid response.',
+            'matching_failure' => 'Payment evidence could not be matched safely.',
+            default => 'NetBank is temporarily unavailable.',
+        };
     }
 
     /**

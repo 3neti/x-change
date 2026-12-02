@@ -184,4 +184,64 @@ describe("Cockpit Funding Activity", () => {
     wrapper.unmount();
     vi.useRealTimers();
   });
+
+  it("shows an actionable provider diagnostic and emits support brief copy", async () => {
+    const diagnosticActivity: CockpitFundingActivityReadModel = {
+      ...activity,
+      items: [
+        {
+          ...activity.items[1],
+          transfer: {
+            provider: "netbank",
+            target_label: "NetBank ••••0019",
+            verification_status: "provider_authentication_failed",
+            window: "recent",
+            window_label: "Last 10 minutes",
+            requested_amount: "₱500.00",
+            expected_amount: "₱503.60",
+            full_expected_amount_is_credited: true,
+            last_checked_at: "2026-08-06T10:00:00+08:00",
+            can_check: true,
+            provider_authority_required: true,
+            diagnostic: {
+              reference: "journal:JR-1001",
+              operation: "retrieve-vca-transactions",
+              http_status: 401,
+              classification: "authentication_failed",
+              retryable: true,
+              occurred_at: "2026-08-06T10:00:00+08:00",
+              order_reference: "order-1001",
+              intent_reference: "intent-1001",
+              user_message: "NetBank authentication is unavailable.",
+              support: {
+                brief: "Do not pay again.",
+                label: "Contact Support",
+                href: "mailto:support@example.test",
+                do_not_pay: true,
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const wrapper = mount(CockpitFundingActivity, {
+      props: { activity: diagnosticActivity },
+    });
+
+    expect(wrapper.text()).toContain("NetBank authentication is unavailable.");
+    expect(wrapper.text()).toContain("journal:JR-1001");
+    expect(wrapper.text()).toContain("Do not pay again.");
+    expect(wrapper.get('a[href="mailto:support@example.test"]').text()).toBe(
+      "Contact Support",
+    );
+
+    await wrapper
+      .get('[data-testid="funding-activity-copy-support-request:TRANSFER-1001"]')
+      .trigger("click");
+
+    expect(wrapper.emitted("copySupportBrief")?.[0]?.[0]).toMatchObject({
+      key: "request:TRANSFER-1001",
+    });
+  });
 });

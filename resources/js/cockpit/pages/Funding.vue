@@ -220,6 +220,7 @@ const bankTransferQuickAmountFormatter = new Intl.NumberFormat('en-PH', {
     maximumFractionDigits: 0,
 });
 const copiedFundingRequest = ref<string | null>(null);
+const copiedFundingSupport = ref<string | null>(null);
 const activeTransferCheck = ref<string | null>(null);
 const bankTransferInstructionsOpen = ref(false);
 const bankTransferInstructionReference = ref<string | null>(null);
@@ -887,6 +888,19 @@ function copyFundingActivityPayCode(item: CockpitFundingActivityItem): void {
     if (item.pay_code?.code) {
         void copyFundingRequest(item.key, item.pay_code.code);
     }
+}
+
+async function copyFundingActivitySupportBrief(
+    item: CockpitFundingActivityItem,
+): Promise<void> {
+    const brief = item.transfer?.diagnostic?.support.brief;
+
+    if (!brief || !navigator.clipboard?.writeText) {
+        return;
+    }
+
+    await navigator.clipboard.writeText(brief);
+    copiedFundingSupport.value = item.key;
 }
 
 function approveFundingActivityReceipt(item: CockpitFundingActivityItem): void {
@@ -2868,9 +2882,11 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                 :initial-filter="fundingActivityFilter"
                 :processing-key="fundingActivityProcessingKey"
                 :copied-key="copiedFundingRequest"
+                :copied-support-key="copiedFundingSupport"
                 @view-instructions="openFundingActivityInstructions"
                 @check-provider="checkFundingActivityProvider"
                 @copy-pay-code="copyFundingActivityPayCode"
+                @copy-support-brief="copyFundingActivitySupportBrief"
                 @approve-receipt="approveFundingActivityReceipt"
             />
 

@@ -747,6 +747,9 @@ export type CockpitFundingRequest = {
     verification_status:
       | "ready_to_check"
       | "awaiting_provider_evidence"
+      | "provider_authentication_failed"
+      | "provider_authorization_failed"
+      | "provider_unavailable"
       | "approval_required"
       | "review_required"
       | "credited";
@@ -761,6 +764,23 @@ export type CockpitFundingRequest = {
     last_checked_at?: string | null;
     can_check: boolean;
     provider_authority_required: true;
+    diagnostic?: {
+      reference: string;
+      operation: string;
+      http_status: number | null;
+      classification: string;
+      retryable: boolean;
+      occurred_at: string | null;
+      order_reference: string | null;
+      intent_reference: string | null;
+      user_message: string;
+      support: {
+        brief: string;
+        label: string;
+        href?: string | null;
+        do_not_pay: boolean;
+      };
+    } | null;
   } | null;
   submitted_at?: string | null;
   completed_at?: string | null;
