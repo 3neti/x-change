@@ -12,11 +12,13 @@ const props = withDefaults(
     initialFilter?: CockpitFundingActivityReadModel["filters"][number]["key"];
     processingKey?: string | null;
     copiedKey?: string | null;
+    copiedSupportKey?: string | null;
   }>(),
   {
     initialFilter: "all",
     processingKey: null,
     copiedKey: null,
+    copiedSupportKey: null,
   },
 );
 
@@ -24,6 +26,7 @@ const emit = defineEmits<{
   viewInstructions: [item: CockpitFundingActivityItem];
   checkProvider: [item: CockpitFundingActivityItem];
   copyPayCode: [item: CockpitFundingActivityItem];
+  copySupportBrief: [item: CockpitFundingActivityItem];
   approveReceipt: [item: CockpitFundingActivityItem];
 }>();
 
@@ -73,11 +76,19 @@ function displayTime(value?: string | null): string {
 }
 
 function displayStatusLabel(item: CockpitFundingActivityItem): string {
+  if (item.transfer?.diagnostic?.user_message) {
+    return item.transfer.diagnostic.user_message;
+  }
+
   if (item.method === "bank_transfer" && item.status === "awaiting_payment") {
     return "Checking NetBank automatically";
   }
 
   return item.status_label;
+}
+
+function copySupportBrief(item: CockpitFundingActivityItem): void {
+  emit("copySupportBrief", item);
 }
 
 function actionLabel(
@@ -206,6 +217,68 @@ function performAction(
                 >
                   {{ displayStatusLabel(item) }}
                 </span>
+                <div
+                  v-if="item.transfer?.diagnostic"
+                  class="mt-3 max-w-sm rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100"
+                  :data-testid="`funding-activity-diagnostic-${item.key}`"
+                >
+                  <p class="font-semibold">
+                    {{ item.transfer.diagnostic.user_message }}
+                  </p>
+                  <dl class="mt-2 grid gap-1 text-[0.7rem]">
+                    <div class="flex justify-between gap-3">
+                      <dt class="text-rose-700 dark:text-rose-300">Operation</dt>
+                      <dd class="font-medium">{{ item.transfer.diagnostic.operation }}</dd>
+                    </div>
+                    <div class="flex justify-between gap-3">
+                      <dt class="text-rose-700 dark:text-rose-300">Diagnostic</dt>
+                      <dd class="font-medium">{{ item.transfer.diagnostic.reference }}</dd>
+                    </div>
+                    <div class="flex justify-between gap-3">
+                      <dt class="text-rose-700 dark:text-rose-300">HTTP status</dt>
+                      <dd class="font-medium">{{ item.transfer.diagnostic.http_status ?? "Unavailable" }}</dd>
+                    </div>
+                    <div class="flex justify-between gap-3">
+                      <dt class="text-rose-700 dark:text-rose-300">Last check</dt>
+                      <dd class="font-medium">{{ displayTime(item.transfer.diagnostic.occurred_at) }}</dd>
+                    </div>
+                    <div
+                      v-if="item.transfer.diagnostic.order_reference"
+                      class="flex justify-between gap-3"
+                    >
+                      <dt class="text-rose-700 dark:text-rose-300">Order</dt>
+                      <dd class="font-medium">{{ item.transfer.diagnostic.order_reference }}</dd>
+                    </div>
+                    <div
+                      v-if="item.transfer.diagnostic.intent_reference"
+                      class="flex justify-between gap-3"
+                    >
+                      <dt class="text-rose-700 dark:text-rose-300">Funding intent</dt>
+                      <dd class="font-medium">{{ item.transfer.diagnostic.intent_reference }}</dd>
+                    </div>
+                  </dl>
+                  <p class="mt-2 font-semibold">Do not pay again.</p>
+                  <p class="mt-1">
+                    Retry {{ item.transfer.diagnostic.retryable ? "is available when safe" : "is not available" }}.
+                  </p>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class="h-8 rounded-lg border border-rose-300 px-3 font-semibold hover:bg-rose-100 dark:border-rose-800 dark:hover:bg-rose-900/40"
+                      :data-testid="`funding-activity-copy-support-${item.key}`"
+                      @click="copySupportBrief(item)"
+                    >
+                      {{ copiedSupportKey === item.key ? "Copied" : "Copy support brief" }}
+                    </button>
+                    <a
+                      v-if="item.transfer.diagnostic.support.href"
+                      :href="item.transfer.diagnostic.support.href"
+                      class="inline-flex h-8 items-center rounded-lg border border-rose-300 px-3 font-semibold hover:bg-rose-100 dark:border-rose-800 dark:hover:bg-rose-900/40"
+                    >
+                      {{ item.transfer.diagnostic.support.label }}
+                    </a>
+                  </div>
+                </div>
               </td>
               <td class="px-4 py-3 text-slate-600 dark:text-slate-300">
                 <time
@@ -271,6 +344,42 @@ function performAction(
             >
               {{ displayStatusLabel(item) }}
             </span>
+          </div>
+          <div
+            v-if="item.transfer?.diagnostic"
+            class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100"
+            :data-testid="`funding-activity-mobile-diagnostic-${item.key}`"
+          >
+            <p class="font-semibold">{{ item.transfer.diagnostic.user_message }}</p>
+            <p class="mt-1">Diagnostic: {{ item.transfer.diagnostic.reference }}</p>
+            <p class="mt-1">HTTP status: {{ item.transfer.diagnostic.http_status ?? "Unavailable" }}</p>
+            <p class="mt-1">Last check: {{ displayTime(item.transfer.diagnostic.occurred_at) }}</p>
+            <p v-if="item.transfer.diagnostic.order_reference" class="mt-1">
+              Order: {{ item.transfer.diagnostic.order_reference }}
+            </p>
+            <p v-if="item.transfer.diagnostic.intent_reference" class="mt-1">
+              Funding intent: {{ item.transfer.diagnostic.intent_reference }}
+            </p>
+            <p class="mt-1 font-semibold">Do not pay again.</p>
+            <p class="mt-1">
+              Retry {{ item.transfer.diagnostic.retryable ? "is available when safe" : "is not available" }}.
+            </p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="h-9 rounded-lg border border-rose-300 px-3 font-semibold dark:border-rose-800"
+                @click="copySupportBrief(item)"
+              >
+                {{ copiedSupportKey === item.key ? "Copied" : "Copy support brief" }}
+              </button>
+              <a
+                v-if="item.transfer.diagnostic.support.href"
+                :href="item.transfer.diagnostic.support.href"
+                class="inline-flex h-9 items-center rounded-lg border border-rose-300 px-3 font-semibold dark:border-rose-800"
+              >
+                {{ item.transfer.diagnostic.support.label }}
+              </a>
+            </div>
           </div>
           <div
             class="flex min-w-0 flex-col items-start gap-3 min-[360px]:flex-row min-[360px]:items-end min-[360px]:justify-between"

@@ -15,6 +15,7 @@ use LBHurtado\XChange\Models\AccountFundingReceipt;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Services\Cockpit\FundingActivityCockpitReadModel;
 use LBHurtado\XChange\Services\Cockpit\FundingRequestCockpitReadModel;
+use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 
 it('projects requester funding records into one sanitized activity lifecycle', function () {
     $operator = actingAsTestUser(0);
@@ -133,6 +134,55 @@ it('hydrates the unified activity projection on the Funding page', function () {
             'props.funding_activity.redactions.raw_evidence_exposed',
             false,
         );
+});
+
+it('projects an actionable provider authentication diagnostic into funding activity', function () {
+    enableNetbankTreasuryForTests();
+    $requester = actingAsTestUser(0);
+    $fundingRequest = app(CreateFundingRequest::class)->handle(
+        new CreateFundingRequestData(
+            accountReference: 'wallet:'.$requester->wallet->uuid,
+            requesterType: $requester::class,
+            requesterId: (string) $requester->getKey(),
+            fundingType: FundingRequestType::BankTransfer,
+            requestedValueMinor: 50_360,
+            currency: 'PHP',
+            description: 'Provider diagnostic projection.',
+            idempotencyKey: 'cockpit-provider-diagnostic-1001',
+        ),
+    );
+
+    app(FundingProviderDiagnosticJournal::class)->record(
+        event: 'check_failed',
+        requestReference: $fundingRequest->reference,
+        orderReference: 'order-diagnostic-1001',
+        intentReference: 'intent-diagnostic-1001',
+        diagnostics: [
+            'operation' => 'retrieve-vca-transactions',
+            'http_status' => 401,
+            'classification' => 'authentication_failed',
+            'retryable' => true,
+        ],
+    );
+
+    $readModel = app(FundingRequestCockpitReadModel::class)
+        ->forOperator($requester);
+    $transfer = data_get($readModel, 'requests.0.transfer');
+
+    expect($transfer['verification_status'])->toBe('provider_authentication_failed')
+        ->and($transfer['diagnostic'])->toMatchArray([
+            'operation' => 'retrieve-vca-transactions',
+            'http_status' => 401,
+            'classification' => 'authentication_failed',
+            'retryable' => true,
+            'order_reference' => 'order-diagnostic-1001',
+            'intent_reference' => 'intent-diagnostic-1001',
+            'user_message' => 'NetBank authentication is unavailable.',
+        ])
+        ->and($transfer['diagnostic']['support']['brief'])
+        ->toContain('Do not pay again until support confirms the next step.')
+        ->and($transfer['diagnostic']['support']['brief'])
+        ->toContain($fundingRequest->reference);
 });
 
 it('projects a claimed Account Funding Pay Code only for its recipient', function () {

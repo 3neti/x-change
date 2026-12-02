@@ -153,6 +153,7 @@ final readonly class FundingActivityCockpitReadModel
         $status = $this->requestStatus(
             (string) ($request['receipt_status'] ?? ''),
             $isBankTransfer,
+            $transfer,
         );
         $actions = $this->requestActions($status, $transfer, $payCode);
 
@@ -253,7 +254,22 @@ final readonly class FundingActivityCockpitReadModel
     private function requestStatus(
         string $receiptStatus,
         bool $isBankTransfer,
+        ?array $transfer = null,
     ): string {
+        if ($isBankTransfer && is_string($transfer['verification_status'] ?? null)) {
+            return match ($transfer['verification_status']) {
+                'provider_authentication_failed' => 'needs_attention',
+                'provider_authorization_failed',
+                'provider_unavailable' => 'needs_attention',
+                'review_required' => 'under_review',
+                'credited' => 'recognized',
+                default => match ($receiptStatus) {
+                    'pending' => 'awaiting_payment',
+                    default => 'under_review',
+                },
+            };
+        }
+
         return match ($receiptStatus) {
             'pending' => $isBankTransfer ? 'awaiting_payment' : 'under_review',
             'action_needed' => 'needs_attention',

@@ -37,6 +37,12 @@ final class ProviderFailureSupportBrief
         } else {
             $lines[] = 'Occurred: '.CarbonImmutable::now()->toIso8601String();
         }
+        if (is_string($failure['order_reference'] ?? null)) {
+            $lines[] = 'Order: '.$failure['order_reference'];
+        }
+        if (is_string($failure['funding_intent_reference'] ?? null)) {
+            $lines[] = 'Funding intent: '.$failure['funding_intent_reference'];
+        }
         if ($lastSuccessfulCheck !== null) {
             $lines[] = 'Last successful provider check: '.$lastSuccessfulCheck;
         }
