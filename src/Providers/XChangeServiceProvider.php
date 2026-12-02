@@ -149,12 +149,13 @@ use LBHurtado\XChange\Console\Commands\Funding\ExpireOnDemandIssuanceFundingOrde
 use LBHurtado\XChange\Console\Commands\Funding\IssueSystemAccountFundingPayCodeCommand;
 use LBHurtado\XChange\Console\Commands\Funding\MigrateStandingFundingAddressBindingCommand;
 use LBHurtado\XChange\Console\Commands\Funding\PauseStandingFundingRuntimeCommand;
+use LBHurtado\XChange\Console\Commands\Funding\PreflightProviderCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ProcessStandingFundingRuntimeOutboxCommand;
 use LBHurtado\XChange\Console\Commands\Funding\PromoteStandingFundingRuntimeCommand;
 use LBHurtado\XChange\Console\Commands\Funding\QuarantineStandingFundingAddressCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileAmbiguousStandingFundingCommand;
-use LBHurtado\XChange\Console\Commands\Funding\ReconcileOpenBankTransferFundingRequestsCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileDedicatedNetbankFundingReceiptCommand;
+use LBHurtado\XChange\Console\Commands\Funding\ReconcileOpenBankTransferFundingRequestsCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReleaseStandingFundingStaleLeaseCommand;
 use LBHurtado\XChange\Console\Commands\Funding\RepairStandingFundingAddressBindingEffectiveAtCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ResumeStandingFundingCanaryCommand;
@@ -315,6 +316,7 @@ use LBHurtado\XChange\Contracts\InstructionCapabilityContributor;
 use LBHurtado\XChange\Contracts\Keepsake\InstanceKeepsakeAccessContract;
 use LBHurtado\XChange\Contracts\Keepsake\InstanceKeepsakeContributor;
 use LBHurtado\XChange\Contracts\LifecycleScenarioContributor;
+use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Contracts\MinimumWithdrawalPolicyResolverContract;
 use LBHurtado\XChange\Contracts\MoneyMovementAccountingDecisionContract;
 use LBHurtado\XChange\Contracts\MoneyMovementLifecycleTriggerMatrixContract;
@@ -570,6 +572,7 @@ use LBHurtado\XChange\Services\Leads\LeadCampaignPublicSlugService;
 use LBHurtado\XChange\Services\LinkPreview\LinkCanonicalizerRegistry;
 use LBHurtado\XChange\Services\LinkPreview\LinkPreviewDriverRepository;
 use LBHurtado\XChange\Services\LinkPreview\LinkPreviewEngine;
+use LBHurtado\XChange\Services\MachineSale\UnavailableMachineSaleAuthorizationDelivery;
 use LBHurtado\XChange\Services\NullClaimApprovalNotificationService;
 use LBHurtado\XChange\Services\NullRedemptionCompletionStore;
 use LBHurtado\XChange\Services\NullSettlementEnvelopeReadinessService;
@@ -659,8 +662,8 @@ class XChangeServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(
-            \LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract::class,
-            \LBHurtado\XChange\Services\MachineSale\UnavailableMachineSaleAuthorizationDelivery::class,
+            MachineSaleAuthorizationDeliveryContract::class,
+            UnavailableMachineSaleAuthorizationDelivery::class,
         );
         $this->app->bind(DocumentAccess::class, ClaimDocumentAccess::class);
         $this->app->scoped(ClaimDocumentEvidence::class);
@@ -2018,6 +2021,7 @@ class XChangeServiceProvider extends ServiceProvider
                 CorrectVoucherCollectionTreasuryPostingCommand::class,
                 MigrateLegacyAccountBalanceCommand::class,
                 PreflightTreasuryCommand::class,
+                PreflightProviderCommand::class,
                 RedactTreasurySensitiveMetadataCommand::class,
                 RefreshTreasuryLiquidityCommand::class,
                 ReleaseExpiredPayCodeReservesCommand::class,

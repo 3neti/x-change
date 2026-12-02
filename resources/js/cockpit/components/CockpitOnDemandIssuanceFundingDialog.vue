@@ -43,6 +43,19 @@ const cancelling = ref(false);
 const selectingFundingMethod = ref(false);
 const bankMobile = ref("");
 const monitorMessage = ref<string | null>(null);
+const supportCopied = ref(false);
+
+async function copySupportBrief(): Promise<void> {
+  const brief = current.value?.support?.brief;
+  if (!brief) return;
+  try {
+    await navigator.clipboard.writeText(brief);
+    supportCopied.value = true;
+    window.setTimeout(() => { supportCopied.value = false; }, 1800);
+  } catch {
+    supportCopied.value = false;
+  }
+}
 
 async function downloadBatch(): Promise<void> {
   const batch = current.value?.batch;
@@ -97,6 +110,8 @@ const paymentOpen = computed(() =>
     current.value?.status ?? "",
   ),
 );
+const attentionMessage = computed(() => current.value?.funding_instruction_failure?.user_message
+  ?? "No Pay Code was issued. You can request a retry when it is available; otherwise an operator will review this order. Do not pay again.");
 const latePaymentCredited = computed(
   () =>
     current.value?.status === "expired" &&
@@ -558,10 +573,17 @@ function text(value: unknown): string | null {
         >
           <p class="font-bold">Your payment is protected</p>
           <p class="mt-1 leading-6">
-            No Pay Code was issued. You can request a retry when it is
-            available; otherwise an operator will review this order. Do not pay
-            again.
+            {{ attentionMessage }}
           </p>
+          <section v-if="current.support" class="mt-4 rounded-xl border border-amber-300/70 bg-white/70 p-3 dark:border-amber-800/70 dark:bg-slate-950/30" data-testid="provider-failure-support">
+            <p class="font-semibold">Need help with this payment?</p>
+            <p class="mt-1 text-xs leading-5">Copy this privacy-safe brief when contacting support. Do not pay again.</p>
+            <textarea :value="current.support.brief" readonly rows="8" class="mt-2 w-full rounded-lg border border-amber-200 bg-white p-2 font-mono text-[11px] leading-4 text-slate-800 dark:border-amber-900 dark:bg-slate-900 dark:text-slate-200" aria-label="Support brief" />
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button type="button" class="min-h-9 rounded-lg border border-amber-400 px-3 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/30" @click="copySupportBrief">{{ supportCopied ? 'Copied' : 'Copy support brief' }}</button>
+              <a v-if="current.support.href" :href="current.support.href" class="inline-flex min-h-9 items-center rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800">{{ current.support.label }}</a>
+            </div>
+          </section>
         </div>
 
         <div

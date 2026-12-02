@@ -10,6 +10,7 @@ use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Services\Funding\FundingInstructionFailureDetails;
+use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Throwable;
 
@@ -18,6 +19,7 @@ final readonly class RetryOnDemandFundingInstructions
     public function __construct(
         private IssueFundingInstructions $issue,
         private TransitionPayCodeIssuanceFundingOrder $transition,
+        private FundingProviderDiagnosticJournal $diagnosticJournal,
     ) {}
 
     public function handle(
@@ -69,6 +71,13 @@ final readonly class RetryOnDemandFundingInstructions
                     'order_reference' => $locked->reference,
                     'funding_intent_reference' => $locked->fundingIntent?->reference,
                 ],
+            );
+            $this->diagnosticJournal->record(
+                event: 'instruction_retry_failed',
+                requestReference: $locked->reference,
+                orderReference: $locked->reference,
+                intentReference: $locked->fundingIntent?->reference,
+                diagnostics: $failure->safeDiagnostics(),
             );
 
             if (! FundingInstructionFailureDetails::isProviderFailure($exception)) {

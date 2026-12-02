@@ -16,6 +16,9 @@ use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
+use LBHurtado\PaymentGateway\Exceptions\NetbankFundingRequestFailed;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingProviderAdapter;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryHoldOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryHoldPlacementData;
@@ -35,8 +38,8 @@ use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\PrepareOnDemandPayCodeIssuance;
 use LBHurtado\XChange\Actions\Funding\RequestFundingReconciliation;
 use LBHurtado\XChange\Actions\Funding\RequestOnDemandPayCodeIssuanceRetry;
-use LBHurtado\XChange\Actions\Funding\RetryOnDemandFundingInstructions;
 use LBHurtado\XChange\Actions\Funding\ReserveOnDemandIssuanceAmountLease;
+use LBHurtado\XChange\Actions\Funding\RetryOnDemandFundingInstructions;
 use LBHurtado\XChange\Actions\Funding\ReverseSettledFundingIntent;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
 use LBHurtado\XChange\Actions\Funding\TransitionPayCodeIssuanceFundingOrder;
@@ -58,10 +61,9 @@ use LBHurtado\XChange\Enums\FundingVerificationTrigger;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Exceptions\FundingEvidenceAlreadyClaimed;
-use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
-use LBHurtado\PaymentGateway\Exceptions\NetbankFundingRequestFailed;
 use LBHurtado\XChange\Exceptions\FundingIntentConflict;
 use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
+use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
@@ -89,8 +91,6 @@ use LBHurtado\XChange\Services\Payment\ProviderEvidenceLock;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingProviderAdapter;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -331,20 +331,20 @@ it('records safe QR provider failure details and returns a recoverable attention
     expect($exception)->toBeInstanceOf(OnDemandFundingInstructionsUnavailable::class)
         ->and($exception->operation)->toBe('generate-qrph')
         ->and($exception->httpStatus)->toBe(503)
-        ->and($exception->classification)->toBe('provider_http_failure')
+        ->and($exception->classification)->toBe('provider_unavailable')
         ->and($exception->getMessage())->toBe('Payment QR temporarily unavailable. Do not pay yet.')
         ->and($order->status)->toBe(PayCodeIssuanceFundingOrderStatus::IssuanceAttention)
         ->and($order->voucher_id)->toBeNull()
         ->and($order->fundingIntent->status)->toBe(FundingIntentStatus::PendingInstructions)
         ->and(data_get($order->metadata, 'funding_instruction_failure.operation'))->toBe('generate-qrph')
         ->and(data_get($order->metadata, 'funding_instruction_failure.http_status'))->toBe(503)
-        ->and(data_get($order->metadata, 'funding_instruction_failure.classification'))->toBe('provider_http_failure')
+        ->and(data_get($order->metadata, 'funding_instruction_failure.classification'))->toBe('provider_unavailable')
         ->and(data_get($order->metadata, 'funding_instruction_failure'))->not->toHaveKey('response_body')
         ->and($order->events->last()->event_type)->toBe('funding_instructions_failed')
         ->and($order->events->last()->metadata)->toMatchArray([
             'operation' => 'generate-qrph',
             'http_status' => 503,
-            'classification' => 'provider_http_failure',
+            'classification' => 'provider_unavailable',
             'retryable' => true,
         ])
         ->and(PayCodeIssuanceFundingOrder::query()->count())->toBe(1)
@@ -393,8 +393,8 @@ it('classifies invalid QR and OAuth failures without exposing provider responses
         ->and($order->voucher_id)->toBeNull()
         ->and($order->fundingIntent->status)->toBe(FundingIntentStatus::PendingInstructions);
 })->with([
-    'invalid response' => ['generate-qrph', null, 'invalid_provider_response'],
-    'oauth failure' => ['oauth-token', 401, 'provider_http_failure'],
+    'invalid response' => ['generate-qrph', null, 'invalid_response'],
+    'oauth failure' => ['oauth-token', 401, 'authentication_failed'],
 ]);
 
 it('replays the same failed order without reinvoking NetBank and can retry its instructions safely', function (): void {

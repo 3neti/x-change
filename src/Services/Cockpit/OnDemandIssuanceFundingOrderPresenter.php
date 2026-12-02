@@ -28,6 +28,7 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
         private QrArtifactFactory $qrArtifacts,
         private ClaimShareCardUrlResolverContract $shareCardUrls,
         private RequestOnDemandPayCodeIssuanceRetry $retry,
+        private ProviderFailureSupportBrief $supportBrief,
     ) {}
 
     /**
@@ -64,7 +65,7 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
             }
         }
 
-        return [
+        $result = [
             'schema' => 'x-change.cockpit.on-demand-issuance-funding.v1',
             'status' => $order->status->value,
             'funding_required' => $order->on_demand_amount_minor > 0,
@@ -188,6 +189,23 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
             ] : null,
             'funding_selector' => $selector,
         ];
+
+        if ($result['funding_instruction_failure'] !== null) {
+            $result['support'] = [
+                'brief' => $this->supportBrief->make(
+                    $result['funding_instruction_failure'],
+                    $order->reference,
+                    data_get($order->metadata, 'last_successful_provider_check'),
+                ),
+                'label' => config('x-change.claim.experience_ui.support_label') ?: 'Contact Support',
+                'href' => config('x-change.claim.experience_ui.support_href'),
+                'do_not_pay' => true,
+            ];
+        } else {
+            $result['support'] = null;
+        }
+
+        return $result;
     }
 
     /**
@@ -211,6 +229,14 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
             'order_reference' => $order->reference,
             'funding_intent_reference' => $order->fundingIntent?->reference,
             'failed_at' => is_string($failure['failed_at'] ?? null) ? $failure['failed_at'] : null,
+            'user_message' => match ($failure['classification'] ?? null) {
+                'authentication_failed' => 'NetBank authentication is unavailable.',
+                'authorization_failed' => 'NetBank authorization was rejected.',
+                'timeout' => 'NetBank did not respond in time.',
+                'invalid_response' => 'NetBank returned an invalid response.',
+                'matching_failure' => 'Payment evidence could not be matched safely.',
+                default => 'NetBank is temporarily unavailable.',
+            },
         ];
     }
 

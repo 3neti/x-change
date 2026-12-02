@@ -959,6 +959,22 @@ export type CockpitOnDemandIssuanceFundingProjection = {
     additional_client_funds_minor?: number | null;
     funding_balance_unavailable?: boolean;
   };
+  funding_instruction_failure?: {
+    operation: string;
+    http_status: number | null;
+    classification: string;
+    retryable: boolean;
+    user_message?: string;
+    order_reference?: string;
+    funding_intent_reference?: string | null;
+    failed_at?: string | null;
+  } | null;
+  support?: {
+    brief: string;
+    label: string;
+    href?: string | null;
+    do_not_pay: boolean;
+  } | null;
   monitor: {
     enabled: boolean;
     eligible: boolean;
