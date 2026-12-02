@@ -8,6 +8,7 @@ use Composer\InstalledVersions;
 use InvalidArgumentException;
 use LBHurtado\XStamp\Catalog;
 use LBHurtado\XStamp\Design;
+use LBHurtado\XStampDesigns\PayCodeStampContract;
 use RuntimeException;
 
 final class StampCatalog
@@ -39,10 +40,9 @@ final class StampCatalog
     public function resolve(string $id, int $revision): Design
     {
         $design = $this->catalog()->resolve($id, $revision);
-        foreach (['brand', 'amount', 'recipient', 'purpose', 'expiry', 'instructions'] as $slot) {
-            if (! in_array($slot, $design->slots(), true)) {
-                throw new RuntimeException('The Stamp design is missing a required Pay Code slot.');
-            }
+        $missing = array_values(array_diff($this->requiredSlots(), $design->slots()));
+        if ($missing !== []) {
+            throw new InvalidArgumentException('The Stamp design is missing required Pay Code slots: '.implode(', ', $missing).'.');
         }
         if ($design->document['width'] !== 1200 || $design->document['height'] !== 630) {
             throw new RuntimeException('Unsupported Pay Code Stamp canvas.');
@@ -54,6 +54,12 @@ final class StampCatalog
         }
 
         return $design;
+    }
+
+    /** @return list<string> */
+    public function requiredSlots(): array
+    {
+        return PayCodeStampContract::requiredSlots();
     }
 
     public function presentation(string $id, int $revision, string $position, string $amount = ''): Design
