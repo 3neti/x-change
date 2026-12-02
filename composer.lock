@@ -2155,16 +2155,16 @@
         },
         {
             "name": "3neti/x-stamp-designs",
-            "version": "v1.10.3",
+            "version": "v1.10.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-stamp-designs.git",
-                "reference": "6c364750a24e26e0c5f8af74b33842a987594d96"
+                "reference": "41288e549b55b2852179ffbcfe86728f3d81415b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-stamp-designs/zipball/6c364750a24e26e0c5f8af74b33842a987594d96",
-                "reference": "6c364750a24e26e0c5f8af74b33842a987594d96",
+                "url": "https://api.github.com/repos/3neti/x-stamp-designs/zipball/41288e549b55b2852179ffbcfe86728f3d81415b",
+                "reference": "41288e549b55b2852179ffbcfe86728f3d81415b",
                 "shasum": ""
             },
             "require": {
@@ -2195,9 +2195,9 @@
             "description": "Versioned portable Stamp design collection.",
             "support": {
                 "issues": "https://github.com/3neti/x-stamp-designs/issues",
-                "source": "https://github.com/3neti/x-stamp-designs/tree/v1.10.3"
+                "source": "https://github.com/3neti/x-stamp-designs/tree/v1.10.4"
             },
-            "time": "2026-12-02T13:11:10+00:00"
+            "time": "2026-12-02T13:54:10+00:00"
         },
         {
             "name": "aws/aws-crt-php",

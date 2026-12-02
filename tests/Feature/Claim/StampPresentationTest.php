@@ -15,7 +15,7 @@ use Zxing\QrReader;
 
 it('lists only the latest design cards while retaining exact historical lookup', function (): void {
     $catalog = app(StampCatalog::class);
-    expect(array_column($catalog->options(), 'revision', 'id'))->toBe(['steampunk' => 8, 'cats' => 7, 'constellation' => 1, 'planetary-rose' => 1, 'jeans' => 1]);
+    expect(array_column($catalog->options(), 'revision', 'id'))->toBe(['steampunk' => 8, 'cats' => 7, 'constellation' => 1, 'planetary-rose' => 1, 'jeans' => 1, 'anime-zoro' => 1, 'little-prince' => 1, 'black-parade' => 2, 'toblerone' => 1, 'aurora' => 1, 'davao-sunrise' => 1, 'addams-family' => 1, 'alice-wonderland' => 5, 'starbucks-frappuccinos' => 1, 'soafer' => 4, 'proof-of-life' => 5, 'keeps-me-going' => 1]);
     expect($catalog->resolve('cats', 6)->revision())->toBe(6);
     expect($catalog->resolve('valentine', 1)->revision())->toBe(1);
 });
