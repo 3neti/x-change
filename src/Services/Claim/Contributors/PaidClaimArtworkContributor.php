@@ -20,7 +20,7 @@ final readonly class PaidClaimArtworkContributor implements ClaimSurfaceContribu
 
     public function contribute(ClaimSurfaceBuilder $surface, ClaimSurfaceContextData $context): void
     {
-        if ($context->viewer->authenticated || $context->state->key !== 'paid') {
+        if ($context->viewer->role === 'issuer' || $context->state->key !== 'paid') {
             return;
         }
 
