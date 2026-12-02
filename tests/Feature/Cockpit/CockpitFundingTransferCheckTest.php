@@ -78,7 +78,7 @@ it('lets only the request owner check an InstaPay reference without crediting se
         'provider' => 'netbank',
         'target_label' => 'NetBank ••••0019',
         'reference_hint' => '••••1236',
-        'verification_status' => 'awaiting_provider_evidence',
+        'verification_status' => 'provider_unavailable',
         'can_check' => true,
         'provider_authority_required' => true,
     ])->and($fundingRequest->events()
