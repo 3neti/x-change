@@ -6,9 +6,11 @@ use Illuminate\Support\Facades\Storage;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
 use LBHurtado\XChange\Contracts\RiderStampArtifactStoreContract;
+use LBHurtado\XChange\Contracts\RiderStampArtworkArtifactStoreContract;
 use LBHurtado\XChange\Contracts\RiderStampClaimCardComposerContract;
 use LBHurtado\XChange\Data\Claim\ClaimShareCardData;
 use LBHurtado\XChange\Data\Claim\RiderStampArtifactData;
+use LBHurtado\XChange\Data\Claim\RiderStampArtworkArtifactData;
 use LBHurtado\XChange\Exceptions\RiderStampArtifactUnavailable;
 
 beforeEach(function (): void {
@@ -45,6 +47,51 @@ it('materializes and verifies an immutable content-addressed Stamp artifact', fu
         $voucher,
         'instructions.metadata.custom.rider_stamp_artifact',
     ))->toMatchArray($artifact->toArray());
+});
+
+it('materializes immutable static artwork without voucher-specific stamp data', function (): void {
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+    $artifacts = app(RiderStampArtworkArtifactStoreContract::class);
+
+    $artifact = $artifacts->materialize($voucher);
+    $card = $artifacts->read($voucher);
+
+    expect($artifact)->toBeInstanceOf(RiderStampArtworkArtifactData::class)
+        ->and($artifact?->width)->toBe(RiderStampArtworkArtifactData::Width)
+        ->and($artifact?->height)->toBe(RiderStampArtworkArtifactData::Height)
+        ->and($card)->toBeInstanceOf(ClaimShareCardData::class)
+        ->and(hash('sha256', $card?->contents ?? ''))->toBe($artifact?->sha256)
+        ->and($card?->immutable)->toBeTrue();
+
+    Storage::disk('local')->assertExists(
+        'x-change/claim/stamp-artwork-artifacts/'.$artifact?->sha256.'.png',
+    );
+});
+
+it('backfills immutable static artwork for an existing Pay Code without changing money', function (): void {
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+
+    $this->artisan('x-change:claim:materialize-stamp-artwork', [
+        'code' => $voucher->code,
+        '--json' => true,
+    ])->assertExitCode(0);
+
+    expect(app(RiderStampArtworkArtifactStoreContract::class)->descriptor($voucher->refresh()))
+        ->toBeInstanceOf(RiderStampArtworkArtifactData::class);
 });
 
 it('renders instruction indicators into newly materialized version two Stamps', function (): void {

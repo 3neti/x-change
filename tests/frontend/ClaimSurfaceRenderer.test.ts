@@ -23,6 +23,13 @@ vi.mock('@/components/x-change/PayCodeOutcomePanel.vue', () => ({
     },
 }));
 
+vi.mock('@/components/x-change/PaidClaimArtworkViewer.vue', () => ({
+    default: {
+        props: ['stampUrl', 'artworkUrl'],
+        template: '<div data-testid="paid-claim-artwork-viewer-stub" :data-stamp-url="stampUrl" :data-artwork-url="artworkUrl" />',
+    },
+}));
+
 describe('ClaimSurfaceRenderer', () => {
     it('renders nothing when no surface is provided', () => {
         const wrapper = mount(ClaimSurfaceRenderer, { props: { surface: null } });
@@ -70,6 +77,37 @@ describe('ClaimSurfaceRenderer', () => {
         expect(wrapper.find('[data-testid="pay-code-outcome-panel-stub"]').exists()).toBe(true);
         expect(wrapper.find('[data-testid="claim-experience-summary-stub"]').exists()).toBe(true);
         expect(wrapper.find('[data-testid="issuer-claim-review-panel-stub"]').exists()).toBe(false);
+    });
+
+    it('replaces the outcome card with the paid artwork viewer when the server approves it', () => {
+        const wrapper = mount(ClaimSurfaceRenderer, {
+            props: {
+                surface: {
+                    visibility: 'public_preview',
+                    headline: 'Paid',
+                    description: 'This Pay Code has been paid.',
+                    state: { terminal: true },
+                    components: [
+                        { type: 'outcome_panel', props: { status_key: 'paid', status_label: 'Paid' } },
+                        {
+                            type: 'paid_claim_artwork',
+                            props: {
+                                stamp_url: '/x/claim/CWVM/share-card/current.png',
+                                artwork_url: '/x/claim/CWVM/stamp-artwork/'.concat('a'.repeat(64), '.png'),
+                            },
+                        },
+                    ],
+                    actions: [],
+                },
+            },
+        });
+
+        const artwork = wrapper.get('[data-testid="paid-claim-artwork-viewer-stub"]');
+
+        expect(artwork.attributes('data-stamp-url')).toContain('/share-card/');
+        expect(artwork.attributes('data-artwork-url')).toContain('/stamp-artwork/');
+        expect(wrapper.find('[data-testid="pay-code-outcome-panel-stub"]').exists()).toBe(false);
+        expect(wrapper.text()).toContain('Paid');
     });
 
     it('renders the issuer console for an issuer_console surface, regardless of terminal state', () => {

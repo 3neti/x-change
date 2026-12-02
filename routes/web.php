@@ -18,6 +18,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimRedirectController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSettlementReviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimShareCardController;
+use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimStampArtworkController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimStartController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSubmitController;
 use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSuccessPageController;
@@ -233,6 +234,14 @@ Route::get('x/claim/{code}/share-card.png', ClaimShareCardController::class)
         ['throttle:60,1'],
     ))
     ->name('x-change.claim.share-card');
+
+Route::get('x/claim/{code}/stamp-artwork/{sha256}.png', ClaimStampArtworkController::class)
+    ->where('sha256', '[a-f0-9]{64}')
+    ->middleware((array) config(
+        'x-change.claim.share.public_image_middleware',
+        ['throttle:60,1'],
+    ))
+    ->name('x-change.claim.artwork.show');
 
 Route::middleware(['web', ShareXChangeBranding::class])->group(function (): void {
     Route::get('docs/api', [DeveloperAccessPageController::class, 'legacy'])

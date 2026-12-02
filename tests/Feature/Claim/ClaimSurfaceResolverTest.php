@@ -12,6 +12,8 @@ use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Voucher\Services\VoucherSlicePlanFactory;
 use LBHurtado\XChange\Contracts\Claim\ClaimApprovalStatusResolver;
 use LBHurtado\XChange\Contracts\Claim\ClaimSurfaceResolverContract;
+use LBHurtado\XChange\Contracts\RiderStampArtworkArtifactStoreContract;
+use LBHurtado\XChange\Contracts\VoucherLifecycleServiceContract;
 use LBHurtado\XChange\Data\Claims\ApprovalStatusData;
 use LBHurtado\XChange\Enums\ClaimEvidenceKind;
 use LBHurtado\XChange\Enums\ClaimEvidenceStatus;
@@ -108,6 +110,93 @@ it('gives a guest a public preview surface for a claimable Pay Code', function (
         ->and($surface->state->key)->toBe('active')
         ->and(collect($surface->components)->pluck('type'))->toContain('xray_preview')
         ->and(collect($surface->components)->pluck('type'))->not->toContain('claim_requirement_summary');
+});
+
+it('adds immutable Stamp artwork only to a paid guest claim surface', function (): void {
+    $issuer = actingAsTestUser();
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+    app(RiderStampArtworkArtifactStoreContract::class)->materialize($voucher);
+    $lifecycle = Mockery::mock(VoucherLifecycleServiceContract::class);
+    $lifecycle->shouldReceive('showByCode')->once()->with((string) $voucher->code)->andReturn([
+        'operational_status' => [
+            'key' => 'paid',
+            'label' => 'Paid',
+            'can_claim' => false,
+            'is_terminal' => true,
+        ],
+    ]);
+    $this->app->instance(VoucherLifecycleServiceContract::class, $lifecycle);
+    auth()->logout();
+
+    $surface = claimSurfaceResolver()->resolve($voucher, null);
+    $artwork = collect($surface->components)->firstWhere('type', 'paid_claim_artwork');
+
+    expect($artwork)->not->toBeNull()
+        ->and($artwork['props']['stamp_url'])->toContain('/share-card.png')
+        ->and($artwork['props']['artwork_url'])->toContain('/stamp-artwork/')
+        ->and($artwork['props']['artwork_url'])->not->toContain($issuer->email);
+});
+
+it('does not add paid Stamp artwork to an authenticated issuer surface', function (): void {
+    $issuer = actingAsTestUser();
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+    app(RiderStampArtworkArtifactStoreContract::class)->materialize($voucher);
+    $lifecycle = Mockery::mock(VoucherLifecycleServiceContract::class);
+    $lifecycle->shouldReceive('showByCode')->once()->with((string) $voucher->code)->andReturn([
+        'operational_status' => [
+            'key' => 'paid',
+            'label' => 'Paid',
+            'can_claim' => false,
+            'is_terminal' => true,
+        ],
+    ]);
+    $this->app->instance(VoucherLifecycleServiceContract::class, $lifecycle);
+
+    $surface = claimSurfaceResolver()->resolve($voucher, $issuer);
+
+    expect(collect($surface->components)->pluck('type'))->not->toContain('paid_claim_artwork');
+});
+
+it('does not add Stamp artwork to a non-paid guest claim surface', function (): void {
+    actingAsTestUser();
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+    app(RiderStampArtworkArtifactStoreContract::class)->materialize($voucher);
+    $lifecycle = Mockery::mock(VoucherLifecycleServiceContract::class);
+    $lifecycle->shouldReceive('showByCode')->once()->with((string) $voucher->code)->andReturn([
+        'operational_status' => [
+            'key' => 'cancelled',
+            'label' => 'Cancelled',
+            'can_claim' => false,
+            'is_terminal' => true,
+        ],
+    ]);
+    $this->app->instance(VoucherLifecycleServiceContract::class, $lifecycle);
+    auth()->logout();
+
+    $surface = claimSurfaceResolver()->resolve($voucher, null);
+
+    expect(collect($surface->components)->pluck('type'))->not->toContain('paid_claim_artwork');
 });
 
 it('discloses the sanitized canonical slice plan on the guest claim surface', function () {
