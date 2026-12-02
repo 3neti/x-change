@@ -18,6 +18,7 @@ use LBHurtado\XChange\Http\Middleware\ShareXChangeBranding;
 use LBHurtado\XChange\Services\Claim\GdRiderStampClaimShareCardRenderer;
 use LBHurtado\XChange\Services\RiderStampDesignRegistry;
 use LBHurtado\XChange\Services\Stamp\StampCatalog;
+use LBHurtado\XStampDesigns\PayCodeStampContract;
 use LBHurtado\XChange\Services\Stamp\StampPreviewComposer;
 use LBHurtado\XChange\Services\Stamp\StampProviderIdentity;
 use LBHurtado\XStamp\Design;
@@ -427,6 +428,34 @@ it('renders canonical instruction previews for all installed designs without per
     }
     expect(Voucher::count())->toBe($before);
     Http::assertNothingSent();
+});
+
+it('renders direct browser previews for every design shown in the picker', function (): void {
+    foreach (app(StampCatalog::class)->options() as $design) {
+        $response = $this->postJson(route('x-change.stamps.preview'), [
+            'design_id' => $design['id'],
+            'revision' => $design['revision'],
+            'marker' => 'none',
+            'slots' => PayCodeStampContract::sampleSlots(),
+        ])->assertOk();
+
+        $contents = base64_decode(explode(',', $response->json('image'), 2)[1], true);
+        expect(array_slice(getimagesizefromstring($contents), 0, 2))->toBe([1200, 630]);
+    }
+});
+
+it('uses the collection Pay Code slot contract without a local duplicate', function (): void {
+    expect(app(StampCatalog::class)->requiredSlots())->toBe(PayCodeStampContract::requiredSlots());
+});
+
+it('reports incomplete legacy designs as validation errors instead of server errors', function (): void {
+    $this->postJson(route('x-change.stamps.preview'), [
+        'design_id' => 'soafer',
+        'revision' => 1,
+        'marker' => 'none',
+        'slots' => PayCodeStampContract::sampleSlots(),
+    ])->assertUnprocessable()
+        ->assertJsonPath('message', 'The Stamp design is missing required Pay Code slots: brand.');
 });
 
 it('renders the exact issued composition when preview identifiers and timing are resolved identically', function (string $design): void {

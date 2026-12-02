@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "9ab2432fa1153d200d89828eeea509b1",
+    "content-hash": "f6b5171212cb6f888ac113574511c31b",
     "packages": [
         {
             "name": "3neti/cash",
@@ -2155,16 +2155,16 @@
         },
         {
             "name": "3neti/x-stamp-designs",
-            "version": "v1.3.0",
+            "version": "v1.10.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-stamp-designs.git",
-                "reference": "441132a529e6723284d29933732a881d7372adb5"
+                "reference": "41288e549b55b2852179ffbcfe86728f3d81415b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-stamp-designs/zipball/441132a529e6723284d29933732a881d7372adb5",
-                "reference": "441132a529e6723284d29933732a881d7372adb5",
+                "url": "https://api.github.com/repos/3neti/x-stamp-designs/zipball/41288e549b55b2852179ffbcfe86728f3d81415b",
+                "reference": "41288e549b55b2852179ffbcfe86728f3d81415b",
                 "shasum": ""
             },
             "require": {
@@ -2183,6 +2183,11 @@
                     "collection": "collection.json"
                 }
             },
+            "autoload": {
+                "psr-4": {
+                    "LBHurtado\\XStampDesigns\\": "src/"
+                }
+            },
             "notification-url": "https://packagist.org/downloads/",
             "license": [
                 "proprietary"
@@ -2190,9 +2195,9 @@
             "description": "Versioned portable Stamp design collection.",
             "support": {
                 "issues": "https://github.com/3neti/x-stamp-designs/issues",
-                "source": "https://github.com/3neti/x-stamp-designs/tree/v1.3.0"
+                "source": "https://github.com/3neti/x-stamp-designs/tree/v1.10.4"
             },
-            "time": "2026-10-18T12:51:59+00:00"
+            "time": "2026-12-02T13:54:10+00:00"
         },
         {
             "name": "aws/aws-crt-php",
