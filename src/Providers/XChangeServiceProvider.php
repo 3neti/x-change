@@ -96,6 +96,7 @@ use LBHurtado\XChange\Console\Commands\Claim\DeliverClaimValidationJournalComman
 use LBHurtado\XChange\Console\Commands\Claim\DeliverTreasuryPayoutOutboxCommand;
 use LBHurtado\XChange\Console\Commands\Claim\DeliverV2EvidenceJournalCommand;
 use LBHurtado\XChange\Console\Commands\Claim\LoadPayCodeRedemptionCompletionContextCommand;
+use LBHurtado\XChange\Console\Commands\Claim\MaterializeStampArtworkCommand;
 use LBHurtado\XChange\Console\Commands\Claim\PreparePayCodeRedemptionFlowCommand;
 use LBHurtado\XChange\Console\Commands\Claim\SnapshotRiderSplashArtworkCommand;
 use LBHurtado\XChange\Console\Commands\Claim\SubmitPayCodeClaimCommand;
@@ -339,6 +340,7 @@ use LBHurtado\XChange\Contracts\RedemptionProcessorContract;
 use LBHurtado\XChange\Contracts\RedemptionValidationContract;
 use LBHurtado\XChange\Contracts\RiderSplashArtworkSnapshotterContract;
 use LBHurtado\XChange\Contracts\RiderStampArtifactStoreContract;
+use LBHurtado\XChange\Contracts\RiderStampArtworkArtifactStoreContract;
 use LBHurtado\XChange\Contracts\RiderStampClaimCardComposerContract;
 use LBHurtado\XChange\Contracts\RiderStampCopyResolverContract;
 use LBHurtado\XChange\Contracts\RiderStampRecipientResolverContract;
@@ -435,6 +437,7 @@ use LBHurtado\XChange\Services\Claim\DefaultClaimSurfaceResolver;
 use LBHurtado\XChange\Services\Claim\DefaultClaimWorkflowResolver;
 use LBHurtado\XChange\Services\Claim\DefaultRiderSplashArtworkSnapshotter;
 use LBHurtado\XChange\Services\Claim\DefaultRiderStampArtifactStore;
+use LBHurtado\XChange\Services\Claim\DefaultRiderStampArtworkArtifactStore;
 use LBHurtado\XChange\Services\Claim\DefaultRiderStampCopyResolver;
 use LBHurtado\XChange\Services\Claim\DefaultRiderStampRecipientResolver;
 use LBHurtado\XChange\Services\Claim\GdRiderStampClaimShareCardRenderer;
@@ -1928,6 +1931,7 @@ class XChangeServiceProvider extends ServiceProvider
                 LoadPayCodeRedemptionCompletionContextCommand::class,
                 SubmitPayCodeClaimCommand::class,
                 SnapshotRiderSplashArtworkCommand::class,
+                MaterializeStampArtworkCommand::class,
                 CheckDisbursementStatusCommand::class,
                 RetryFailedPayCodeDisbursementCommand::class,
                 ResumeMissingTreasuryPayCodeDisbursementCommand::class,
@@ -2644,6 +2648,16 @@ class XChangeServiceProvider extends ServiceProvider
                 fn ($app) => $app->make(config(
                     'x-change.services.rider_stamp_artifact_store',
                     DefaultRiderStampArtifactStore::class,
+                )),
+            );
+        }
+
+        if (! $this->app->bound(RiderStampArtworkArtifactStoreContract::class)) {
+            $this->app->singleton(
+                RiderStampArtworkArtifactStoreContract::class,
+                fn ($app) => $app->make(config(
+                    'x-change.services.rider_stamp_artwork_artifact_store',
+                    DefaultRiderStampArtworkArtifactStore::class,
                 )),
             );
         }

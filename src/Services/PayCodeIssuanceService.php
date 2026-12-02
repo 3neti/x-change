@@ -20,6 +20,7 @@ use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
 use LBHurtado\XChange\Contracts\RiderSplashArtworkSnapshotterContract;
 use LBHurtado\XChange\Contracts\RiderStampArtifactStoreContract;
+use LBHurtado\XChange\Contracts\RiderStampArtworkArtifactStoreContract;
 use LBHurtado\XChange\Contracts\WalletAccessContract;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
 use LBHurtado\XChange\Services\Cockpit\CockpitPosSaleReferenceService;
@@ -33,6 +34,7 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
     public function __construct(
         protected RiderSplashArtworkSnapshotterContract $splashArtwork,
         protected RiderStampArtifactStoreContract $stampArtifacts,
+        protected RiderStampArtworkArtifactStoreContract $stampArtworkArtifacts,
         protected PayCodePaymentLinkResolver $paymentLinks,
         protected WalletAccessContract $wallets,
         protected CockpitPosSaleReferenceService $posSaleReferences,
@@ -165,6 +167,7 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
                 $paymentLinks = $this->paymentLinks->forVoucher($issued);
                 $stampUrl = data_get($input, 'voucher_type') === 'payable' ? ($paymentLinks['pay'] ?? $redeemUrl) : $redeemUrl;
                 $this->stampArtifacts->materialize($issued, $stampUrl);
+                $this->stampArtworkArtifacts->materialize($issued);
 
                 return [
                     'voucher_id' => $issued->id,

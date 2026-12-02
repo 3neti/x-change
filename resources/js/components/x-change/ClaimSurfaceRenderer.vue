@@ -6,6 +6,7 @@ import ClaimWorkflowAttention from '@/components/x-change/ClaimWorkflowAttention
 import type { ClaimWorkflowAttentionProps } from '@/components/x-change/ClaimWorkflowAttention.vue';
 import IssuerClaimReviewPanel from '@/components/x-change/IssuerClaimReviewPanel.vue';
 import PayCodeOutcomePanel from '@/components/x-change/PayCodeOutcomePanel.vue';
+import PaidClaimArtworkViewer from '@/components/x-change/PaidClaimArtworkViewer.vue';
 import type {
     ClaimSurfaceActionLike,
     ClaimSurfaceOutcomePanelProps,
@@ -25,6 +26,11 @@ export interface ClaimSurfaceLike {
     state?: { terminal?: boolean } | null;
     components?: ClaimSurfaceComponentLike[] | null;
     actions?: ClaimSurfaceActionLike[] | null;
+}
+
+interface PaidClaimArtworkProps {
+    stamp_url: string;
+    artwork_url: string;
 }
 
 /**
@@ -48,6 +54,10 @@ function componentProps<T>(type: string): T | null {
 
 const outcomePanel = computed(() =>
     componentProps<ClaimSurfaceOutcomePanelProps>('outcome_panel'),
+);
+
+const paidClaimArtwork = computed(() =>
+    componentProps<PaidClaimArtworkProps>('paid_claim_artwork'),
 );
 
 const requirementSummary = computed(() => {
@@ -103,8 +113,14 @@ const showOutcomeOnly = computed(
             </p>
         </div>
 
+        <PaidClaimArtworkViewer
+            v-if="paidClaimArtwork"
+            :stamp-url="paidClaimArtwork.stamp_url"
+            :artwork-url="paidClaimArtwork.artwork_url"
+        />
+
         <PayCodeOutcomePanel
-            v-if="outcomePanel"
+            v-else-if="outcomePanel"
             :status-key="outcomePanel.status_key"
             :status-label="outcomePanel.status_label"
             :code="outcomePanel.code"
