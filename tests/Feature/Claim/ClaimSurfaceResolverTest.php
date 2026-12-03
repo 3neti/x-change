@@ -112,7 +112,7 @@ it('gives a guest a public preview surface for a claimable Pay Code', function (
         ->and(collect($surface->components)->pluck('type'))->not->toContain('claim_requirement_summary');
 });
 
-it('adds immutable Stamp artwork only to a paid guest claim surface', function (): void {
+it('adds immutable Stamp artwork to a paid public claim surface', function (): void {
     $issuer = actingAsTestUser();
     $voucher = issueVoucher(validVoucherInstructions(overrides: [
         'rider' => [
@@ -142,6 +142,36 @@ it('adds immutable Stamp artwork only to a paid guest claim surface', function (
         ->and($artwork['props']['stamp_url'])->toContain('/share-card.png')
         ->and($artwork['props']['artwork_url'])->toContain('/stamp-artwork/')
         ->and($artwork['props']['artwork_url'])->not->toContain($issuer->email);
+});
+
+it('adds immutable Stamp artwork for a signed-in non-issuer on a paid public claim surface', function (): void {
+    actingAsTestUser();
+    $voucher = issueVoucher(validVoucherInstructions(overrides: [
+        'rider' => [
+            'stamp' => [
+                'design_id' => 'steampunk',
+                'design_version' => 1,
+            ],
+        ],
+    ]));
+    app(RiderStampArtworkArtifactStoreContract::class)->materialize($voucher);
+    $lifecycle = Mockery::mock(VoucherLifecycleServiceContract::class);
+    $lifecycle->shouldReceive('showByCode')->once()->with((string) $voucher->code)->andReturn([
+        'operational_status' => [
+            'key' => 'paid',
+            'label' => 'Paid',
+            'can_claim' => false,
+            'is_terminal' => true,
+        ],
+    ]);
+    $this->app->instance(VoucherLifecycleServiceContract::class, $lifecycle);
+
+    $surface = claimSurfaceResolver()->resolve($voucher, otherAuthenticatedUser());
+    $artwork = collect($surface->components)->firstWhere('type', 'paid_claim_artwork');
+
+    expect($surface->viewer->role)->toBe('other_authenticated')
+        ->and($surface->visibility)->toBe('public_preview')
+        ->and($artwork)->not->toBeNull();
 });
 
 it('does not add paid Stamp artwork to an authenticated issuer surface', function (): void {
