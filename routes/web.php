@@ -90,19 +90,18 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiClientContro
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiClientStatusController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerApiProductionMandateController;
-use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitWebhookConnectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutBatchController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutReconciliationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutRetryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPartnerCommissionPayoutSubmissionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeCollectionAttemptController;
-use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePaymentAttemptCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEngineeringPreviewController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeEvidenceController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeExplorerPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeFundingClaimController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeFundingInspectionController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePaymentAttemptCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePaymentTransactionsController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodePayoutCorrectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitPayCodeStampController;
@@ -148,11 +147,13 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantPa
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationExecutionController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryPricingSubsidyCorrectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryReconciliationRunExecutionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitValueFlowPayoutRecoveryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitVoucherDetailPageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitWebhookConnectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\OwnerPartnerApiClientController;
 use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionContextController;
 use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionPageController;
@@ -991,6 +992,10 @@ Route::prefix('x')->middleware([
             'funding/reconciliations/{reconciliationRequest:reference}/approve',
             CockpitFundingReconciliationApprovalController::class,
         )->name('x-change.cockpit.funding.reconciliations.approve');
+        Route::post(
+            'funding/treasury/pricing-subsidy-corrections',
+            CockpitTreasuryPricingSubsidyCorrectionController::class,
+        )->name('x-change.cockpit.funding.treasury.pricing-subsidy-corrections.store');
         Route::post('quick-generate/diagnostics', CockpitIssuanceDiagnosticController::class)->middleware('throttle:12,1,issuance-diagnostics:')->name('x-change.cockpit.quick-generate.diagnostics');
         Route::get('quick-generate', CockpitQuickGeneratePageController::class)->name('x-change.cockpit.quick-generate');
         Route::post('quick-generate/interpret', CockpitQuickGenerateInterpretController::class)
