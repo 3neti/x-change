@@ -93,7 +93,7 @@ it('requires distinct, current Treasury grants scoped to the exact correction be
     }
 });
 
-it('posts one authorized 450-centavo correction using the real wallet runtime', function (): void {
+it('posts one authorized 450-centavo correction using the real wallet runtime', function (bool $singleOperator): void {
     Http::preventStrayRequests();
     $system = enableNetbankTreasuryForTests();
     $executor = User::query()->create(['name' => 'Executor', 'email' => 'executor@example.test', 'password' => 'password']);
@@ -158,10 +158,15 @@ it('posts one authorized 450-centavo correction using the real wallet runtime', 
     ];
     $scope = 'pricing-subsidy:'.hash('sha256', json_encode(array_values($input), JSON_THROW_ON_ERROR));
 
-    foreach ([
-        TreasuryOperatorCapability::ApproveReconciliation->value => $approver,
-        TreasuryOperatorCapability::ExecuteReconciliation->value => $executor,
-    ] as $capability => $operator) {
+    $capability = $singleOperator
+        ? TreasuryOperatorCapability::ExecuteSingleOperatorPricingSubsidy
+        : TreasuryOperatorCapability::ExecuteReconciliation;
+    $operators = [$capability->value => $executor];
+    if (! $singleOperator) {
+        $operators[TreasuryOperatorCapability::ApproveReconciliation->value] = $approver;
+    }
+
+    foreach ($operators as $capability => $operator) {
         $this->artisan('x-change:treasury:authorize-operator', [
             'operator' => $operator->email,
             '--column' => 'email',
@@ -173,6 +178,21 @@ it('posts one authorized 450-centavo correction using the real wallet runtime', 
     $transactionCount = Transaction::query()->count();
     $inventoryCount = DB::table('treasury_inventory_operations')->count();
     $uri = route('x-change.cockpit.funding.treasury.pricing-subsidy-corrections.store');
+    $authorizationReference = $scope;
+    if ($singleOperator) {
+        $this->actingAs($executor)->postJson($uri, $input)->assertForbidden();
+        config()->set('x-change.treasury.single_operator_pricing_subsidy_scope', $scope);
+        $this->postJson($uri, [...$input, 'allocation_id' => $allocation->id + 1])->assertForbidden();
+        $this->actingAs($approver)->postJson($uri, $input)->assertForbidden();
+        $grant = TreasuryOperatorAuthorization::query()->sole();
+        $grant->update(['revoked_at' => now()]);
+        $this->actingAs($executor)->postJson($uri, $input)->assertForbidden();
+        $grant->update(['revoked_at' => null]);
+        $authorizationReference = $grant->authorization_reference.':grant:'.$grant->getKey()
+            .':operator:'.$executor->getKey();
+        expect(Transaction::query()->count())->toBe($transactionCount);
+    }
+
     $reference = "reset:netbank-primary:pricing-subsidy:{$recognition->id}:450";
     expect($revenueLedger->fresh()->getRawOriginal('balance'))->toEqual(1115_60);
     $first = $this->actingAs($executor)->postJson($uri, $input)->assertOk()->assertExactJson([
@@ -186,9 +206,9 @@ it('posts one authorized 450-centavo correction using the real wallet runtime', 
     expect($revenueLedger->refresh()->getRawOriginal('balance'))->toEqual(1111_10)
         ->and(Wallet::query()->findOrFail($client->internal_ledger_id)->getRawOriginal('balance'))->toEqual(450)
         ->and($correction->source_position_id)->toBe($revenue->id)
-        ->and($correction->metadata['authorization_reference'])->toBe($scope)
+        ->and($correction->metadata['authorization_reference'])->toBe($authorizationReference)
         ->and($correction->metadata['provider_inventory_changed'])->toBeFalse()
         ->and(Transaction::query()->count())->toBe($transactionCount + 1)
         ->and(DB::table('treasury_inventory_operations')->count())->toBe($inventoryCount);
     Http::assertNothingSent();
-});
+})->with(['two operators' => [false], 'single scoped operator' => [true]]);

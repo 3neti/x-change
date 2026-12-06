@@ -18,6 +18,7 @@ enum TreasuryOperatorCapability: string
     case RequestReconciliation = 'treasury.reconciliation.request';
     case ApproveReconciliation = 'treasury.reconciliation.approve';
     case ExecuteReconciliation = 'treasury.reconciliation.execute';
+    case ExecuteSingleOperatorPricingSubsidy = 'treasury.pricing_subsidy.single_operator.execute';
     case ViewFundingBindings = 'treasury.funding_bindings.view';
     case RequestFundingBindings = 'treasury.funding_bindings.request';
     case ApproveFundingBindings = 'treasury.funding_bindings.approve';

@@ -1090,6 +1090,7 @@ return [
     ],
 
     'treasury' => [
+        'single_operator_pricing_subsidy_scope' => env('XCHANGE_TREASURY_SINGLE_OPERATOR_PRICING_SUBSIDY_SCOPE'),
         'legal_entity_reference' => env('XCHANGE_TREASURY_LEGAL_ENTITY_REFERENCE'),
         'principal_reference' => env('XCHANGE_TREASURY_SYSTEM_PRINCIPAL_REFERENCE', 'principal:system'),
         'system_mandate_reference' => env('XCHANGE_TREASURY_SYSTEM_MANDATE_REFERENCE', 'mandate:system:treasury'),
