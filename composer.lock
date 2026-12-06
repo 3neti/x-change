@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "208bf62faa8b2c243e362c6ec7174503",
+    "content-hash": "00c71778527ac07a2a7a4d516c109f06",
     "packages": [
         {
             "name": "3neti/cash",
@@ -1491,16 +1491,16 @@
         },
         {
             "name": "3neti/wallet",
-            "version": "v2.1.1",
+            "version": "v2.1.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/wallet.git",
-                "reference": "8f1387df0906058edf299f21a91e7ed6953f9a48"
+                "reference": "a6f90c1211425f3331a81ad2415becac8c1425b5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/wallet/zipball/8f1387df0906058edf299f21a91e7ed6953f9a48",
-                "reference": "8f1387df0906058edf299f21a91e7ed6953f9a48",
+                "url": "https://api.github.com/repos/3neti/wallet/zipball/a6f90c1211425f3331a81ad2415becac8c1425b5",
+                "reference": "a6f90c1211425f3331a81ad2415becac8c1425b5",
                 "shasum": ""
             },
             "require": {
@@ -1542,9 +1542,9 @@
             "description": "Custom wallet for X-Change",
             "support": {
                 "issues": "https://github.com/3neti/wallet/issues",
-                "source": "https://github.com/3neti/wallet/tree/v2.1.1"
+                "source": "https://github.com/3neti/wallet/tree/v2.1.2"
             },
-            "time": "2026-10-20T11:59:55+00:00"
+            "time": "2026-12-06T11:13:58+00:00"
         },
         {
             "name": "3neti/x-action",
