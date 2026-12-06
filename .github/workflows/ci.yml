@@ -81,6 +81,13 @@ jobs:
       - name: Verify serial installer preflight
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: composer test -- tests/Feature/Console/TreasuryInstallerLivePreflightTest.php --group=installer-preflight-serial --compact --log-junit reports/php-serial.xml
+      - name: Verify authorized subsidy posting against wallet PR 1
+        env:
+          XCHANGE_REQUIRE_WALLET_SUBSIDY_RUNTIME: '1'
+        run: |
+          composer config repositories.wallet-subsidy-review vcs https://github.com/3neti/wallet.git
+          composer require --no-interaction --prefer-dist --no-progress "3neti/wallet:dev-codex/audited-product-revenue-subsidy-correction#98fa3af5f296e80dca68bdffdd89bf7d605bf1ac as 2.1.1"
+          composer test -- tests/Feature/Cockpit/TreasuryPricingSubsidyCorrectionTest.php --compact
       - uses: actions/upload-artifact@v4
         if: always()
         with:

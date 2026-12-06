@@ -95,6 +95,10 @@ it('requires distinct, current Treasury grants scoped to the exact correction be
 
 it('posts one authorized 450-centavo correction using the real wallet runtime', function (): void {
     if (! method_exists(BavixTreasuryPositionOperationRuntime::class, 'correctPricingSubsidy')) {
+        if (getenv('XCHANGE_REQUIRE_WALLET_SUBSIDY_RUNTIME') === '1') {
+            $this->fail('The required wallet pricing subsidy correction runtime is missing.');
+        }
+
         $this->markTestSkipped('Requires the wallet pricing subsidy correction runtime.');
     }
 
