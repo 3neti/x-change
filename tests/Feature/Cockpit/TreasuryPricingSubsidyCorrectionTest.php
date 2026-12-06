@@ -2,8 +2,21 @@
 
 declare(strict_types=1);
 
+use Bavix\Wallet\Models\Transaction;
+use Bavix\Wallet\Models\Wallet;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use LBHurtado\Wallet\Treasury\Adapters\Bavix\BavixTreasuryPositionOperationRuntime;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionProvisioningContract;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionAllocationData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDefinitionData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDerecognitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionRecognitionData;
+use LBHurtado\Wallet\Treasury\Enums\TreasuryCustodyMode;
+use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
 use LBHurtado\XChange\Services\Treasury\TreasuryOperatorAuthority;
@@ -78,4 +91,108 @@ it('requires distinct, current Treasury grants scoped to the exact correction be
                 'currency' => 'PHP',
             ]);
     }
+});
+
+it('posts one authorized 450-centavo correction using the real wallet runtime', function (): void {
+    if (! method_exists(BavixTreasuryPositionOperationRuntime::class, 'correctPricingSubsidy')) {
+        $this->markTestSkipped('Requires the wallet pricing subsidy correction runtime.');
+    }
+
+    Http::preventStrayRequests();
+    $system = enableNetbankTreasuryForTests();
+    $executor = User::query()->create(['name' => 'Executor', 'email' => 'executor@example.test', 'password' => 'password']);
+    $approver = User::query()->create(['name' => 'Approver', 'email' => 'approver@example.test', 'password' => 'password']);
+    $provision = function (User $principal, TreasuryPositionPurpose $purpose): TreasuryPosition {
+        $reference = 'subsidy-fixture:'.$purpose->value;
+        app(TreasuryPositionProvisioningContract::class)->provision($principal, new TreasuryPositionDefinitionData(
+            positionReference: $reference,
+            principalReference: 'principal:user:'.$principal->getKey(),
+            mandateReference: 'mandate:'.$reference,
+            settlementResourceReference: 'resource:netbank:subsidy-fixture:php',
+            settlementResourceType: 'provider_deposit_account',
+            provider: 'netbank',
+            connectionReference: 'netbank-primary',
+            currency: 'PHP',
+            decimalPlaces: 2,
+            purpose: $purpose,
+            custodyMode: TreasuryCustodyMode::ProviderProjection,
+            legalProfile: 'treasury-settlement-ph-v1',
+            legalProfileVersion: '2026-07-24.1',
+            idempotencyKey: 'register:'.$reference,
+            reconciliationReference: 'reconciliation:subsidy-fixture',
+        ));
+
+        return TreasuryPosition::query()->where('position_reference', $reference)->sole();
+    };
+    $clearing = $provision($system, TreasuryPositionPurpose::TreasuryClearing);
+    $revenue = $provision($system, TreasuryPositionPurpose::ProductRevenue);
+    $client = $provision($executor, TreasuryPositionPurpose::ClientFunds);
+    $revenueLedger = Wallet::query()->findOrFail($revenue->internal_ledger_id);
+    DB::transaction(fn () => $revenueLedger->deposit(1115_60));
+
+    $runtime = app(TreasuryPositionOperationContract::class);
+    expect($runtime)->toBeInstanceOf(BavixTreasuryPositionOperationRuntime::class);
+    $evidence = ['funding_order_reference' => 'subsidy-fixture', 'approved_by' => 'historical-fixture-operator'];
+    $runtime->recognize(new TreasuryPositionRecognitionData(
+        operationReference: 'recognize:subsidy-fixture',
+        destinationPositionReference: $clearing->position_reference,
+        amountMinor: 450,
+        currency: 'PHP',
+        idempotencyKey: 'recognize:subsidy-fixture',
+        externalReference: 'virtual-loss:public-auto-generate:subsidy-fixture',
+        metadata: $evidence,
+    ));
+    $runtime->allocate(new TreasuryPositionAllocationData(
+        operationReference: 'allocate:subsidy-fixture',
+        sourcePositionReference: $clearing->position_reference,
+        destinationPositionReference: $client->position_reference,
+        amountMinor: 450,
+        currency: 'PHP',
+        idempotencyKey: 'allocate:subsidy-fixture',
+        externalReference: 'recognize:subsidy-fixture',
+        metadata: $evidence,
+    ));
+
+    $recognition = TreasuryPositionOperation::query()->where('operation_reference', 'recognize:subsidy-fixture')->sole();
+    $allocation = TreasuryPositionOperation::query()->where('operation_reference', 'allocate:subsidy-fixture')->sole();
+    $input = [
+        'source_position_reference' => $revenue->position_reference,
+        'recognition_id' => $recognition->id,
+        'allocation_id' => $allocation->id,
+    ];
+    $scope = 'pricing-subsidy:'.hash('sha256', json_encode(array_values($input), JSON_THROW_ON_ERROR));
+
+    foreach ([
+        TreasuryOperatorCapability::ApproveReconciliation->value => $approver,
+        TreasuryOperatorCapability::ExecuteReconciliation->value => $executor,
+    ] as $capability => $operator) {
+        $this->artisan('x-change:treasury:authorize-operator', [
+            'operator' => $operator->email,
+            '--column' => 'email',
+            '--capability' => [$capability],
+            '--authorization-reference' => $scope,
+        ])->assertSuccessful();
+    }
+
+    $transactionCount = Transaction::query()->count();
+    $inventoryCount = DB::table('treasury_inventory_operations')->count();
+    $uri = route('x-change.cockpit.funding.treasury.pricing-subsidy-corrections.store');
+    $reference = "reset:netbank-primary:pricing-subsidy:{$recognition->id}:450";
+    expect($revenueLedger->fresh()->getRawOriginal('balance'))->toEqual(1115_60);
+    $first = $this->actingAs($executor)->postJson($uri, $input)->assertOk()->assertExactJson([
+        'operation_reference' => $reference,
+        'amount_minor' => 450,
+        'currency' => 'PHP',
+    ]);
+    $this->postJson($uri, $input)->assertOk()->assertExactJson($first->json());
+
+    $correction = TreasuryPositionOperation::query()->where('operation_reference', $reference)->sole();
+    expect($revenueLedger->refresh()->getRawOriginal('balance'))->toEqual(1111_10)
+        ->and(Wallet::query()->findOrFail($client->internal_ledger_id)->getRawOriginal('balance'))->toEqual(450)
+        ->and($correction->source_position_id)->toBe($revenue->id)
+        ->and($correction->metadata['authorization_reference'])->toBe($scope)
+        ->and($correction->metadata['provider_inventory_changed'])->toBeFalse()
+        ->and(Transaction::query()->count())->toBe($transactionCount + 1)
+        ->and(DB::table('treasury_inventory_operations')->count())->toBe($inventoryCount);
+    Http::assertNothingSent();
 });
