@@ -22,6 +22,7 @@ use LBHurtado\Voucher\Enums\RiderStampTheme;
 use LBHurtado\XChange\Enums\CockpitPayeeKind;
 use LBHurtado\XChange\Http\Requests\Concerns\SanitizesRiderSplashHtml;
 use LBHurtado\XChange\Http\Requests\Concerns\ValidatesCockpitPayeePolicy;
+use LBHurtado\XChange\Http\Requests\Concerns\ValidatesExecutionEvents;
 use LBHurtado\XChange\Http\Requests\Concerns\ValidatesMinimumWithdrawalPolicy;
 use LBHurtado\XChange\Services\RiderStampDesignRegistry;
 use Propaganistas\LaravelPhone\Rules\Phone;
@@ -30,6 +31,7 @@ class GeneratePayCodeRequest extends FormRequest
 {
     use SanitizesRiderSplashHtml;
     use ValidatesCockpitPayeePolicy;
+    use ValidatesExecutionEvents;
     use ValidatesMinimumWithdrawalPolicy {
         after as minimumWithdrawalPolicyValidators;
     }
@@ -278,18 +280,7 @@ class GeneratePayCodeRequest extends FormRequest
             'execution.value_flow.source' => ['sometimes', 'string', 'max:200'],
             'execution.value_flow.destination' => ['sometimes', 'string', 'max:200'],
             'execution.events' => ['nullable', 'array'],
-            ...$this->executableEventRules(),
-            'execution.events.subscriptions' => ['prohibited_unless:execution.schema,voucher.execution.v2', 'nullable', 'array', 'max:32'],
-            'execution.events.subscriptions.*' => ['array:event,delivery'],
-            'execution.events.subscriptions.*.event' => ['required', 'string', 'max:120'],
-            'execution.events.subscriptions.*.delivery' => ['required', 'array'],
-            'execution.events.subscriptions.*.delivery.method' => ['required', 'string', 'in:POST,GET,PUT,PATCH'],
-            'execution.events.subscriptions.*.delivery.connection' => ['required', 'string', 'max:120'],
-            'execution.events.subscriptions.*.delivery.path' => ['nullable', 'string', 'starts_with:/', 'max:500'],
-            'execution.events.subscriptions.*.delivery.headers' => ['nullable', 'array'],
-            'execution.events.subscriptions.*.delivery.headers.*' => ['string', 'max:200'],
-            'execution.events.subscriptions.*.delivery.payload' => ['nullable', 'array', 'max:32'],
-            'execution.events.subscriptions.*.delivery.payload.*' => ['string', 'max:200'],
+            ...$this->executionEventRules(),
             'presentation' => ['nullable', 'array:stamp,share'],
             'presentation.stamp' => ['nullable', 'array:design_id,design_version,show_logo,show_tagline,claim_marker'],
             'presentation.stamp.design_id' => ['required_with:presentation.stamp', 'string', 'max:80'],
@@ -473,26 +464,6 @@ class GeneratePayCodeRequest extends FormRequest
             ->filter(static fn (mixed $key): bool => is_string($key) && $key !== '')
             ->values()
             ->all();
-    }
-
-    /** @return array<string, array<int, string>> */
-    private function executableEventRules(): array
-    {
-        $rules = [];
-        foreach (array_keys((array) $this->input('execution.events', [])) as $key) {
-            if ($key === 'subscriptions') {
-                continue;
-            }
-            $path = 'execution.events.'.str_replace('.', '\\.', (string) $key);
-            $rules[$path] = ['array:actor,requires,surface,authentication'];
-            $rules[$path.'.actor'] = ['required', 'string', 'max:120'];
-            $rules[$path.'.requires'] = ['nullable', 'array'];
-            $rules[$path.'.requires.*'] = ['string', 'max:120'];
-            $rules[$path.'.surface'] = ['nullable', 'string', 'max:120'];
-            $rules[$path.'.authentication'] = ['nullable', 'string', 'max:120'];
-        }
-
-        return $rules;
     }
 
     private function isPayable(): bool

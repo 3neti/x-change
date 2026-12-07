@@ -85,7 +85,7 @@ it('issues a payable QR and settles delayed provider evidence exactly once', fun
     $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
     $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
-    [$issuer] = partnerApiIssuer(['pay-codes:issue', 'pay-codes:pay', 'pay-codes:read']);
+    [$issuer] = partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue', 'pay-codes:pay', 'pay-codes:read']);
     WebhookConnection::query()->create([
         'owner_type' => $issuer->getMorphClass(), 'owner_id' => (string) $issuer->getKey(),
         'key' => 'payment-demo', 'name' => 'Payment demo', 'base_url' => 'https://receiver.example.invalid',
@@ -100,6 +100,7 @@ it('issues a payable QR and settles delayed provider evidence exactly once', fun
             'external_reference' => '{{external_reference}}', 'amount_minor' => '{{amount_minor}}', 'currency' => '{{currency}}',
         ]],
     ]]]];
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertOk();
     $issueHeaders = ['Idempotency-Key' => 'journey-issuance'];
     $issue = $this->postJson('/api/partner/v1/pay-codes', $payload, $issueHeaders)->assertCreated();
     $code = $issue->json('data.code');
@@ -146,6 +147,30 @@ it('issues a payable QR and settles delayed provider evidence exactly once', fun
         ->assertJsonPath('data.collection.is_fully_collected', true)
         ->assertJsonPath('data.receipt.amount_paid_minor', 10000);
 });
+
+it('preserves executable event and subscription validation for estimates and issuance', function (string $path): void {
+    partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue']);
+    $payload = partnerApiPayCodePayload();
+    $payload['execution'] = ['schema' => 'voucher.execution.v2', 'events' => [
+        'claim.confirmed' => ['requires' => ['otp']],
+        'subscriptions' => [[
+            'event' => 'payment.collected',
+            'delivery' => ['method' => 'DELETE', 'connection' => 'payment-demo'],
+        ]],
+    ]];
+
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-event-rules'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['execution.events.claim.confirmed.actor', 'execution.events.subscriptions.0.delivery.method']);
+
+    $payload['execution']['events'] = ['subscriptions' => [[
+        'event' => 'payment.collected',
+        'delivery' => ['method' => 'POST', 'connection' => 'payment-demo'],
+    ]]];
+    unset($payload['execution']['schema']);
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'invalid-subscription-schema'])
+        ->assertUnprocessable()->assertJsonValidationErrors('execution.events.subscriptions');
+})->with(['/api/partner/v1/pay-code-estimates', '/api/partner/v1/pay-codes']);
 
 it('rejects invalid monetary values without an internal error', function (string $path): void {
     partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue']);
