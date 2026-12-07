@@ -6,21 +6,32 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Laravel\Passport\Client;
 use Laravel\Passport\Passport;
+use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
+use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\PartnerApi\CreateOwnerPartnerApiClient;
 use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
+use LBHurtado\XChange\Actions\Payment\VerifyPaymentAttempt;
 use LBHurtado\XChange\Data\DebitData;
 use LBHurtado\XChange\Data\IssuerData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
 use LBHurtado\XChange\Data\PayCodeLinksData;
 use LBHurtado\XChange\Data\PricingEstimateData;
+use LBHurtado\XChange\Enums\PaymentAttemptStatus;
+use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PartnerApiOperation;
+use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Models\VoucherClaim;
+use LBHurtado\XChange\Models\VoucherCollection;
+use LBHurtado\XChange\Models\VoucherEventDelivery;
+use LBHurtado\XChange\Models\WebhookConnection;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
+use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 
 function partnerApiIssuer(array $scopes, array $mandate = []): array
@@ -61,6 +72,80 @@ function partnerApiPayCodePayload(float $amount = 100.00): array
 
     return $payload;
 }
+
+it('issues a payable QR and settles delayed provider evidence exactly once', function (): void {
+    Http::preventStrayRequests();
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    config()->set('x-change.payment.attempts.enabled', true);
+    config()->set('x-change.payment.attempts.provider', 'netbank');
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:partner-qr-test');
+    $adapter = new FakeFundingProviderAdapter;
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+    [$issuer] = partnerApiIssuer(['pay-codes:issue', 'pay-codes:pay', 'pay-codes:read']);
+    WebhookConnection::query()->create([
+        'owner_type' => $issuer->getMorphClass(), 'owner_id' => (string) $issuer->getKey(),
+        'key' => 'payment-demo', 'name' => 'Payment demo', 'base_url' => 'https://receiver.example.invalid',
+        'status' => 'active', 'auth_type' => 'hmac_sha256', 'secret' => str_repeat('s', 32),
+        'supported_events' => ['payment.collected'], 'supported_methods' => ['POST'], 'default_headers' => [], 'configuration_version' => 1,
+    ]);
+    $payload = partnerApiPayCodePayload(0.0);
+    $payload['voucher_type'] = 'payable';
+    $payload['target_amount'] = 100;
+    $payload['execution'] = ['schema' => 'voucher.execution.v2', 'events' => ['subscriptions' => [[
+        'event' => 'payment.collected', 'delivery' => ['method' => 'POST', 'connection' => 'payment-demo', 'path' => '/payment', 'payload' => [
+            'external_reference' => '{{external_reference}}', 'amount_minor' => '{{amount_minor}}', 'currency' => '{{currency}}',
+        ]],
+    ]]]];
+    $issueHeaders = ['Idempotency-Key' => 'journey-issuance'];
+    $issue = $this->postJson('/api/partner/v1/pay-codes', $payload, $issueHeaders)->assertCreated();
+    $code = $issue->json('data.code');
+    $this->postJson('/api/partner/v1/pay-codes', $payload, $issueHeaders)->assertOk()->assertJsonPath('data.code', $code);
+    $qrHeaders = ['Idempotency-Key' => 'journey-qr'];
+    $qr = $this->postJson("/api/partner/v1/pay-codes/{$code}/payment-attempts", [], $qrHeaders)->assertCreated();
+    $qr->assertJsonStructure(['data' => ['attempt' => ['reference', 'qr_code' => ['base64_payload']]]]);
+    $this->postJson("/api/partner/v1/pay-codes/{$code}/payment-attempts", [], $qrHeaders)->assertOk()->assertJsonPath('meta.idempotency.replayed', true);
+    $attempt = PaymentAttempt::query()->sole();
+    $attemptUrl = "/api/partner/v1/pay-codes/{$code}/payment-attempts/{$attempt->reference}";
+    $verify = app(VerifyPaymentAttempt::class);
+    $adapter->fundingVerificationResolver = fn () => throw new ProviderFundingNotObserved;
+    $verify->handle($attempt, PaymentVerificationTrigger::Schedule);
+    expect($attempt->fresh()->status)->toBe(PaymentAttemptStatus::AwaitingPayment)
+        ->and(VoucherCollection::query()->count())->toBe(0);
+    $this->getJson($attemptUrl)->assertOk()->assertJsonPath('data.state', 'awaiting_payment');
+    $this->getJson("/api/partner/v1/pay-codes/OTHER/payment-attempts/{$attempt->reference}")->assertNotFound();
+    $this->getJson("/api/partner/v1/pay-codes/{$code}")->assertOk()
+        ->assertJsonPath('data.consumer_status', 'processing')
+        ->assertJsonPath('data.collection.is_fully_collected', false);
+    $adapter->fundingVerificationResolver = null;
+    $adapter->fundingObservation = new ProviderFundingObservationData(
+        provider: $attempt->provider_code, providerTransactionId: 'partner-journey-payment',
+        grossAmountMinor: $attempt->expected_amount_minor, feeAmountMinor: 0, netAmountMinor: $attempt->expected_amount_minor,
+        currency: $attempt->currency, providerStatus: 'settled', verificationSource: 'fake-authoritative-vca-history',
+        payloadHash: hash('sha256', 'partner-journey-payment'),
+        fundingAddress: 'sha256:'.hash('sha256', (string) $attempt->funding_address_ciphertext),
+        occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(),
+        metadata: ['destination_verified' => true],
+    );
+    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    expect($attempt->fresh()->status)->toBe(PaymentAttemptStatus::Settled)
+        ->and(VoucherCollection::query()->count())->toBe(1)
+        ->and($adapter->instructionCalls)->toBe(1);
+    $this->getJson($attemptUrl)->assertOk()->assertJsonPath('data.state', 'settled');
+    $delivery = VoucherEventDelivery::query()->sole();
+    expect(json_decode($delivery->body, true))->toMatchArray(['external_reference' => $payload['external_reference'], 'amount_minor' => '10000', 'currency' => 'PHP']);
+    Http::fake(['receiver.example.invalid/*' => Http::response('', 200)]);
+    expect(app(LBHurtado\XChange\Services\Execution\VoucherEventDelivery::class)->deliver($delivery->id))->toBeTrue();
+    Http::assertSent(fn ($request) => $request->header('X-XChange-Signature')[0] === 'sha256='.hash_hmac('sha256', $request->header('X-XChange-Timestamp')[0].'.'.$request->body(), str_repeat('s', 32)));
+    $this->getJson("/api/partner/v1/pay-codes/{$code}")->assertOk()
+        ->assertJsonPath('data.consumer_status', 'paid')
+        ->assertJsonPath('data.collection.is_fully_collected', true)
+        ->assertJsonPath('data.receipt.amount_paid_minor', 10000);
+});
 
 it('rejects invalid monetary values without an internal error', function (string $path): void {
     partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue']);

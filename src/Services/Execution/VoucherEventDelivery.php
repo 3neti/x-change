@@ -46,6 +46,15 @@ final readonly class VoucherEventDelivery
                 app(WebhookConnectionUrlPolicy::class)->validatePath($delivery->path);
                 $url = rtrim($connection->base_url, '/').($delivery->path ?? '');
                 $timestamp = (string) now()->timestamp;
+                $signedPayload = $delivery->body;
+                if ($delivery->method === 'GET') {
+                    $url = explode('#', $url, 2)[0];
+                    $query = http_build_query(json_decode($delivery->body, true, 512, JSON_THROW_ON_ERROR), '', '&', PHP_QUERY_RFC3986);
+                    if ($query !== '') {
+                        $url .= (str_contains($url, '?') ? '&' : '?').$query;
+                    }
+                    $signedPayload = parse_url($url, PHP_URL_QUERY) ?? '';
+                }
                 $headers = array_filter($connection->default_headers ?? [], static fn (mixed $value, string|int $key): bool => strtolower((string) $key) !== 'authorization');
                 $headers = array_merge($headers, [
                     'Accept' => 'application/json',
@@ -55,17 +64,17 @@ final readonly class VoucherEventDelivery
                     'X-XChange-Timestamp' => $timestamp,
                 ]);
                 if ($connection->secret !== null && $connection->auth_type->value === 'hmac_sha256') {
-                    $headers['X-XChange-Signature'] = 'sha256='.hash_hmac('sha256', $timestamp.'.'.$delivery->body, $connection->secret);
+                    $headers['X-XChange-Signature'] = 'sha256='.hash_hmac('sha256', $timestamp.'.'.$signedPayload, $connection->secret);
                 } elseif ($connection->secret !== null && $connection->auth_type->value === 'bearer') {
                     $headers['Authorization'] = 'Bearer '.$connection->secret;
                 }
 
                 $request = Http::withoutRedirecting()->connectTimeout(3)->timeout(10)->withHeaders($headers);
                 $response = match ($delivery->method) {
-                    'GET' => $request->get($url, json_decode($delivery->body, true, 512, JSON_THROW_ON_ERROR)),
-                    'PUT' => $request->put($url, json_decode($delivery->body, true, 512, JSON_THROW_ON_ERROR)),
-                    'PATCH' => $request->patch($url, json_decode($delivery->body, true, 512, JSON_THROW_ON_ERROR)),
-                    default => $request->post($url, json_decode($delivery->body, true, 512, JSON_THROW_ON_ERROR)),
+                    'GET' => $request->get($url),
+                    'PUT' => $request->withBody($delivery->body, 'application/json')->put($url),
+                    'PATCH' => $request->withBody($delivery->body, 'application/json')->patch($url),
+                    default => $request->withBody($delivery->body, 'application/json')->post($url),
                 };
                 $status = $response->status();
                 $success = in_array($status, [200, 202, 204], true);

@@ -116,6 +116,8 @@ Cache the returned token only until `expires_in`; request a new token after expi
 | `POST /api/partner/v1/pay-code-estimates` | `pay-codes:estimate` | No |
 | `POST /api/partner/v1/pay-codes` | `pay-codes:issue` | Yes |
 | `GET /api/partner/v1/pay-codes/{code}` | `pay-codes:read` | No |
+| `POST /api/partner/v1/pay-codes/{code}/payment-attempts` | `pay-codes:pay` | Yes |
+| `GET /api/partner/v1/pay-codes/{code}/payment-attempts/{reference}` | `pay-codes:read` | No |
 | `POST /api/partner/v1/pay-codes/{code}/cancellation` | `pay-codes:cancel` | Yes |
 | `GET /api/partner/v1/pay-codes/by-reference/{externalReference}` | `pay-codes:read` | No |
 | `POST /api/partner/v1/account-funded-orders` | `funded-orders:create` **and** `pay-codes:issue` | Yes |
@@ -123,6 +125,8 @@ Cache the returned token only until `expires_in`; request a new token after expi
 | `GET /api/partner/v1/funded-orders/{reference}` | `funded-orders:read` | No |
 
 All Partner calls use `Authorization: Bearer <access token>` and `Accept: application/json`. JSON requests use `Content-Type: application/json`. Issuance and both funded-order creation routes require an `Idempotency-Key`; direct issuance and account-funded orders also require an `external_reference`. The reference is unique within the client. An account-funded order supports one Pay Code per order.
+
+For a customer payment, issue a payable Pay Code, then create its QR with `POST /pay-codes/{code}/payment-attempts` and a separate stable `Idempotency-Key`. The response includes the attempt reference and QR data when available; an identical replay returns the original response. Poll the attempt status endpoint for that reference. `settled` means collection completed; `verified_settlement_pending` and `review_required` require recovery, and `credited_to_client_funds` does not mean the Pay Code was paid. No other state proves that a payment did not occur. Do not create a new sale merely because a check is delayed. The endpoint reads persisted state; background verification remains responsible for checking the provider. See `bpls-qrph-integration-guide.md` for request examples.
 
 ### Three account-backed issuance journeys
 
@@ -212,6 +216,15 @@ The report schema is `x-change.partner-api-lifecycle-run.v1` and declares that t
 
 The Postman collection contains placeholders only. Store real credentials in a private environment.
 
-## Not exposed
+## Payment notifications and API boundaries
 
-The Partner API intentionally excludes wallet ledgers, raw voucher instructions, claim evidence, settlement envelopes, reconciliation controls, users/KYC lookup, event payloads, webhooks, dashboards, scenario administration, and operator/Treasury mutations. These remain internal, recipient-facing, or provider-facing surfaces.
+The Partner API supports sanitized Pay Code and collection reads, including a receipt after full collection. It does not expose raw provider evidence or a wallet ledger through those reads. Partner requests may include supported voucher instructions; this does not make the raw stored instruction, claimant evidence, or unrestricted voucher lifecycle available through the API.
+
+X-Change also has two distinct, optional outgoing payment notification mechanisms:
+
+- **Partner payment events:** When enabled and a successful positive collection has exactly one active Partner-client reference binding, X-Change records a `payment.collected.v1` event. Its JSON body contains `event_id`, `occurred_at`, `partner_reference`, `external_reference`, `pay_code`, `collection_id`, `amount_minor`, and `currency`. The receiver is configured by the deployment operator for that Partner client; it is not selected by the API caller. This mechanism is disabled by default.
+- **Account-scoped voucher events:** An issuer can configure an account-owned connection and declare a `payment.collected` subscription in supported voucher execution instructions. Connection management uses authenticated Cockpit routes, not Partner API management endpoints. See [Account-Scoped Webhook Connections and Voucher Event Delivery](../architecture/ACCOUNT_SCOPED_WEBHOOK_CONNECTIONS.md) for its payload templates, permissions, and delivery behavior. This mechanism is separate from the Partner payment-event receiver and from `feedback.webhook`.
+
+For Partner payment events, delivery is asynchronous through a durable outbox and queue. The receiving endpoint must be an operator-approved public HTTPS host with a dedicated secret. X-Change sends `X-XChange-Timestamp` and `X-XChange-Signature`; the signature is `sha256=` followed by the HMAC-SHA256 of the timestamp, a literal `.`, and the exact request body. For GET delivery, use the raw URL query string without the `?` instead of a body, preserving its original encoding and order. Verify the signature using the configured secret, enforce an appropriate timestamp window, and deduplicate by `event_id` before acting. Delivery accepts HTTP 200 or 202, retries with bounded backoff, and can ultimately fail; configure monitoring and recovery. The same event may be delivered more than once. A successful collection event is not proof that a physical device dispensed goods.
+
+Provider-facing inbound webhooks, operator reconciliation and Treasury mutations, wallet ledgers, claim evidence, users/KYC lookup, settlement-envelope administration, dashboards, and scenario administration are not Partner API operations. An outgoing event is a notification, not a general event-log or webhook-management API. Check the deployment's enabled features and receiver configuration before relying on notifications.

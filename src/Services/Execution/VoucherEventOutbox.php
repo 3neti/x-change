@@ -85,7 +85,7 @@ final readonly class VoucherEventOutbox
         $values = [
             'event_id' => $eventId,
             'event_type' => $event,
-            'external_reference' => (string) data_get($voucher->metadata, 'custom.external_reference', ''),
+            'external_reference' => (string) data_get($voucher->metadata, 'instructions.metadata.custom.external_reference', data_get($voucher->metadata, 'custom.external_reference', '')),
             'pay_code' => (string) $voucher->code,
             'amount_minor' => (string) $collection->collected_amount_minor,
             'currency' => strtoupper((string) $collection->currency),

@@ -97,6 +97,16 @@
         }
       }
     },
+    "/pay-codes/{code}/payment-attempts/{reference}": {
+      "get": {
+        "operationId": "showPartnerPaymentAttempt",
+        "summary": "Read the status of an owned payment attempt",
+        "description": "Read-only status; a non-settled state does not prove no payment occurred. Settled means collection completed; credited_to_client_funds requires recovery rather than dispensing.",
+        "security": [{"partnerOAuth": ["pay-codes:read"]}],
+        "parameters": [{"$ref": "#/components/parameters/PayCode"}, {"name": "reference", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Payment attempt status", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "required": ["schema", "code", "reference", "state", "amount_minor", "currency"], "properties": {"schema": {"const": "x-change.partner-payment-attempt-status.v1"}, "code": {"type": "string"}, "reference": {"type": "string"}, "state": {"type": "string", "enum": ["preparing", "awaiting_payment", "checking", "verified_settlement_pending", "settled", "credited_to_client_funds", "review_required", "expired", "cancelled"]}, "amount_minor": {"type": "integer"}, "currency": {"type": "string"}, "expires_at": {"type": ["string", "null"], "format": "date-time"}, "last_checked_at": {"type": ["string", "null"], "format": "date-time"}}}}}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Unknown or not owned"}}
+      }
+    },
     "/pay-codes/{code}/cancellation": {
       "post": {
         "operationId": "cancelPartnerPayCode",

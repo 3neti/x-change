@@ -278,13 +278,8 @@ class GeneratePayCodeRequest extends FormRequest
             'execution.value_flow.source' => ['sometimes', 'string', 'max:200'],
             'execution.value_flow.destination' => ['sometimes', 'string', 'max:200'],
             'execution.events' => ['nullable', 'array'],
-            'execution.events.*' => ['array:actor,requires,surface,authentication'],
-            'execution.events.*.actor' => ['required', 'string', 'max:120'],
-            'execution.events.*.requires' => ['nullable', 'array'],
-            'execution.events.*.requires.*' => ['string', 'max:120'],
-            'execution.events.*.surface' => ['nullable', 'string', 'max:120'],
-            'execution.events.*.authentication' => ['nullable', 'string', 'max:120'],
-            'execution.events.subscriptions' => ['nullable', 'array', 'max:32'],
+            ...$this->executableEventRules(),
+            'execution.events.subscriptions' => ['prohibited_unless:execution.schema,voucher.execution.v2', 'nullable', 'array', 'max:32'],
             'execution.events.subscriptions.*' => ['array:event,delivery'],
             'execution.events.subscriptions.*.event' => ['required', 'string', 'max:120'],
             'execution.events.subscriptions.*.delivery' => ['required', 'array'],
@@ -478,6 +473,26 @@ class GeneratePayCodeRequest extends FormRequest
             ->filter(static fn (mixed $key): bool => is_string($key) && $key !== '')
             ->values()
             ->all();
+    }
+
+    /** @return array<string, array<int, string>> */
+    private function executableEventRules(): array
+    {
+        $rules = [];
+        foreach (array_keys((array) $this->input('execution.events', [])) as $key) {
+            if ($key === 'subscriptions') {
+                continue;
+            }
+            $path = 'execution.events.'.str_replace('.', '\\.', (string) $key);
+            $rules[$path] = ['array:actor,requires,surface,authentication'];
+            $rules[$path.'.actor'] = ['required', 'string', 'max:120'];
+            $rules[$path.'.requires'] = ['nullable', 'array'];
+            $rules[$path.'.requires.*'] = ['string', 'max:120'];
+            $rules[$path.'.surface'] = ['nullable', 'string', 'max:120'];
+            $rules[$path.'.authentication'] = ['nullable', 'string', 'max:120'];
+        }
+
+        return $rules;
     }
 
     private function isPayable(): bool
