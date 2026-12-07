@@ -26,6 +26,25 @@ beforeEach(function (): void {
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
 });
 
+it('exposes safe attempt states only to an authorized owner', function (): void {
+    [$issuer] = partnerPayableGatewayAuthenticate(['pay-codes:pay', 'pay-codes:read']);
+    $voucher = partnerPayableGatewayVoucher($issuer, 'STATUS-OWN');
+    $this->postJson("/api/partner/v1/pay-codes/{$voucher->code}/payment-attempts", [], ['Idempotency-Key' => 'status-qr'])->assertCreated();
+    $attempt = PaymentAttempt::query()->sole();
+    $url = "/api/partner/v1/pay-codes/{$voucher->code}/payment-attempts/{$attempt->reference}";
+    $another = partnerPayableGatewayVoucher($issuer, 'STATUS-OTHER');
+    $this->getJson("/api/partner/v1/pay-codes/{$another->code}/payment-attempts/{$attempt->reference}")->assertNotFound();
+    foreach (['verified' => 'verified_settlement_pending', 'suspense' => 'review_required', 'expired' => 'expired', 'credited_to_client_funds' => 'credited_to_client_funds'] as $status => $expected) {
+        PaymentAttempt::query()->whereKey($attempt->getKey())->update(['status' => $status]);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.state', $expected)->assertJsonMissingPath('data.qr_code');
+    }
+    partnerPayableGatewayAuthenticateExisting($issuer, ['pay-codes:pay']);
+    $this->getJson($url)->assertForbidden();
+    $other = User::query()->create(['name' => 'Other issuer', 'email' => str()->uuid().'@example.test', 'password' => 'password']);
+    partnerPayableGatewayAuthenticateExisting($other, ['pay-codes:read']);
+    $this->getJson($url)->assertNotFound();
+});
+
 it('creates payable payment instructions once and replays a durable response', function (): void {
     [$issuer] = partnerPayableGatewayAuthenticate(['pay-codes:pay']);
     $voucher = partnerPayableGatewayVoucher($issuer, 'GATE-PAY');

@@ -96,8 +96,14 @@ class VoucherIssuancePayloadNormalizer
                 throw ValidationException::withMessages(['pricing.fee_bearer' => 'Only the issuer can pay fees for this voucher type.']);
             }
         }
-        if (data_get($input, 'execution.schema') === 'voucher.execution.v2' && ! empty(data_get($input, 'execution.events'))) {
-            $this->assertSupportedV2Events($input);
+        $executableEvents = data_get($input, 'execution.events');
+        if (is_array($executableEvents)) {
+            unset($executableEvents['subscriptions']);
+        }
+        if (data_get($input, 'execution.schema') === 'voucher.execution.v2' && ! empty($executableEvents)) {
+            $guardInput = $input;
+            data_set($guardInput, 'execution.events', $executableEvents);
+            $this->assertSupportedV2Events($guardInput);
             if (data_get($input, 'voucher_type') === 'settlement') {
                 data_set($input, 'metadata.flow_type', 'settlement');
             }

@@ -104,6 +104,45 @@ it('delivers a signed post request and keeps replay idempotent', function (): vo
         && str_starts_with((string) ($request->header('X-XChange-Signature')[0] ?? ''), 'sha256='));
 });
 
+it('signs the exact bytes sent when a notification contains a slash', function (): void {
+    Http::fake(['receiver.example.invalid/*' => Http::response('', 200)]);
+    [, , , $collection] = executionEventFixture();
+    app(VoucherEventOutbox::class)->record($collection);
+    $delivery = LBHurtado\XChange\Models\VoucherEventDelivery::query()->sole();
+    $delivery->update(['body' => '{"type":"payment.collected","value":"sale/1"}']);
+
+    expect(app(VoucherEventDelivery::class)->deliver($delivery->id))->toBeTrue();
+    Http::assertSent(function ($request): bool {
+        $timestamp = $request->header('X-XChange-Timestamp')[0];
+
+        return $request->header('X-XChange-Signature')[0] === 'sha256='.hash_hmac('sha256', $timestamp.'.'.$request->body(), str_repeat('s', 32));
+    });
+});
+
+it('signs the exact query sent with a get notification', function (): void {
+    Http::fake(['receiver.example.invalid/*' => Http::response('', 200)]);
+    [, , , $collection] = executionEventFixture();
+    app(VoucherEventOutbox::class)->record($collection);
+    $delivery = LBHurtado\XChange\Models\VoucherEventDelivery::query()->sole();
+    $delivery->update([
+        'method' => 'GET',
+        'path' => '/x-change/payment-events?source=partner',
+        'body' => '{"type":"payment.collected","value":"sale/1 & café"}',
+    ]);
+
+    expect(app(VoucherEventDelivery::class)->deliver($delivery->id))->toBeTrue();
+    Http::assertSent(function ($request): bool {
+        $timestamp = $request->header('X-XChange-Timestamp')[0];
+        $query = parse_url($request->url(), PHP_URL_QUERY);
+
+        return $request->method() === 'GET'
+            && str_contains($query, 'source=partner')
+            && str_contains($query, 'sale%2F1%20%26%20caf%C3%A9')
+            && $request->body() === ''
+            && $request->header('X-XChange-Signature')[0] === 'sha256='.hash_hmac('sha256', $timestamp.'.'.$query, str_repeat('s', 32));
+    });
+});
+
 it('does not create a delivery for a suspended connection', function (): void {
     [, $connection, , $collection] = executionEventFixture();
     $connection->update(['status' => 'suspended']);

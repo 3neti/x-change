@@ -44,6 +44,7 @@ it('serves a valid curated OpenAPI contract without unsafe lifecycle operations'
             '/pay-codes/by-reference/{externalReference}',
             '/pay-codes/{code}',
             '/pay-codes/{code}/payment-attempts',
+            '/pay-codes/{code}/payment-attempts/{reference}',
             '/pay-codes/{code}/cancellation',
             '/stored-value-instruments/{instrument}/spend-challenges',
             '/stored-value-instruments/{instrument}/spend-challenges/{challenge}/verification',
@@ -70,6 +71,8 @@ it('serves a valid curated OpenAPI contract without unsafe lifecycle operations'
         ->toMatchArray(['in' => 'header', 'required' => true])
         ->and(data_get($document, 'paths./pay-codes/{code}/payment-attempts.post.security.0.partnerOAuth'))
         ->toBe(['pay-codes:pay'])
+        ->and(data_get($document, 'paths./pay-codes/{code}/payment-attempts/{reference}.get.security.0.partnerOAuth'))
+        ->toBe(['pay-codes:read'])
         ->and(data_get($document, 'paths./pay-codes.post.requestBody.content.application/json.schema.$ref'))
         ->toBe('#/components/schemas/PayCodeIssuanceRequest')
         ->and(data_get($document, 'paths./pay-code-estimates.post.requestBody.content.application/json.schema.$ref'))

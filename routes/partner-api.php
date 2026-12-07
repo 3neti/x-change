@@ -15,6 +15,7 @@ use LBHurtado\XChange\Http\Controllers\PartnerApi\ShowPartnerCapabilitiesControl
 use LBHurtado\XChange\Http\Controllers\PartnerApi\ShowPartnerFundedOrderController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\ShowPartnerPayCodeByReferenceController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\ShowPartnerPayCodeController;
+use LBHurtado\XChange\Http\Controllers\PartnerApi\ShowPartnerPaymentAttemptController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\SpendStoredValueInstrumentController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\VerifyStoredValueSpendChallengeController;
 use LBHurtado\XChange\Http\Controllers\Web\StoredValueCollectionController;
@@ -73,6 +74,10 @@ Route::prefix($prefix)
         Route::middleware(EnsurePartnerApiClient::using('pay-codes:pay'))
             ->post('/pay-codes/{code}/payment-attempts', CreatePartnerPayCodePaymentAttemptController::class)
             ->name('pay-codes.payment-attempts.store');
+
+        Route::middleware(EnsurePartnerApiClient::using('pay-codes:read'))
+            ->get('/pay-codes/{code}/payment-attempts/{reference}', ShowPartnerPaymentAttemptController::class)
+            ->name('pay-codes.payment-attempts.show');
 
         Route::middleware(EnsurePartnerApiClient::using('pay-codes:cancel'))
             ->post('/pay-codes/{code}/cancellation', CancelPartnerPayCodeController::class)
