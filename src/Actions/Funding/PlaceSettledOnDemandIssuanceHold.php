@@ -24,7 +24,7 @@ final readonly class PlaceSettledOnDemandIssuanceHold
         private TransitionPayCodeIssuanceFundingOrder $transition,
     ) {}
 
-    public function handle(FundingIntent $intent, int $settledAmountMinor): PayCodeIssuanceFundingOrder
+    public function handle(FundingIntent $intent, int $settledAmountMinor, ?string $releasedHoldReference = null): PayCodeIssuanceFundingOrder
     {
         $order = PayCodeIssuanceFundingOrder::query()
             ->where('funding_intent_id', $intent->getKey())
@@ -61,18 +61,24 @@ final readonly class PlaceSettledOnDemandIssuanceHold
             throw new RuntimeException('The Treasury positions required for the settled issuance hold are unavailable.');
         }
 
-        $holdReference = $order->treasury_hold_reference
-            ?? 'issuance-hold:'.mb_strtolower($order->reference);
+        if ($releasedHoldReference !== null && $order->treasury_hold_reference !== $releasedHoldReference) {
+            throw new RuntimeException('The original released issuance hold no longer matches.');
+        }
 
-        if ($order->treasury_hold_reference === null) {
+        $holdReference = $releasedHoldReference === null
+            ? ($order->treasury_hold_reference ?? 'issuance-hold:'.mb_strtolower($order->reference))
+            : 'issuance-recovery-hold:'.mb_strtolower($order->reference);
+
+        if ($order->treasury_hold_reference === null || $releasedHoldReference !== null) {
+            $operation = $releasedHoldReference === null ? 'issuance-hold-place' : 'issuance-recovery-hold-place';
             $this->holds->place(new TreasuryHoldPlacementData(
-                operationReference: 'issuance-hold-place:'.$order->reference,
+                operationReference: $operation.':'.$order->reference,
                 holdReference: $holdReference,
                 sourcePositionReference: $clientFunds->positionReference,
                 heldPositionReference: $payCodeReserve->positionReference,
                 amountMinor: $order->required_amount_minor,
                 currency: $order->currency,
-                idempotencyKey: 'issuance-hold-place-key:'.$order->reference,
+                idempotencyKey: $operation.'-key:'.$order->reference,
                 externalReference: 'issuance-funding-order:'.$order->reference,
                 metadata: ['provider_funding_intent' => $intent->reference],
             ));

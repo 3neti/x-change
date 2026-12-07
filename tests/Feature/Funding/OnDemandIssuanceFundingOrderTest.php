@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Bavix\Wallet\Exceptions\InsufficientFunds;
 use Bavix\Wallet\Models\Wallet;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
@@ -32,6 +33,7 @@ use LBHurtado\XChange\Actions\Funding\AssessPaidOnDemandIssuanceRecovery;
 use LBHurtado\XChange\Actions\Funding\CancelPaidCockpitIssuanceToClientFunds;
 use LBHurtado\XChange\Actions\Funding\ClaimFundingEvidence;
 use LBHurtado\XChange\Actions\Funding\ClassifyOnDemandIssuanceFundingMismatch;
+use LBHurtado\XChange\Actions\Funding\ExecutePaidOnDemandIssuanceRecovery;
 use LBHurtado\XChange\Actions\Funding\ExpireOnDemandIssuanceFundingOrder;
 use LBHurtado\XChange\Actions\Funding\LockIssuanceFundingAttribution;
 use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
@@ -48,6 +50,7 @@ use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
 use LBHurtado\XChange\Contracts\AccountBalanceReadModelContract;
 use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
+use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Data\DebitData;
 use LBHurtado\XChange\Data\Funding\FundingIntentVerificationData;
 use LBHurtado\XChange\Data\IssuerData;
@@ -78,6 +81,7 @@ use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrderEvent;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Accounts\AccountLifecycle;
+use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Cockpit\FundingCockpitReadModelProvider;
 use LBHurtado\XChange\Services\Cockpit\FundingInstructionPresenter;
 use LBHurtado\XChange\Services\Cockpit\FundingMethodSelectorCockpitReadModel;
@@ -88,6 +92,7 @@ use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingPolicy;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
 use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
 use LBHurtado\XChange\Services\Payment\ProviderEvidenceLock;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
@@ -2985,3 +2990,123 @@ it('continues real issuance once after verified funding and account suspension',
         ->and(Voucher::query()->count())->toBe($before + 1)
         ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
 });
+
+it('recovers an expired split-funded order against the frozen shared connection exactly once', function (bool $clientFundsStillAvailable): void {
+    Queue::fake();
+    Http::preventStrayRequests();
+    enableNetbankTreasuryForTests();
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00001-9');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:split-funding-recovery');
+    $owner = actingAsTestUser(100_000);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $opening = onDemandFundingIntent($wallet->uuid, onDemandFundingObservation(3_000), 3_000);
+    $opening->forceFill(['purpose' => FundingIntentPurpose::AccountFunding])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($opening);
+    $positions = app(TreasuryAccountPortfolioProvisioningContract::class)->provision($owner, ['netbank-primary'])->positions;
+    $client = collect($positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+    $reserve = collect($positions)->firstWhere('purpose', TreasuryPositionPurpose::PayCodeReserve);
+    $order = issuanceFundingOrder($owner, 'expired-split-recovery');
+    $oldHold = 'issuance-hold:'.mb_strtolower($order->reference);
+    $instructions = validPayCodePayload();
+    data_set($instructions, 'cash.amount', 50);
+    data_set($instructions, 'metadata.issuer_id', (string) $owner->getKey());
+    $order->forceFill([
+        'funding_basis' => OnDemandIssuanceFundingBasis::Shortfall,
+        'required_amount_minor' => 7_270,
+        'reserved_client_funds_minor' => 3_000,
+        'on_demand_amount_minor' => 4_270,
+        'expected_payment_minor' => 4_270,
+        'treasury_hold_reference' => $oldHold,
+        'instructions_ciphertext' => $instructions,
+    ])->saveQuietly();
+    app(TreasuryHoldOperationContract::class)->place(new TreasuryHoldPlacementData(
+        operationReference: 'issuance-hold-place:'.$order->reference,
+        holdReference: $oldHold,
+        sourcePositionReference: $client->positionReference,
+        heldPositionReference: $reserve->positionReference,
+        amountMinor: 3_000,
+        currency: 'PHP',
+        idempotencyKey: 'issuance-hold-place-key:'.$order->reference,
+        externalReference: 'issuance-funding-order:'.$order->reference,
+        maximumAmountMinor: 7_270,
+        replenishable: true,
+    ));
+
+    $this->travel(2)->minutes();
+    $observation = onDemandFundingObservation(4_270);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 4_270);
+    $intent->forceFill([
+        'status' => FundingIntentStatus::Suspense,
+        'created_by_type' => $owner::class,
+        'created_by_id' => (string) $owner->getKey(),
+        'destination_snapshot_ciphertext' => [
+            'provider' => 'netbank',
+            'mode' => 'shared',
+            'bankAccountNumber' => '113-001-00001-9',
+        ],
+    ])->saveQuietly();
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    $case = app(OpenFundingSuspenseCase::class)->handle(
+        provider: 'netbank',
+        reasonCode: 'on_demand_issuance_provider_evidence_mismatch',
+        intent: $intent,
+        observation: $observation,
+    );
+
+    expect(app(AssessPaidOnDemandIssuanceRecovery::class)->eligible($case))->toBeFalse();
+    $this->travel(31)->minutes();
+    $order = app(ExpireOnDemandIssuanceFundingOrder::class)->handle($order);
+    expect(app(AssessPaidOnDemandIssuanceRecovery::class)->eligible($case->refresh()))->toBeTrue();
+
+    config()->set('x-change.treasury.connections.netbank-secondary', [
+        ...config('x-change.treasury.connections.netbank-primary'),
+        'inventory_reference' => 'inventory:netbank:secondary',
+        'settlement_resource_reference' => 'resource:netbank:secondary',
+    ]);
+    $this->app->forgetInstance(TreasuryProviderConnectionCatalog::class);
+    $this->app->forgetInstance(VerifiedTreasuryFundingAllocationContract::class);
+
+    $recovery = app(ExecutePaidOnDemandIssuanceRecovery::class);
+    if (! $clientFundsStillAvailable) {
+        DB::transaction(fn () => treasuryClientFundsLedger($owner)->withdraw(3_000));
+
+        expect(fn () => $recovery->handle($case, $intent, $observation->id, $owner::class, (string) $owner->id))
+            ->toThrow(InsufficientFunds::class);
+        expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Expired)
+            ->and($case->refresh()->status)->toBe('open')
+            ->and(FundingSettlement::query()->where('funding_intent_id', $intent->id)->count())->toBe(0);
+        Queue::assertNotPushed(ResumeOnDemandPayCodeIssuanceJob::class);
+
+        return;
+    }
+
+    $this->post(route('x-change.cockpit.funding.suspense.reconciliation-requests.store', ['case' => $case->reference]), [
+        'action' => FundingReconciliationAction::RecoverPaidOnDemandIssuance->value,
+    ])->assertRedirect(route('x-change.cockpit.funding.index'));
+    $order->refresh();
+    $replacement = TreasuryAllocation::query()->where('allocation_reference', $order->treasury_hold_reference)->sole();
+    expect($order->status)->toBe(PayCodeIssuanceFundingOrderStatus::Funded)
+        ->and($replacement->allocation_reference)->not->toBe($oldHold)
+        ->and($replacement->balance_minor)->toBe(7_270)
+        ->and(treasuryClientFundsLedger($owner)->getBalanceIntAttribute())->toBe(0);
+    Queue::assertPushed(ResumeOnDemandPayCodeIssuanceJob::class, 1);
+
+    $readiness = Mockery::mock(CheckProviderSourceAccountReadiness::class);
+    $readiness->shouldReceive('handle')->once()->with(7_270, 'netbank')->andReturn([
+        'enabled' => true, 'ready' => true, 'checked' => true,
+    ]);
+    app()->instance(CheckProviderSourceAccountReadiness::class, $readiness);
+
+    $before = Voucher::query()->count();
+    $job = new ResumeOnDemandPayCodeIssuanceJob($order->id);
+    app()->call([$job, 'handle']);
+    app()->call([$job, 'handle']);
+
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued)
+        ->and(Voucher::query()->count())->toBe($before + 1)
+        ->and(FundingSettlement::query()->where('funding_intent_id', $intent->id)->count())->toBe(1)
+        ->and(FundingEvidenceClaim::query()->where('funding_intent_id', $intent->id)->count())->toBe(1)
+        ->and($case->refresh()->status)->toBe('resolved');
+    Http::assertNothingSent();
+})->with(['original client funds available' => [true], 'original client funds already spent' => [false]]);
