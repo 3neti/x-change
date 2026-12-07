@@ -22,6 +22,7 @@ use LBHurtado\Voucher\Enums\RiderStampTheme;
 use LBHurtado\XChange\Enums\CockpitPayeeKind;
 use LBHurtado\XChange\Http\Requests\Concerns\SanitizesRiderSplashHtml;
 use LBHurtado\XChange\Http\Requests\Concerns\ValidatesCockpitPayeePolicy;
+use LBHurtado\XChange\Http\Requests\Concerns\ValidatesExecutionEvents;
 use LBHurtado\XChange\Http\Requests\Concerns\ValidatesMinimumWithdrawalPolicy;
 use LBHurtado\XChange\Services\RiderStampDesignRegistry;
 use Propaganistas\LaravelPhone\Rules\Phone;
@@ -30,6 +31,7 @@ class EstimatePayCodeRequest extends FormRequest
 {
     use SanitizesRiderSplashHtml;
     use ValidatesCockpitPayeePolicy;
+    use ValidatesExecutionEvents;
     use ValidatesMinimumWithdrawalPolicy {
         after as minimumWithdrawalPolicyValidators;
     }
@@ -180,12 +182,7 @@ class EstimatePayCodeRequest extends FormRequest
             'execution.value_flow.source' => ['sometimes', 'string', 'max:200'],
             'execution.value_flow.destination' => ['sometimes', 'string', 'max:200'],
             'execution.events' => ['nullable', 'array'],
-            'execution.events.*' => ['array:actor,requires,surface,authentication'],
-            'execution.events.*.actor' => ['required', 'string', 'max:120'],
-            'execution.events.*.requires' => ['nullable', 'array'],
-            'execution.events.*.requires.*' => ['string', 'max:120'],
-            'execution.events.*.surface' => ['nullable', 'string', 'max:120'],
-            'execution.events.*.authentication' => ['nullable', 'string', 'max:120'],
+            ...$this->executionEventRules(),
             'pricing' => ['prohibited_unless:execution.schema,voucher.execution.v2', 'nullable', 'array:quote_reference,currency,fee_bearer,quote_hash'],
             'pricing.quote_reference' => ['required_with:pricing', 'regex:/^commercial-quote:[a-f0-9]{64}$/'],
             'pricing.currency' => ['required_with:pricing', 'string', 'size:3'],
