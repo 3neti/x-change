@@ -27,6 +27,7 @@ use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Checkout\CheckoutLifecycle;
 use LBHurtado\XChange\Services\Funding\AssignedAccountFundingPolicy;
 use LBHurtado\XChange\Services\Funding\FreshFundingBoundary;
+use LBHurtado\XChange\Services\Funding\SharedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 
 class SettleVerifiedFundingIntent
@@ -48,9 +49,9 @@ class SettleVerifiedFundingIntent
         private readonly RecordSettledPayment $settledPayments,
     ) {}
 
-    public function handle(FundingIntent $intent, bool $reviewedClosedOrder = false): FundingSettlement
+    public function handle(FundingIntent $intent, bool $reviewedClosedOrder = false, ?string $releasedIssuanceHold = null): FundingSettlement
     {
-        return DB::transaction(function () use ($intent, $reviewedClosedOrder): FundingSettlement {
+        return DB::transaction(function () use ($intent, $reviewedClosedOrder, $releasedIssuanceHold): FundingSettlement {
             if ($intent->purpose === FundingIntentPurpose::OnDemandIssuance) {
                 $this->attributionLock->handle($intent->provider_code, $intent->currency);
             }
@@ -77,6 +78,7 @@ class SettleVerifiedFundingIntent
 
             $destinationSnapshot = $locked->destination_snapshot_ciphertext;
             $dedicatedConnection = null;
+            $issuanceConnection = null;
             if ($locked->provider_code === 'netbank' && data_get($destinationSnapshot, 'mode') === 'shared') {
                 $snapshotNumber = preg_replace('/\D+/', '', (string) data_get($destinationSnapshot, 'bankAccountNumber', ''));
                 $sharedNumber = preg_replace('/\D+/', '', (string) config('payment-gateway.netbank.funding.corporate_account_number'));
@@ -99,7 +101,13 @@ class SettleVerifiedFundingIntent
                 if ($order === null) {
                     throw FundingSettlementDenied::because('the issuance funding order is missing and requires review');
                 }
-                if ($dedicatedConnection !== null && $order->connection_reference !== $dedicatedConnection->reference) {
+                $issuanceConnection = $dedicatedConnection;
+                if ($issuanceConnection === null && $locked->provider_code === 'netbank' && data_get($destinationSnapshot, 'mode') === 'shared') {
+                    $issuanceConnection = app(SharedFundingTreasuryConnection::class)->resolve(
+                        $locked->provider_code, $locked->currency, $destinationSnapshot,
+                    );
+                }
+                if ($issuanceConnection !== null && $order->connection_reference !== $issuanceConnection->reference) {
                     throw FundingSettlementDenied::because('the funding order Treasury connection does not match the selected bank account');
                 }
                 if ($dedicatedConnection !== null
@@ -179,7 +187,7 @@ class SettleVerifiedFundingIntent
                     'provider' => $locked->provider_code,
                     'provider_transaction_id' => $observation->provider_transaction_id,
                     'funding_intent_purpose' => $locked->purpose->value,
-                    ...($dedicatedConnection === null ? [] : ['funding_destination_snapshot' => $destinationSnapshot]),
+                    ...(($dedicatedConnection ?? $issuanceConnection) === null ? [] : ['funding_destination_snapshot' => $destinationSnapshot]),
                 ],
             );
 
@@ -230,7 +238,7 @@ class SettleVerifiedFundingIntent
 
             if ($locked->purpose === FundingIntentPurpose::OnDemandIssuance) {
                 $fundingOrder = $this->lateOnDemandPayment->handle($locked, $observation)
-                    ?? $this->onDemandIssuanceHold->handle($locked, $observation->net_amount_minor);
+                    ?? $this->onDemandIssuanceHold->handle($locked, $observation->net_amount_minor, $releasedIssuanceHold);
                 if ($fundingOrder !== null && data_get($fundingOrder->metadata, 'source') === 'public.auto-generate') {
                     $this->checkouts->markSettled($fundingOrder, $observation);
                 }

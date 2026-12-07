@@ -354,7 +354,9 @@ class VerifyFundingIntent
             ->whereIn('status', ['open', 'monitoring'])
             ->latest('id')
             ->first();
-        if ($mayAutomaticallyRecover && $case !== null && $this->recoveryAssessment->eligible($case)) {
+        if ($mayAutomaticallyRecover && $case !== null
+            && $this->recoveryAssessment->order($case)?->reserved_client_funds_minor === 0
+            && $this->recoveryAssessment->eligible($case)) {
             try {
                 $this->paidRecovery->handle($case, $suspended, (int) $observation->getKey(), 'system_scheduler', 'funding-scheduler');
                 $this->recordLateCheck($suspended, 'recovered');

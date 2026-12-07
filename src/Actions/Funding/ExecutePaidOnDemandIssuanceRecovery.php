@@ -52,7 +52,11 @@ final readonly class ExecutePaidOnDemandIssuanceRecovery
                 actorType: $actorType,
                 actorId: $actorId,
                 attributes: ['expired_at' => null, 'attention_at' => null],
-                metadata: ['provider_observation_id' => $observation->getKey()],
+                metadata: [
+                    'provider_observation_id' => $observation->getKey(),
+                    'previous_hold_reference' => $order->treasury_hold_reference,
+                    'client_funds_to_reserve_minor' => $order->reserved_client_funds_minor,
+                ],
                 approvedPreExpiryPaymentRecovery: true,
             );
             $lockedIntent = $this->transitionIntent->handle($lockedIntent, new FundingIntentTransitionData(
@@ -75,7 +79,7 @@ final readonly class ExecutePaidOnDemandIssuanceRecovery
                 providerTransactionId: $observation->provider_transaction_id,
                 metadata: ['funding_reconciliation_case_id' => $lockedCase->getKey()],
             ));
-            $settlement = $this->settle->handle($lockedIntent);
+            $settlement = $this->settle->handle($lockedIntent, releasedIssuanceHold: $order->treasury_hold_reference);
             $lockedCase->forceFill([
                 'status' => 'resolved',
                 'resolved_at' => now(),
