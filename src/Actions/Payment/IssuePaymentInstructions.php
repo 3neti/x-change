@@ -61,6 +61,10 @@ class IssuePaymentInstructions
             throw new LogicException('Payment instructions cannot be issued from the current state.');
         }
 
+        if ($current->expires_at !== null && $current->expires_at->isPast()) {
+            throw new RuntimeException('The payment attempt has expired.');
+        }
+
         try {
             $merchant = $this->merchantProfiles->resolve($current->voucher->owner);
             $destination = is_array($current->destination_snapshot_ciphertext)
@@ -72,7 +76,8 @@ class IssuePaymentInstructions
             if ($current->provider_code === 'netbank' && $destination->mode === 'dedicated') {
                 if (! (bool) config('x-change.payment.attempts.assigned_netbank_payables_enabled', false)
                     || ! (bool) config('x-change.funding.dedicated_netbank_direct_qr_enabled', false)
-                    || data_get($destination->metadata, 'netbank_instruction_mode') !== 'direct_qr') {
+                    || (data_get($destination->metadata, 'netbank_payable_instruction_mode')
+                        ?? data_get($destination->metadata, 'netbank_instruction_mode')) !== 'direct_qr') {
                     throw new LogicException('Payable QR payments to assigned NetBank accounts are not yet available.');
                 }
                 $owner = $current->voucher->owner;

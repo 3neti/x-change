@@ -5,11 +5,14 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
+use LBHurtado\XChange\Actions\Banking\CommissionAssignedPayableQr;
 use LBHurtado\XChange\Actions\Banking\ConfigureAssignedBankAccount;
 use LBHurtado\XChange\Actions\Banking\SelectDefaultBankingAccount;
+use LBHurtado\XChange\Contracts\CockpitTreasuryAccessContract;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
+use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 
 function configuredAssignedAccountFixture(): array
 {
@@ -202,4 +205,79 @@ it('rolls back historical reservations if the fresh account has no treasury bind
     expect(fn () => $action->enableFreshFunding($assignment, $owner, ['543210000001'], true))->toThrow(ValidationException::class);
     expect(DB::table('xchange_funding_vca_reservations')->count())->toBe(0)
         ->and($assignment->fresh()->providerAccountLink->capabilities)->not->toContain('funding');
+});
+
+it('commissions payable QR separately from funding and audits it once', function (): void {
+    [$owner, $assignment, $binding] = configuredAssignedAccountFixture();
+    $binding->bind($owner, $assignment->id, 'personal');
+    config()->set('x-change.funding.dedicated_netbank_vca_enabled', true);
+    config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
+    config()->set('x-change.payment.attempts.assigned_netbank_payables_enabled', true);
+    (new ConfigureAssignedBankAccount($binding, Mockery::mock(CheckProviderSourceAccountReadiness::class)))
+        ->enableFreshFunding($assignment, $owner, ['543210000001'], true);
+    $access = Mockery::mock(CockpitTreasuryAccessContract::class);
+    $access->shouldReceive('canManageTreasuryReconciliation')->andReturnTrue();
+    app()->instance(CockpitTreasuryAccessContract::class, $access);
+
+    $this->artisan('xchange:banking:commission-payable-qr', [
+        'assignment' => $assignment->id,
+        '--actor' => $owner->id,
+        '--monitoring-confirmed' => true,
+    ])->assertSuccessful();
+    app(CommissionAssignedPayableQr::class)->handle($assignment, $owner, true);
+    $metadata = $assignment->fresh()->providerAccountLink->metadata;
+    $journal = ExecutionJournalEntry::query()->where('event_type', 'bank_account.payable_qr.commissioned')->sole();
+    expect(data_get($metadata, 'payable_qr_assignment.instruction_mode'))->toBe('direct_qr')
+        ->and(data_get($metadata, 'funding_assignment.instruction_mode'))->toBeNull()
+        ->and(data_get($metadata, 'funding_assignment.scope'))->toBe('fresh_intents_only')
+        ->and($this->fakeAuditLogger()->events('funding.assigned_account.payable_qr_commissioned'))->toHaveCount(1)
+        ->and(data_get($journal->actor, 'id'))->toBe((string) $owner->getKey())
+        ->and(data_get($journal->payload, 'treasury_connection'))->toBe('personal');
+});
+
+it('rejects payable QR commissioning until monitoring and switches are confirmed', function (): void {
+    [$owner, $assignment] = configuredAssignedAccountFixture();
+    $access = Mockery::mock(CockpitTreasuryAccessContract::class);
+    $access->shouldReceive('canManageTreasuryReconciliation')->andReturnTrue();
+    app()->instance(CockpitTreasuryAccessContract::class, $access);
+    $action = app(CommissionAssignedPayableQr::class);
+    expect(fn () => $action->handle($assignment, $owner, false))->toThrow(ValidationException::class);
+    config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
+    config()->set('x-change.payment.attempts.assigned_netbank_payables_enabled', true);
+    expect(fn () => $action->handle($assignment, $owner, true))->toThrow(ValidationException::class);
+    expect(data_get($assignment->fresh()->providerAccountLink->metadata, 'payable_qr_assignment'))->toBeNull();
+});
+
+it('rejects payable QR commissioning without account configuration authority', function (): void {
+    [$owner, $assignment] = configuredAssignedAccountFixture();
+    config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
+    config()->set('x-change.payment.attempts.assigned_netbank_payables_enabled', true);
+    $access = Mockery::mock(CockpitTreasuryAccessContract::class);
+    $access->shouldReceive('canManageTreasuryReconciliation')->andReturnFalse();
+    app()->instance(CockpitTreasuryAccessContract::class, $access);
+
+    expect(fn () => app(CommissionAssignedPayableQr::class)->handle($assignment, $owner, true))
+        ->toThrow(ValidationException::class, 'configuration authority');
+    expect(data_get($assignment->fresh()->providerAccountLink->metadata, 'payable_qr_assignment'))->toBeNull();
+});
+
+it('does not commission payable QR when the selected account routing has changed', function (): void {
+    [$owner, $assignment, $binding] = configuredAssignedAccountFixture();
+    $binding->bind($owner, $assignment->id, 'personal');
+    config()->set('x-change.funding.dedicated_netbank_vca_enabled', true);
+    config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
+    config()->set('x-change.payment.attempts.assigned_netbank_payables_enabled', true);
+    (new ConfigureAssignedBankAccount($binding, Mockery::mock(CheckProviderSourceAccountReadiness::class)))
+        ->enableFreshFunding($assignment, $owner, ['543210000001'], true);
+    $link = $assignment->fresh()->providerAccountLink;
+    $routing = $link->routing_profile_ciphertext;
+    $routing['vca_alias'] = '54322';
+    $link->forceFill(['routing_profile_ciphertext' => $routing])->save();
+    $access = Mockery::mock(CockpitTreasuryAccessContract::class);
+    $access->shouldReceive('canManageTreasuryReconciliation')->andReturnTrue();
+    app()->instance(CockpitTreasuryAccessContract::class, $access);
+
+    expect(fn () => app(CommissionAssignedPayableQr::class)->handle($assignment, $owner, true))
+        ->toThrow(ValidationException::class, 'not ready');
+    expect(data_get($link->fresh()->metadata, 'payable_qr_assignment'))->toBeNull();
 });

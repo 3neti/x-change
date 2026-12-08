@@ -153,7 +153,8 @@ it('freezes the assigned account Treasury binding in funding destination metadat
     ]);
     $assignment->providerAccountLink->forceFill([
         'status' => 'ready', 'verification_status' => 'routing_configured', 'ready_at' => now(), 'capabilities' => ['funding'],
-        'metadata' => ['funding_assignment' => ['instruction_mode' => 'direct_qr']],
+        'metadata' => ['funding_assignment' => ['instruction_mode' => 'direct_qr'],
+            'payable_qr_assignment' => ['instruction_mode' => 'direct_qr']],
     ])->save();
     app(SelectDefaultBankingAccount::class)->handle($owner, $assignment->id);
     $catalog = new TreasuryProviderConnectionCatalog([
@@ -171,6 +172,7 @@ it('freezes the assigned account Treasury binding in funding destination metadat
     expect($destination->metadata)->toMatchArray([
         'assigned_bank_account_link_id' => $assignment->provider_account_link_id,
         'netbank_instruction_mode' => 'direct_qr',
+        'netbank_payable_instruction_mode' => 'direct_qr',
         'treasury_connection_reference' => 'personal',
         'treasury_inventory_reference' => 'inventory:personal',
         'treasury_resource_reference' => 'resource:personal',
