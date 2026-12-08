@@ -67,7 +67,7 @@ it('simulates two-generation affiliation networking and rolls every artifact bac
             ['from' => 'Bob', 'to' => 'Carol', 'depth' => 1],
             ['from' => 'Alice', 'to' => 'Carol', 'depth' => 2],
         ])
-        ->and(collect(data_get($payload, 'invariants'))->every(static fn (bool $passed): bool => $passed))->toBeTrue()
+        ->and(collect(data_get($payload, 'invariants'))->filter(static fn (bool $passed): bool => ! $passed)->keys()->all())->toBe([])
         ->and(json_encode($payload, JSON_THROW_ON_ERROR))->not->toContain('09175180722')
         ->and(json_encode($payload, JSON_THROW_ON_ERROR))->not->toContain('09171234567')
         ->and(AffiliationMembership::query()->count())->toBe($before['memberships'])

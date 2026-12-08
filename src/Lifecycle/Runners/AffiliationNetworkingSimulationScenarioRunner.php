@@ -22,6 +22,7 @@ use LBHurtado\XChange\Actions\Affiliation\EnrollAffiliationRootAccount;
 use LBHurtado\XChange\Actions\Affiliation\LinkSponsorshipAuthorityToVoucher;
 use LBHurtado\XChange\Contracts\TreasuryPrincipalReferenceResolverContract;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleScenarioBootstrapper;
+use LBHurtado\XChange\Support\Affiliation\SnapshotMobilePrivacy;
 use Throwable;
 
 final readonly class AffiliationNetworkingSimulationScenarioRunner implements ScenarioRunnerContract
@@ -202,12 +203,9 @@ final readonly class AffiliationNetworkingSimulationScenarioRunner implements Sc
                 'bob_to_carol_direct' => $this->pathExists($bobMembership, $carolMembership, 1),
                 'alice_to_carol_depth_two' => $this->pathExists($root, $carolMembership, 2),
                 'cycle_rejected' => $cycleRejected,
-                'raw_mobile_absent_from_authority_snapshots' => ! str_contains(
-                    json_encode([
-                        $bobResult['offer']->revision->snapshot,
-                        $carolResult['offer']->revision->snapshot,
-                    ], JSON_THROW_ON_ERROR),
-                    '0917',
+                'raw_mobile_absent_from_authority_snapshots' => ! SnapshotMobilePrivacy::containsRawMobile(
+                    [$bobResult['offer']->revision->snapshot, $carolResult['offer']->revision->snapshot],
+                    [$this->mobile($sponsor), $this->mobile($bob), $this->mobile($carol)],
                 ),
             ],
         ];
