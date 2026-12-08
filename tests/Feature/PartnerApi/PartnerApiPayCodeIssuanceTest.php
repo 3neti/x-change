@@ -73,6 +73,39 @@ function partnerApiPayCodePayload(float $amount = 100.00): array
     return $payload;
 }
 
+it('accepts the minimal unbound payable payload used by the POS collection', function (): void {
+    Http::preventStrayRequests();
+    config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+    config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+    config()->set('x-change.payment.attempts.enabled', true);
+    config()->set('x-change.payment.attempts.provider', 'netbank');
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:pos-test');
+    $adapter = new FakeFundingProviderAdapter;
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+    partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue', 'pay-codes:pay'], ['unbound_pay_codes' => true]);
+
+    $payload = [
+        'voucher_type' => 'payable',
+        'external_reference' => 'pos-test-001',
+        'target_amount' => 10,
+        'count' => 1,
+        'cash' => ['amount' => 0, 'currency' => 'PHP', 'settlement_rail' => 'INSTAPAY', 'validation' => ['country' => 'PH']],
+        'inputs' => ['fields' => []],
+        'feedback' => ['email' => null, 'mobile' => null, 'webhook' => null],
+        'rider' => ['message' => 'POS payment', 'url' => null, 'splash' => null],
+        'execution' => ['schema' => 'voucher.execution.v2'],
+    ];
+
+    $this->postJson('/api/partner/v1/pay-code-estimates', $payload)->assertOk();
+    $issue = $this->postJson('/api/partner/v1/pay-codes', $payload, ['Idempotency-Key' => 'pos-test-issue'])->assertCreated();
+    $this->postJson('/api/partner/v1/pay-codes/'.$issue->json('data.code').'/payment-attempts', ['provider' => 'netbank'], [
+        'Idempotency-Key' => 'pos-test-qr',
+    ])->assertCreated()->assertJsonStructure(['data' => ['attempt' => ['reference', 'qr_code' => ['base64_payload']]]]);
+});
+
 it('issues a payable QR and settles delayed provider evidence exactly once', function (): void {
     Http::preventStrayRequests();
     config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');

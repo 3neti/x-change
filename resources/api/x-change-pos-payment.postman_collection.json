@@ -1,0 +1,435 @@
+{
+  "info": {
+    "name": "x-change Partner API — POS Payment Journey",
+    "description": "A guided POS simulation. Use testing credentials first; live issuance can charge fees. See docs/partner-api/POS_POSTMAN_GUIDE.md. Webhook connections must already be configured in Cockpit.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "sale_amount",
+      "value": "10.00"
+    },
+    {
+      "key": "payment_provider",
+      "value": "netbank"
+    },
+    {
+      "key": "payer_mobile",
+      "value": ""
+    },
+    {
+      "key": "webhook_connection",
+      "value": ""
+    },
+    {
+      "key": "webhook_path",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01 · Get access token",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/oauth/token",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/x-www-form-urlencoded"
+          }
+        ],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "grant_type",
+              "value": "client_credentials"
+            },
+            {
+              "key": "client_id",
+              "value": "{{client_id}}"
+            },
+            {
+              "key": "client_secret",
+              "value": "{{client_secret}}"
+            },
+            {
+              "key": "scope",
+              "value": "pay-codes:estimate pay-codes:issue pay-codes:pay pay-codes:read pay-codes:cancel"
+            }
+          ]
+        },
+        "description": "Obtain a short-lived token. Run again after expiry; never share the response."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if (pm.response.code === 200) pm.environment.set('access_token', pm.response.json().access_token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 · Estimate sale fee",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-code-estimates",
+        "description": "Set sale_amount and optional payer_mobile in collection variables. This estimate does not issue a Pay Code. Review the returned fee before proceeding.",
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv = pm.collectionVariables;",
+              "const stop = message => { pm.execution.skipRequest(); throw new Error(message); };",
+              "if (!cv.get('sale_reference')) {",
+              "  const sale = 'pos-' + pm.variables.replaceIn('{{$guid}}');",
+              "  cv.set('sale_reference', sale);",
+              "  cv.set('issue_key', sale + '-issue');",
+              "  cv.set('qr_key', sale + '-qr');",
+              "  cv.set('cancel_key', sale + '-cancel');",
+              "}",
+              "const raw = String(cv.get('sale_amount') || '').trim();",
+              "if (!/^(?:0|[1-9]\\d*)(?:\\.\\d{1,2})?$/.test(raw) || Number(raw) <= 0) stop('Enter a positive PHP amount with at most two decimal places.');",
+              "const mobile = String(cv.get('payer_mobile') || '').trim();",
+              "const provider = String(cv.get('payment_provider') || 'netbank').trim();",
+              "const connection = String(cv.get('webhook_connection') || '').trim();",
+              "const path = String(cv.get('webhook_path') || '').trim();",
+              "const existing = cv.get('frozen_sale');",
+              "if (existing && (JSON.parse(existing).amount !== raw || JSON.parse(existing).mobile !== mobile || JSON.parse(existing).connection !== connection || JSON.parse(existing).path !== path || JSON.parse(existing).provider !== provider)) stop('This sale is frozen. Finish or resolve it before starting another sale.');",
+              "if (!existing) cv.set('frozen_sale', JSON.stringify({amount: raw, mobile, connection, path, provider}));",
+              "",
+              "",
+              "",
+              "if (!cv.get('frozen_sale') || !cv.get('sale_reference')) { pm.execution.skipRequest(); throw new Error('Run the estimate first.'); }",
+              "const sale = JSON.parse(cv.get('frozen_sale'));",
+              "const payload = {voucher_type:'payable', external_reference:cv.get('sale_reference'), target_amount:Number(sale.amount), count:1, cash:{amount:0,currency:'PHP',settlement_rail:'INSTAPAY',validation:sale.mobile ? {mobile:sale.mobile,country:'PH'} : {country:'PH'}},inputs:{fields:[]},feedback:{email:null,mobile:null,webhook:null},rider:{message:'POS payment',url:null,splash:null},execution:{schema:'voucher.execution.v2'}};",
+              "if (sale.connection) { const delivery={method:'POST',connection:sale.connection,payload:{external_reference:'{{external_reference}}',amount_minor:'{{amount_minor}}',currency:'{{currency}}'}}; if (sale.path) delivery.path=sale.path; payload.execution={schema:'voucher.execution.v2',events:{subscriptions:[{event:'payment.collected',delivery}]}}; }",
+              "// Preserve x-change event placeholders through Postman's own variable substitution.",
+              "const ob=String.fromCharCode(92)+'u007b', cb=String.fromCharCode(92)+'u007d';",
+              "let encoded=JSON.stringify(payload);",
+              "for (const name of ['external_reference','amount_minor','currency']) encoded=encoded.split('{{'+name+'}}').join(ob+ob+name+cb+cb);",
+              "pm.request.body.update(encoded);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if (pm.response.code === 200) pm.collectionVariables.set('estimate_sale_reference',pm.collectionVariables.get('sale_reference'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 · Issue Pay Code",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{issue_key}}"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-codes",
+        "description": "Live mutation: issues a payable Pay Code and may charge an issuance fee. Retry the same request with its unchanged key if the response is lost.",
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('sale_reference') || pm.collectionVariables.get('estimate_sale_reference') !== pm.collectionVariables.get('sale_reference')) { pm.execution.skipRequest(); throw new Error('Obtain and review the estimate first.'); }",
+              "if (!pm.collectionVariables.get('issue_key')) { pm.execution.skipRequest(); throw new Error('Missing sale issue_key.'); }",
+              "pm.variables.set('issue_key', pm.collectionVariables.get('issue_key'));",
+              "",
+              "const cv = pm.collectionVariables;",
+              "if (!cv.get('frozen_sale') || !cv.get('sale_reference')) { pm.execution.skipRequest(); throw new Error('Run the estimate first.'); }",
+              "const sale = JSON.parse(cv.get('frozen_sale'));",
+              "const payload = {voucher_type:'payable', external_reference:cv.get('sale_reference'), target_amount:Number(sale.amount), count:1, cash:{amount:0,currency:'PHP',settlement_rail:'INSTAPAY',validation:sale.mobile ? {mobile:sale.mobile,country:'PH'} : {country:'PH'}},inputs:{fields:[]},feedback:{email:null,mobile:null,webhook:null},rider:{message:'POS payment',url:null,splash:null},execution:{schema:'voucher.execution.v2'}};",
+              "if (sale.connection) { const delivery={method:'POST',connection:sale.connection,payload:{external_reference:'{{external_reference}}',amount_minor:'{{amount_minor}}',currency:'{{currency}}'}}; if (sale.path) delivery.path=sale.path; payload.execution={schema:'voucher.execution.v2',events:{subscriptions:[{event:'payment.collected',delivery}]}}; }",
+              "// Preserve x-change event placeholders through Postman's own variable substitution.",
+              "const ob=String.fromCharCode(92)+'u007b', cb=String.fromCharCode(92)+'u007d';",
+              "let encoded=JSON.stringify(payload);",
+              "for (const name of ['external_reference','amount_minor','currency']) encoded=encoded.split('{{'+name+'}}').join(ob+ob+name+cb+cb);",
+              "pm.request.body.update(encoded);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if ([200,201].includes(pm.response.code)) { const code = pm.response.json()?.data?.code; if (!code) throw new Error('No Pay Code in response'); pm.collectionVariables.set('pay_code',code); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 · Create payment QR",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{qr_key}}"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-codes/{{pay_code}}/payment-attempts",
+        "description": "Creates payment instructions, not a payment. Retry with the same key after an uncertain response. Scan the visualized QR only once after checking the amount and recipient.",
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('qr_requested','true');",
+              "if (!pm.collectionVariables.get('pay_code') || !pm.collectionVariables.get('frozen_sale')) { pm.execution.skipRequest(); throw new Error('Issue the Pay Code first.'); }",
+              "if (!pm.collectionVariables.get('pay_code')) { pm.execution.skipRequest(); throw new Error('Missing sale pay_code.'); }",
+              "pm.variables.set('pay_code', pm.collectionVariables.get('pay_code'));",
+              "if (!pm.collectionVariables.get('qr_key')) { pm.execution.skipRequest(); throw new Error('Missing sale qr_key.'); }",
+              "pm.variables.set('qr_key', pm.collectionVariables.get('qr_key'));",
+              "const sale=JSON.parse(pm.collectionVariables.get('frozen_sale'));",
+              "pm.request.body.update(JSON.stringify({provider:sale.provider}));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if ([200,201].includes(pm.response.code)) { const a=pm.response.json()?.data?.attempt; if (!a?.reference || !a?.qr_code?.base64_payload || !Number.isInteger(a.amount_minor) || a.currency !== 'PHP') throw new Error('QR instructions missing'); pm.collectionVariables.set('attempt_reference',a.reference); pm.collectionVariables.set('attempt_amount_minor',String(a.amount_minor)); pm.visualizer.set('<h2>QR Ph payment</h2><p>Confirm the recipient and amount. Pay once.</p><img alt=\"Payment QR\" style=\"max-width:320px\" src=\"data:image/png;base64,{{qr}}\">',{qr:a.qr_code.base64_payload}); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 · Check payment",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-codes/{{pay_code}}/payment-attempts/{{attempt_reference}}",
+        "description": "Reads the persisted attempt status; it does not force a provider check. Reconnect and repeat after a timeout. Awaiting, expired, or unreachable does not prove no payment occurred."
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('pay_code')) { pm.execution.skipRequest(); throw new Error('Missing sale pay_code.'); }",
+              "pm.variables.set('pay_code', pm.collectionVariables.get('pay_code'));",
+              "if (!pm.collectionVariables.get('attempt_reference')) { pm.execution.skipRequest(); throw new Error('Missing sale attempt_reference.'); }",
+              "pm.variables.set('attempt_reference', pm.collectionVariables.get('attempt_reference'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('payment_state','temporarily_unavailable');",
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if (pm.response.code === 200) {",
+              " const data=pm.response.json()?.data;",
+              " if (!data || data.reference !== pm.collectionVariables.get('attempt_reference') || data.code !== pm.collectionVariables.get('pay_code')) throw new Error('Attempt does not match this sale.');",
+              " pm.collectionVariables.set('payment_state',data.state);",
+              " pm.collectionVariables.set('payment_amount_minor',String(data.amount_minor));",
+              " pm.collectionVariables.set('payment_currency',data.currency);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 · Simulate completing a settled sale",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-codes/{{pay_code}}/payment-attempts/{{attempt_reference}}",
+        "description": "Simulation only: checks this attempt and records local completion once. No physical POS or machine is controlled."
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('pay_code')) { pm.execution.skipRequest(); throw new Error('Missing sale pay_code.'); }",
+              "pm.variables.set('pay_code', pm.collectionVariables.get('pay_code'));",
+              "if (!pm.collectionVariables.get('attempt_reference')) { pm.execution.skipRequest(); throw new Error('Missing sale attempt_reference.'); }",
+              "pm.variables.set('attempt_reference', pm.collectionVariables.get('attempt_reference'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('payment_state','temporarily_unavailable');",
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+              "if (pm.response.code === 200) {",
+              " const data=pm.response.json()?.data;",
+              " if (!data || data.reference !== pm.collectionVariables.get('attempt_reference') || data.code !== pm.collectionVariables.get('pay_code')) throw new Error('Attempt does not match this sale.');",
+              " pm.collectionVariables.set('payment_state',data.state);",
+              " pm.collectionVariables.set('payment_amount_minor',String(data.amount_minor));",
+              " pm.collectionVariables.set('payment_currency',data.currency);",
+              "}",
+              "",
+              "if (pm.response.code === 200) { const d=pm.response.json().data; const expected=pm.collectionVariables.get('attempt_amount_minor'); if (!expected || d.state !== 'settled' || d.currency !== 'PHP' || String(d.amount_minor) !== String(expected)) throw new Error('Sale is not eligible for simulated completion.'); const ref=pm.collectionVariables.get('sale_reference'); if (pm.collectionVariables.get('completed_sale_reference') === ref) console.log('Already completed; no second action.'); else { pm.collectionVariables.set('completed_sale_reference',ref); console.log('Simulated sale completed once.'); } }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Alternative · Cancel before creating a QR",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{cancel_key}}"
+          }
+        ],
+        "url": "{{base_url}}/api/partner/v1/pay-codes/{{pay_code}}/cancellation",
+        "description": "Cancel only before payment instructions exist. Once a QR has been issued or creation is uncertain, stop and resolve payment first; a status read does not rule out a delayed payment.",
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('pay_code') || pm.collectionVariables.get('attempt_reference') || pm.collectionVariables.get('qr_requested') === 'true') { pm.execution.skipRequest(); throw new Error('No Pay Code or QR may exist. Resolve payment before cancellation.'); }",
+              "if (!pm.collectionVariables.get('pay_code')) { pm.execution.skipRequest(); throw new Error('Missing sale pay_code.'); }",
+              "pm.variables.set('pay_code', pm.collectionVariables.get('pay_code'));",
+              "if (!pm.collectionVariables.get('cancel_key')) { pm.execution.skipRequest(); throw new Error('Missing sale cancel_key.'); }",
+              "pm.variables.set('cancel_key', pm.collectionVariables.get('cancel_key'));",
+              "pm.request.body.update(JSON.stringify({reason:'POS sale cancelled before QR issuance'}));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Request succeeded', () => pm.expect(pm.response.code).to.be.oneOf([200,201]));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
