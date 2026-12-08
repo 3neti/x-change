@@ -69,6 +69,7 @@ use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryPositionReadModelContra
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\XAffiliation\Contracts\AffiliationEventSinkContract;
+use LBHurtado\XApiJetinno\Contracts\MachineSales;
 use LBHurtado\XCampaign\Contracts\EndpointCampaignRepository;
 use LBHurtado\XCampaign\Repositories\EloquentEndpointCampaignRepository;
 use LBHurtado\XChange\Actions\Auth\AuthenticateMobileFirstUser;
@@ -407,6 +408,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Leads\LeadCampaignEndpointController;
 use LBHurtado\XChange\Http\Middleware\EnsureXChangeIsCommissioned;
 use LBHurtado\XChange\Http\Middleware\RequireInitialPinSetup;
 use LBHurtado\XChange\Http\Responses\MobileFirstRegisterResponse;
+use LBHurtado\XChange\Integrations\XApi\JetinnoMachineSales;
 use LBHurtado\XChange\Lifecycle\Runners\Support\RecoverySimulationPayoutProvider;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleScenarioRepository;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleUserModelResolver;
@@ -665,6 +667,12 @@ class XChangeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        if (interface_exists(MachineSales::class)) {
+            $this->app->bindIf(
+                MachineSales::class,
+                JetinnoMachineSales::class,
+            );
+        }
         $this->app->bind(
             MachineSaleAuthorizationDeliveryContract::class,
             UnavailableMachineSaleAuthorizationDelivery::class,
