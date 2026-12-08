@@ -3204,8 +3204,8 @@ return [
         'display_policies' => [
             'jetinno-jl500' => [
                 'policy_identifier' => 'machine-display:jetinno-jl500',
-                'policy_version' => '1',
-                'maximum_content_length' => 256,
+                'policy_version' => '2',
+                'maximum_content_length' => 128,
                 'allowed_formats' => ['emv_payload'],
                 'provider_content_required' => true,
             ],

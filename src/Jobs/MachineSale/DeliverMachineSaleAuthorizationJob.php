@@ -73,7 +73,10 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
                 if (! $driver instanceof AuthorizationDelivery) {
                     throw new \RuntimeException('The frozen API connection cannot deliver authorization.');
                 }
-                $driver->deliver($outbox->sale->device_no, $outbox->sale->order_no, $outbox->sale->metadata ?? [], $resolver->settings($connection));
+                if ($driver->key() !== $outbox->sale->callback_profile) {
+                    throw new \RuntimeException('The frozen API connection no longer matches the sale driver.');
+                }
+                $driver->deliver($outbox->sale->device_no, $outbox->sale->order_no, [...($outbox->sale->metadata ?? []), 'x_api_amount_minor' => (int) $outbox->sale->amount_minor], $resolver->settings($connection));
             } elseif ($container->bound(MachineSaleAuthorizationDeliveryWithReferenceContract::class)) {
                 $candidate = $container->make(MachineSaleAuthorizationDeliveryWithReferenceContract::class);
                 if ($candidate instanceof MachineSaleAuthorizationDeliveryWithReferenceContract) {

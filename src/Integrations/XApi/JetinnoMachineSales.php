@@ -15,6 +15,7 @@ use LBHurtado\XChange\Actions\MachineSale\RequestMachineSaleRefundReview;
 use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\PartnerApiClient;
+use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
 
 final readonly class JetinnoMachineSales implements MachineSales
 {
@@ -23,13 +24,14 @@ final readonly class JetinnoMachineSales implements MachineSales
         private CreateMachineSale $create,
         private RecordMachineSaleDispensingResult $record,
         private RequestMachineSaleRefundReview $refund,
+        private MachineDisplayPolicyResolver $displayPolicies,
     ) {}
 
     public function issue(QrCodePayload $payload): QrResult
     {
         $environment = (string) config('jetinno.environment');
         $product = $this->registry->findProduct($environment, $payload->deviceNo, $payload->productId);
-        if ($product === null || $product->merchantNo !== $payload->merchantNo || $product->productName !== $payload->productName || $product->amountMinor !== $payload->amountCentavos) {
+        if ($product === null || ($payload->merchantNo !== '' && $product->merchantNo !== $payload->merchantNo) || $product->productName !== $payload->productName || $product->amountMinor !== $payload->amountCentavos) {
             throw new DomainException('The machine or product is not available at the requested price.');
         }
         $host = parse_url($payload->notifyUrl, PHP_URL_HOST);
@@ -37,6 +39,18 @@ final readonly class JetinnoMachineSales implements MachineSales
             throw new DomainException('The notification address is not configured.');
         }
         $client = PartnerApiClient::query()->findOrFail($product->partnerClientId);
+        $expectedClientEnvironment = match ($environment) {
+            'test', 'sandbox' => 'sandbox',
+            'production' => 'production',
+            default => throw new DomainException('The Jetinno environment is not supported.'),
+        };
+        if ($client->environment !== $expectedClientEnvironment) {
+            throw new DomainException('The machine and its x-change client must use the same environment.');
+        }
+        $policy = $this->displayPolicies->resolve($client);
+        if ($policy->maximumContentLength > 128) {
+            throw new DomainException('The machine display policy exceeds the Jetinno QR length limit.');
+        }
         $connection = config('jetinno.connection');
         if (! is_string($connection) || $connection === '') {
             throw new DomainException('The Jetinno connection is not configured.');
@@ -45,7 +59,7 @@ final readonly class JetinnoMachineSales implements MachineSales
             environment: $environment,
             deviceNo: $payload->deviceNo,
             orderNo: $payload->orderNo,
-            merchantNo: $payload->merchantNo,
+            merchantNo: $product->merchantNo,
             productId: $payload->productId,
             productName: $payload->productName,
             amountMinor: $payload->amountCentavos,
@@ -53,7 +67,7 @@ final readonly class JetinnoMachineSales implements MachineSales
             purpose: sprintf('Jetinno %s %s', $payload->deviceNo, $payload->productName),
             callbackProfile: 'jetinno',
             attach: $payload->attach,
-            metadata: ['x_api_connection' => $connection, 'jetinno_notify_url' => $payload->notifyUrl, 'jetinno_pay_type' => $payload->payType],
+            metadata: ['x_api_connection' => $connection, 'jetinno_notify_url' => $payload->notifyUrl, 'jetinno_pay_type' => (string) config('jetinno.qr_pay_type', '1001')],
         ));
 
         return new QrResult($result->qrContent);
@@ -61,12 +75,29 @@ final readonly class JetinnoMachineSales implements MachineSales
 
     public function recordDispensingResult(string $deviceNo, string $orderNo, bool $successful, array $payload): void
     {
-        $this->record->handle($this->sale($deviceNo, $orderNo), $successful, $payload);
+        $sale = $this->sale($deviceNo, $orderNo);
+        if (($payload['productId'] ?? null) !== $sale->product_id || ! $this->matchesAmount($payload['orderAmount'] ?? null, (int) $sale->amount_minor)) {
+            throw new DomainException('The dispensing result does not match the original sale.');
+        }
+        $this->record->handle($sale, $successful, $payload);
     }
 
     public function requestRefundReview(string $deviceNo, string $orderNo, string $reason, array $payload): void
     {
-        $this->refund->handle($this->sale($deviceNo, $orderNo), $reason, $payload);
+        $sale = $this->sale($deviceNo, $orderNo);
+        if (! $this->matchesAmount($payload['refundAmount'] ?? null, (int) $sale->amount_minor)) {
+            throw new DomainException('The refund request does not match the original sale amount.');
+        }
+        $this->refund->handle($sale, $reason, $payload);
+    }
+
+    private function matchesAmount(mixed $value, int $expected): bool
+    {
+        if ((! is_string($value) && ! is_int($value)) || ! ctype_digit((string) $value)) {
+            return false;
+        }
+
+        return ltrim((string) $value, '0') === (string) $expected;
     }
 
     private function sale(string $deviceNo, string $orderNo): MachineSale
