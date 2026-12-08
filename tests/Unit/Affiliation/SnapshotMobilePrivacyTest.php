@@ -11,5 +11,6 @@ it('does not mistake a mobile prefix inside a digest for a raw mobile', function
 
 it('detects a known mobile in local and international forms', function (): void {
     expect(SnapshotMobilePrivacy::containsRawMobile([['mobile' => '09175180722']], ['+639175180722']))->toBeTrue()
-        ->and(SnapshotMobilePrivacy::containsRawMobile([['mobile' => '+639175180722']], ['09175180722']))->toBeTrue();
+        ->and(SnapshotMobilePrivacy::containsRawMobile([['mobile' => '+639175180722']], ['09175180722']))->toBeTrue()
+        ->and(SnapshotMobilePrivacy::containsRawMobile([['mobile' => '+63 917 518 0722']], ['09175180722']))->toBeTrue();
 });

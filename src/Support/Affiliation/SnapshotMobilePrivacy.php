@@ -20,7 +20,8 @@ final class SnapshotMobilePrivacy
                 continue;
             }
             foreach ($variants as $variant) {
-                if (str_contains($json, $variant)) {
+                $pattern = '/(?<![0-9])'.implode('[\\s().-]*', str_split($variant)).'(?![0-9])/';
+                if (preg_match($pattern, $json) === 1) {
                     return true;
                 }
             }
