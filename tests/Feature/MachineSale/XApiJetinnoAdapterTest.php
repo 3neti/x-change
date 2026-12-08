@@ -38,9 +38,6 @@ use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 
 beforeEach(function (): void {
-    if (! interface_exists(MachineRegistry::class) || ! class_exists(QrCodePayload::class)) {
-        $this->markTestSkipped('x-api and the Jetinno driver are required for this integration test.');
-    }
     config()->set('x-change.lifecycle.defaults.user_model', User::class);
     config()->set('x-change.onboarding.issuer_model', User::class);
     config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:machine-sale-test');

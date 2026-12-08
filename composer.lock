@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "d3e59088e325416fca67de888df7e817",
+    "content-hash": "006e5249f154f486b84e9763790be8cf",
     "packages": [
         {
             "name": "3neti/cash",
@@ -13547,6 +13547,102 @@
         }
     ],
     "packages-dev": [
+        {
+            "name": "3neti/x-api",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/3neti/x-api.git",
+                "reference": "58c69114b37c8d846642af75877c8f0c45d1bf43"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/3neti/x-api/zipball/58c69114b37c8d846642af75877c8f0c45d1bf43",
+                "reference": "58c69114b37c8d846642af75877c8f0c45d1bf43",
+                "shasum": ""
+            },
+            "require": {
+                "illuminate/console": "^12.0 || ^13.0",
+                "illuminate/database": "^12.0 || ^13.0",
+                "illuminate/support": "^12.0 || ^13.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.0 || ^12.0"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "LBHurtado\\XApi\\XApiServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "LBHurtado\\XApi\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "description": "Vendor integration gateway contracts and driver registry",
+            "support": {
+                "issues": "https://github.com/3neti/x-api/issues",
+                "source": "https://github.com/3neti/x-api/tree/v0.1.0"
+            },
+            "time": "2026-12-08T09:04:31+00:00"
+        },
+        {
+            "name": "3neti/x-api-jetinno",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/3neti/x-api-jetinno.git",
+                "reference": "0af403346d512caa0a654ff7e733c4f62ec904e4"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/3neti/x-api-jetinno/zipball/0af403346d512caa0a654ff7e733c4f62ec904e4",
+                "reference": "0af403346d512caa0a654ff7e733c4f62ec904e4",
+                "shasum": ""
+            },
+            "require": {
+                "3neti/x-api": "^0.1",
+                "illuminate/routing": "^12.0 || ^13.0",
+                "illuminate/support": "^12.0 || ^13.0",
+                "laravel/framework": "^12.0 || ^13.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "orchestra/testbench": "^10.0 || ^11.0",
+                "phpunit/phpunit": "^11.0 || ^12.0"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "LBHurtado\\XApiJetinno\\JetinnoServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "LBHurtado\\XApiJetinno\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "description": "Jetinno protocol driver for x-api",
+            "support": {
+                "issues": "https://github.com/3neti/x-api-jetinno/issues",
+                "source": "https://github.com/3neti/x-api-jetinno/tree/v0.1.0"
+            },
+            "time": "2026-12-08T09:04:30+00:00"
+        },
         {
             "name": "brianium/paratest",
             "version": "v7.20.0",
