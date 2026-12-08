@@ -13549,16 +13549,16 @@
     "packages-dev": [
         {
             "name": "3neti/x-api",
-            "version": "v0.1.1",
+            "version": "v0.1.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-api.git",
-                "reference": "1ffb02095ae34dd1383f318370cd47e847ec75cb"
+                "reference": "b7f77a1bf7a1b82b110410beef461b939dda9da3"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-api/zipball/1ffb02095ae34dd1383f318370cd47e847ec75cb",
-                "reference": "1ffb02095ae34dd1383f318370cd47e847ec75cb",
+                "url": "https://api.github.com/repos/3neti/x-api/zipball/b7f77a1bf7a1b82b110410beef461b939dda9da3",
+                "reference": "b7f77a1bf7a1b82b110410beef461b939dda9da3",
                 "shasum": ""
             },
             "require": {
@@ -13591,9 +13591,9 @@
             "description": "Vendor integration gateway contracts and driver registry",
             "support": {
                 "issues": "https://github.com/3neti/x-api/issues",
-                "source": "https://github.com/3neti/x-api/tree/v0.1.1"
+                "source": "https://github.com/3neti/x-api/tree/v0.1.2"
             },
-            "time": "2026-12-08T09:13:36+00:00"
+            "time": "2026-12-08T09:23:05+00:00"
         },
         {
             "name": "3neti/x-api-jetinno",
