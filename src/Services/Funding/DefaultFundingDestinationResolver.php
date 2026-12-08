@@ -95,6 +95,7 @@ class DefaultFundingDestinationResolver implements FundingDestinationResolverCon
                 $destination->metadata = array_merge($destination->metadata, [
                     'assigned_bank_account_link_id' => (int) $link->getKey(),
                     'netbank_instruction_mode' => data_get($link->metadata, 'funding_assignment.instruction_mode', 'registered_vca'),
+                    'netbank_payable_instruction_mode' => data_get($link->metadata, 'payable_qr_assignment.instruction_mode'),
                     'treasury_connection_reference' => $connection->reference,
                     'treasury_inventory_reference' => $connection->inventoryReference,
                     'treasury_resource_reference' => $connection->settlementResourceReference,

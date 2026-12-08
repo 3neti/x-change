@@ -207,7 +207,8 @@ it('freezes the assigned payable destination and reuses its reserved address aft
         'accountReference' => 'voucher:'.$voucher->id, 'displayReference' => 'Example',
         'fingerprint' => str_repeat('a', 64), 'verificationStatus' => 'routing_configured',
         'bankAccountNumber' => '991100001234', 'routingAlias' => '54321', 'metadata' => [
-            'netbank_instruction_mode' => 'direct_qr',
+            'netbank_instruction_mode' => 'registered_vca',
+            'netbank_payable_instruction_mode' => 'direct_qr',
             'assigned_bank_account_link_id' => $assignment->provider_account_link_id,
             'treasury_connection_reference' => 'netbank-personal', 'treasury_inventory_reference' => 'inventory:personal',
             'treasury_resource_reference' => 'resource:personal',
@@ -293,6 +294,15 @@ it('does not fall back to a shared payable QR when the chosen NetBank account is
         ->toThrow(RuntimeException::class, 'Payment instructions are temporarily unavailable.');
     expect($this->paymentAdapter->instructionCalls)->toBe(0)
         ->and($attempt->fresh()->status)->toBe(PaymentAttemptStatus::PendingInstructions);
+});
+
+it('does not issue instructions for an expired pending payment attempt', function (): void {
+    $voucher = paymentAttemptCollectibleVoucher();
+    $attempt = app(CreatePaymentAttempt::class)->handle($voucher, 'netbank', 'payer-session', 'expired-instructions');
+    $this->travel(16)->minutes();
+
+    expect(fn () => app(IssuePaymentInstructions::class)->handle($attempt))->toThrow(RuntimeException::class, 'payment attempt has expired');
+    expect($this->paymentAdapter->instructionCalls)->toBe(0);
 });
 
 it('allows a persisted local reviewer through the temporary settlement review sentinel', function (): void {

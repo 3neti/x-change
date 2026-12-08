@@ -84,6 +84,7 @@ use LBHurtado\XChange\Console\Commands\AdoptCommissioningManifestCommand;
 use LBHurtado\XChange\Console\Commands\AdoptHostCommand;
 use LBHurtado\XChange\Console\Commands\AdoptXChangeCommand;
 use LBHurtado\XChange\Console\Commands\Affiliation\EnrollAffiliationRootCommand;
+use LBHurtado\XChange\Console\Commands\Banking\CommissionAssignedPayableQrCommand;
 use LBHurtado\XChange\Console\Commands\BootstrapXChangeFromManifestCommand;
 use LBHurtado\XChange\Console\Commands\Campaigns\ProcessCampaignBatchFulfillmentOutboxCommand;
 use LBHurtado\XChange\Console\Commands\Campaigns\ShowCampaignPayoutRecoveryDeliveriesCommand;
@@ -1951,6 +1952,7 @@ class XChangeServiceProvider extends ServiceProvider
                 ReconcileOpenBankTransferFundingRequestsCommand::class,
                 VerifyOpenPaymentAttemptsCommand::class,
                 MonitorOpenPaymentAttemptsCommand::class,
+                CommissionAssignedPayableQrCommand::class,
                 ResumeVerifiedPaymentAttemptsCommand::class,
                 SyncStandingFundingAddressesCommand::class,
                 SyncCampaignPaymentAddressesCommand::class,
