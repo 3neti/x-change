@@ -2,29 +2,33 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Queue;
+use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\MachineSale\CreateMachineSale;
 use LBHurtado\XChange\Actions\MachineSale\QueueMachineSaleAuthorization;
 use LBHurtado\XChange\Actions\MachineSale\RecordMachineSaleDispensingResult;
 use LBHurtado\XChange\Actions\MachineSale\RequestMachineSaleRefundReview;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryWithReferenceContract;
-use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
 use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
+use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PartnerApiClientStatus;
 use LBHurtado\XChange\Exceptions\MachineSaleQrPolicyRejected;
+use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
 use LBHurtado\XChange\Models\PartnerApiClient;
-use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
+use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
-use Illuminate\Support\Facades\Queue;
-use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
-use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
 
 beforeEach(function (): void {
     config()->set('x-change.lifecycle.defaults.user_model', User::class);
@@ -101,7 +105,11 @@ it('issues one payable Pay Code and one provider QR for an idempotent machine sa
     $this->app->instance(MachineSaleAuthorizationDeliveryContract::class, new class($legacyCalls) implements MachineSaleAuthorizationDeliveryContract
     {
         public function __construct(private int &$calls) {}
-        public function deliver(MachineSale $sale): void { $this->calls++; }
+
+        public function deliver(MachineSale $sale): void
+        {
+            $this->calls++;
+        }
     });
     (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class));
 
@@ -153,12 +161,13 @@ it('requires an explicitly commissioned machine display policy', function (): vo
         ->toThrow(InvalidArgumentException::class);
 
     expect(MachineSale::query()->count())->toBe(0)
-        ->and(\LBHurtado\Voucher\Models\Voucher::query()->count())->toBe(0)
-        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(0);
+        ->and(Voucher::query()->count())->toBe(0)
+        ->and(PaymentAttempt::query()->count())->toBe(0);
 });
 
 it('persists an immutable policy snapshot and reuses it after policy changes', function (): void {
     Queue::fake();
+    config()->set('x-change.machine_sales.display_policies.jetinno-jl500.policy_version', '1');
     $issuer = actingAsTestUser();
     $client = PartnerApiClient::query()->create([
         'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-sale-snapshot',
@@ -198,8 +207,8 @@ it('creates a recoverable review state when provider content violates policy', f
         qrCode: new FundingQrCodeData(
             mimeType: 'image/png', base64Payload: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lDoLpwAAAABJRU5ErkJggg==', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true,
             providerGenerated: true,
-            displayContent: new \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData(
-                format: \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload,
+            displayContent: new FundingQrDisplayContentData(
+                format: FundingQrDisplayContentFormat::EmvPayload,
                 value: '000201010212',
             ),
         ),
@@ -239,8 +248,8 @@ it('creates a recoverable review state when provider content violates policy', f
         ->and($secondFailure->classification)->toBe($firstFailure->classification)
         ->and($adapter->instructionCalls)->toBe($instructionCalls)
         ->and(MachineSale::query()->count())->toBe(1)
-        ->and(\LBHurtado\Voucher\Models\Voucher::query()->count())->toBe(1)
-        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(1)
+        ->and(Voucher::query()->count())->toBe(1)
+        ->and(PaymentAttempt::query()->count())->toBe(1)
         ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
 
     expect(fn () => app(RecordMachineSaleDispensingResult::class)->handle($sale, true))
@@ -262,7 +271,7 @@ it('fails closed when replayed provider content no longer matches the policy sna
     $attempt = $sale->paymentAttempt;
     $instructions = $attempt->instructions_ciphertext;
     data_set($instructions, 'qr_code.display_content.value', 'tampered-provider-content');
-    \LBHurtado\XChange\Models\PaymentAttempt::withoutEvents(fn () => $attempt->forceFill(['instructions_ciphertext' => $instructions])->save());
+    PaymentAttempt::withoutEvents(fn () => $attempt->forceFill(['instructions_ciphertext' => $instructions])->save());
     $instructionCalls = app(FakeFundingProviderAdapter::class)->instructionCalls;
 
     $failure = null;
@@ -276,7 +285,7 @@ it('fails closed when replayed provider content no longer matches the policy sna
         ->and($failure->classification)->toBe('stored_display_content_hash_mismatch')
         ->and(app(FakeFundingProviderAdapter::class)->instructionCalls)->toBe($instructionCalls)
         ->and(MachineSale::query()->count())->toBe(1)
-        ->and(\LBHurtado\XChange\Models\PaymentAttempt::query()->count())->toBe(1)
+        ->and(PaymentAttempt::query()->count())->toBe(1)
         ->and(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
 });
 
@@ -285,9 +294,9 @@ it('records distinct safe policy rejection evidence for each incompatible provid
     $adapter = app(FakeFundingProviderAdapter::class);
     $cases = [
         ['name' => 'missing', 'format' => null, 'value' => null, 'providerGenerated' => null, 'classification' => 'missing_display_content'],
-        ['name' => 'unsupported', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::ProviderPayload, 'value' => 'provider-value', 'providerGenerated' => true, 'classification' => 'unsupported_display_format'],
-        ['name' => 'not-provider-generated', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => false, 'classification' => 'display_content_not_provider_generated'],
-        ['name' => 'over-limit', 'format' => \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => true, 'classification' => 'display_content_too_long'],
+        ['name' => 'unsupported', 'format' => FundingQrDisplayContentFormat::ProviderPayload, 'value' => 'provider-value', 'providerGenerated' => true, 'classification' => 'unsupported_display_format'],
+        ['name' => 'not-provider-generated', 'format' => FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => false, 'classification' => 'display_content_not_provider_generated'],
+        ['name' => 'over-limit', 'format' => FundingQrDisplayContentFormat::EmvPayload, 'value' => '000201010212', 'providerGenerated' => true, 'classification' => 'display_content_too_long'],
     ];
 
     foreach ($cases as $case) {
@@ -297,7 +306,7 @@ it('records distinct safe policy rejection evidence for each incompatible provid
             qrCode: new FundingQrCodeData(
                 mimeType: 'image/png', base64Payload: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lDoLpwAAAABJRU5ErkJggg==', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true,
                 providerGenerated: true,
-                displayContent: $case['format'] === null ? null : new \LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData(
+                displayContent: $case['format'] === null ? null : new FundingQrDisplayContentData(
                     format: $case['format'], value: $case['value'], providerGenerated: $case['providerGenerated'],
                 ),
             ),
@@ -340,7 +349,10 @@ it('uses the reference-aware delivery only when explicitly bound and falls back 
     $received = null;
     $this->app->instance(MachineSaleAuthorizationDeliveryWithReferenceContract::class, new class implements MachineSaleAuthorizationDeliveryWithReferenceContract
     {
-        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void { throw new RuntimeException('temporary transport outage'); }
+        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void
+        {
+            throw new RuntimeException('temporary transport outage');
+        }
     });
     expect(fn () => (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class)))
         ->toThrow(RuntimeException::class);
@@ -350,7 +362,11 @@ it('uses the reference-aware delivery only when explicitly bound and falls back 
     $this->app->instance(MachineSaleAuthorizationDeliveryWithReferenceContract::class, new class($received) implements MachineSaleAuthorizationDeliveryWithReferenceContract
     {
         public function __construct(private mixed &$received) {}
-        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void { $this->received = $delivery->deliveryReference; }
+
+        public function deliver(MachineSaleAuthorizationDeliveryData $delivery): void
+        {
+            $this->received = $delivery->deliveryReference;
+        }
     });
     (new DeliverMachineSaleAuthorizationJob($outbox->getKey()))->handle(app(MachineSaleAuthorizationDeliveryContract::class));
     expect($received)->toBe($attemptedReference)
