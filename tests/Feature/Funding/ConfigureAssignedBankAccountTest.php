@@ -209,6 +209,9 @@ it('rolls back historical reservations if the fresh account has no treasury bind
 
 it('commissions payable QR separately from funding and audits it once', function (): void {
     [$owner, $assignment, $binding] = configuredAssignedAccountFixture();
+    $other = app(AssignNetbankAccount::class)->handle($owner, [
+        'account_number' => '991100001235', 'account_name' => 'Other', 'customer_id' => '1235', 'vca_alias' => '54322',
+    ]);
     $binding->bind($owner, $assignment->id, 'personal');
     config()->set('x-change.funding.dedicated_netbank_vca_enabled', true);
     config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
@@ -230,6 +233,7 @@ it('commissions payable QR separately from funding and audits it once', function
     expect(data_get($metadata, 'payable_qr_assignment.instruction_mode'))->toBe('direct_qr')
         ->and(data_get($metadata, 'funding_assignment.instruction_mode'))->toBeNull()
         ->and(data_get($metadata, 'funding_assignment.scope'))->toBe('fresh_intents_only')
+        ->and(data_get($other->fresh()->providerAccountLink->metadata, 'payable_qr_assignment'))->toBeNull()
         ->and($this->fakeAuditLogger()->events('funding.assigned_account.payable_qr_commissioned'))->toHaveCount(1)
         ->and(data_get($journal->actor, 'id'))->toBe((string) $owner->getKey())
         ->and(data_get($journal->payload, 'treasury_connection'))->toBe('personal');
