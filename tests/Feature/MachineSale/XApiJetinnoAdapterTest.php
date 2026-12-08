@@ -60,6 +60,7 @@ beforeEach(function (): void {
 
 it('creates and reuses the same sale with its frozen connection through the adapter', function (): void {
     Queue::fake();
+    config()->set('jetinno.environment', 'test');
     $issuer = actingAsTestUser();
     $client = PartnerApiClient::query()->create([
         'reference' => (string) str()->ulid(), 'oauth_client_id' => 'adapter-client', 'name' => 'Adapter',
@@ -73,7 +74,7 @@ it('creates and reuses the same sale with its frozen connection through the adap
 
         public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
         {
-            return new MachineProduct('device', 'sandbox', 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+            return new MachineProduct('device', 'test', 'merchant', 'latte', 'Latte', 12500, $this->clientId);
         }
     };
     $adapter = new JetinnoMachineSales($registry, app(CreateMachineSale::class), app(RecordMachineSaleDispensingResult::class), app(RequestMachineSaleRefundReview::class));
@@ -214,3 +215,28 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
         ->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
     expect($sale->fresh()->status)->toBe(MachineSaleStatus::Dispensed);
 });
+
+it('rejects a machine linked to a client from another environment before issuing', function (string $machineEnvironment, string $clientEnvironment): void {
+    Queue::fake();
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'wrong-environment-client', 'name' => 'Wrong environment',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(),
+        'environment' => $clientEnvironment, 'status' => PartnerApiClientStatus::Active,
+        'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    config()->set('jetinno.environment', $machineEnvironment);
+    $registry = new class((string) $client->getKey()) implements MachineRegistry
+    {
+        public function __construct(private string $clientId) {}
+
+        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        {
+            return new MachineProduct('device', $environment, 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+        }
+    };
+    $adapter = new JetinnoMachineSales($registry, app(CreateMachineSale::class), app(RecordMachineSaleDispensingResult::class), app(RequestMachineSaleRefundReview::class));
+    $payload = QrCodePayload::fromArray(['deviceNo' => 'device', 'merchantNo' => 'merchant', 'productId' => 'latte', 'productName' => 'Latte', 'orderNo' => 'order', 'orderAmount' => '125.00', 'notifyUrl' => 'https://jetinno.test/notify']);
+    expect(fn () => $adapter->issue($payload))->toThrow(DomainException::class, 'same environment');
+    expect(MachineSale::query()->count())->toBe(0);
+})->with([['test', 'production'], ['production', 'sandbox']]);

@@ -37,6 +37,14 @@ final readonly class JetinnoMachineSales implements MachineSales
             throw new DomainException('The notification address is not configured.');
         }
         $client = PartnerApiClient::query()->findOrFail($product->partnerClientId);
+        $expectedClientEnvironment = match ($environment) {
+            'test', 'sandbox' => 'sandbox',
+            'production' => 'production',
+            default => throw new DomainException('The Jetinno environment is not supported.'),
+        };
+        if ($client->environment !== $expectedClientEnvironment) {
+            throw new DomainException('The machine and its x-change client must use the same environment.');
+        }
         $connection = config('jetinno.connection');
         if (! is_string($connection) || $connection === '') {
             throw new DomainException('The Jetinno connection is not configured.');
