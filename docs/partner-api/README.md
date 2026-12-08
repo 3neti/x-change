@@ -210,6 +210,8 @@ The report schema is `x-change.partner-api-lifecycle-run.v1` and declares that t
 
 ## Tooling
 
+New to the API? Start with the [developer cheat sheet](GETTING_STARTED.md) for the payment journey, scopes, statuses, and recovery.
+
 - OpenAPI: `resources/api/x-change-partner-api.openapi.json`
 - Postman: `resources/api/x-change-partner-api.postman_collection.json`
 - BPLS QR Ph guide: `docs/partner-api/bpls-qrph-integration-guide.md`
