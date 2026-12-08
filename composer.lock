@@ -13597,16 +13597,16 @@
         },
         {
             "name": "3neti/x-api-jetinno",
-            "version": "v0.1.0",
+            "version": "v0.1.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-api-jetinno.git",
-                "reference": "0af403346d512caa0a654ff7e733c4f62ec904e4"
+                "reference": "20e43ac4cadb2ccdd458b578c3d7208f415d4545"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-api-jetinno/zipball/0af403346d512caa0a654ff7e733c4f62ec904e4",
-                "reference": "0af403346d512caa0a654ff7e733c4f62ec904e4",
+                "url": "https://api.github.com/repos/3neti/x-api-jetinno/zipball/20e43ac4cadb2ccdd458b578c3d7208f415d4545",
+                "reference": "20e43ac4cadb2ccdd458b578c3d7208f415d4545",
                 "shasum": ""
             },
             "require": {
@@ -13640,9 +13640,9 @@
             "description": "Jetinno protocol driver for x-api",
             "support": {
                 "issues": "https://github.com/3neti/x-api-jetinno/issues",
-                "source": "https://github.com/3neti/x-api-jetinno/tree/v0.1.0"
+                "source": "https://github.com/3neti/x-api-jetinno/tree/v0.1.1"
             },
-            "time": "2026-12-08T09:04:30+00:00"
+            "time": "2026-12-08T09:17:01+00:00"
         },
         {
             "name": "brianium/paratest",
