@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:frontend": "vitest run"
+    "test:frontend": "vitest run",
+    "test:pos-collection": "node --test tests/partner-api/pos-collection.test.mjs"
   },
   "devDependencies": {
     "@inertiajs/core": "^3.6.1",
