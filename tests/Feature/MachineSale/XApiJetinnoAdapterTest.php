@@ -125,8 +125,24 @@ it('creates and reuses the same sale with its frozen connection through the adap
     app()->instance(ConnectionResolver::class, new ConnectionResolver($registry));
     config()->set('x-api.default', 'different-connection');
     config()->set('x-api.connections.machine-a', ['enabled' => true, 'driver' => 'jetinno']);
+    $wrongDriver = new class implements AuthorizationDelivery, Driver
+    {
+        public function key(): string
+        {
+            return 'other-vendor';
+        }
+
+        public function deliver(string $deviceNo, string $orderNo, array $metadata, array $connection = []): void
+        {
+            throw new RuntimeException('Wrong driver was invoked.');
+        }
+    };
+    $registry->register($wrongDriver);
     $job = new DeliverMachineSaleAuthorizationJob($outbox->getKey());
     $fallback = app(MachineSaleAuthorizationDeliveryContract::class);
+    config()->set('x-api.connections.machine-a.driver', 'other-vendor');
+    expect(fn () => $job->handle($fallback))->toThrow(RuntimeException::class, 'no longer matches');
+    config()->set('x-api.connections.machine-a.driver', 'jetinno');
     $job->handle($fallback);
     $job->handle($fallback);
     expect($calls)->toBe(1)
