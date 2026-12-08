@@ -13,6 +13,7 @@ use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
+use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
 
 function configuredAssignedAccountFixture(): array
 {
@@ -284,4 +285,25 @@ it('does not commission payable QR when the selected account routing has changed
     expect(fn () => app(CommissionAssignedPayableQr::class)->handle($assignment, $owner, true))
         ->toThrow(ValidationException::class, 'not ready');
     expect(data_get($link->fresh()->metadata, 'payable_qr_assignment'))->toBeNull();
+});
+
+it('rolls back QR commissioning if the journal cannot record it', function (): void {
+    [$owner, $assignment, $binding] = configuredAssignedAccountFixture();
+    $binding->bind($owner, $assignment->id, 'personal');
+    config()->set('x-change.funding.dedicated_netbank_vca_enabled', true);
+    config()->set('x-change.funding.dedicated_netbank_direct_qr_enabled', true);
+    config()->set('x-change.payment.attempts.assigned_netbank_payables_enabled', true);
+    (new ConfigureAssignedBankAccount($binding, Mockery::mock(CheckProviderSourceAccountReadiness::class)))
+        ->enableFreshFunding($assignment, $owner, ['543210000001'], true);
+    $access = Mockery::mock(CockpitTreasuryAccessContract::class);
+    $access->shouldReceive('canManageTreasuryReconciliation')->andReturnTrue();
+    app()->instance(CockpitTreasuryAccessContract::class, $access);
+    $journal = Mockery::mock(ExecutionJournalRecorder::class);
+    $journal->shouldReceive('record')->once()->andThrow(new RuntimeException('Journal unavailable'));
+    app()->instance(ExecutionJournalRecorder::class, $journal);
+
+    expect(fn () => app(CommissionAssignedPayableQr::class)->handle($assignment, $owner, true))
+        ->toThrow(RuntimeException::class, 'Journal unavailable');
+    expect(data_get($assignment->fresh()->providerAccountLink->metadata, 'payable_qr_assignment'))->toBeNull()
+        ->and($this->fakeAuditLogger()->events('funding.assigned_account.payable_qr_commissioned'))->toHaveCount(0);
 });
