@@ -2,16 +2,21 @@
 
 declare(strict_types=1);
 
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
-use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XApi\ConnectionResolver;
 use LBHurtado\XApi\Contracts\AuthorizationDelivery;
 use LBHurtado\XApi\Contracts\Driver;
 use LBHurtado\XApi\Contracts\MachineRegistry;
 use LBHurtado\XApi\Data\MachineProduct;
 use LBHurtado\XApi\DriverRegistry;
+use LBHurtado\XApi\XApiServiceProvider;
+use LBHurtado\XApiJetinno\Contracts\MachineSales;
+use LBHurtado\XApiJetinno\JetinnoServiceProvider;
+use LBHurtado\XApiJetinno\JetinnoSignatureService;
 use LBHurtado\XApiJetinno\QrCodePayload;
 use LBHurtado\XChange\Actions\MachineSale\CreateMachineSale;
 use LBHurtado\XChange\Actions\MachineSale\RecordMachineSaleDispensingResult;
@@ -26,6 +31,7 @@ use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
 use LBHurtado\XChange\Models\PartnerApiClient;
+use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
@@ -129,4 +135,85 @@ it('creates and reuses the same sale with its frozen connection through the adap
         ->and($sale->refresh()->status)->toBe(MachineSaleStatus::AuthorizationDelivered);
     $adapter->recordDispensingResult('device', 'order', true, ['result' => 'SUCCESS']);
     expect($sale->refresh()->status)->toBe(MachineSaleStatus::Dispensed);
+});
+
+it('handles the signed HTTP journey and retries an unsuccessful payment authorization', function (): void {
+    Queue::fake();
+    Http::preventStrayRequests();
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'jetinno-http-client', 'name' => 'Jetinno fixture',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(),
+        'environment' => 'sandbox', 'status' => PartnerApiClientStatus::Active,
+        'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $machineRegistry = new class((string) $client->getKey()) implements MachineRegistry
+    {
+        public function __construct(private string $clientId) {}
+
+        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        {
+            return new MachineProduct('device', 'sandbox', 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+        }
+    };
+    config()->set('jetinno.enabled', true);
+    config()->set('jetinno.username', 'incoming-user');
+    config()->set('jetinno.api_key', 'incoming-key');
+    config()->set('jetinno.authorization_status_field', 'status');
+    config()->set('jetinno.authorization_success_value', 'PAYSUCCESS');
+    config()->set('x-api.connections.machine-a', [
+        'enabled' => true, 'driver' => 'jetinno', 'username' => 'callback-user', 'api_key' => 'callback-key',
+        'allowed_notify_hosts' => ['jetinno.test'],
+    ]);
+    $this->app->register(XApiServiceProvider::class);
+    $this->app->register(JetinnoServiceProvider::class);
+    $this->app->instance(MachineRegistry::class, $machineRegistry);
+    $this->app->bind(MachineSales::class, JetinnoMachineSales::class);
+    $signature = app(JetinnoSignatureService::class);
+    $envelope = function (array $body) use ($signature): array {
+        $data = json_encode($body, JSON_THROW_ON_ERROR);
+        $time = (string) now()->timestamp;
+
+        return ['username' => 'incoming-user', 'time' => $time, 'data' => $data, 'sign' => $signature->sign('incoming-user', $time, $data)];
+    };
+    $request = $envelope(['deviceNo' => 'device', 'merchantNo' => 'merchant', 'productId' => 'latte', 'productName' => 'Latte', 'orderNo' => 'order', 'orderAmount' => '125.00', 'notifyUrl' => 'https://jetinno.test/notify']);
+    $first = $this->postJson('/jetinno/getQrCode', $request)->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
+    $this->postJson('/jetinno/getQrCode', $request)->assertOk()->assertJsonPath('data.qrCode', $first->json('data.qrCode'));
+    $sale = MachineSale::query()->sole();
+    $attempt = $sale->paymentAttempt;
+    $provider = app(FakeFundingProviderAdapter::class);
+    $provider->fundingVerificationResolver = fn () => throw new ProviderFundingNotObserved;
+    $verify = app(VerifyPaymentAttempt::class);
+    $verify->handle($attempt, PaymentVerificationTrigger::Schedule);
+    expect(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
+    $provider->fundingVerificationResolver = null;
+    $provider->fundingObservation = new ProviderFundingObservationData(
+        provider: $attempt->provider_code, providerTransactionId: 'jetinno-http-fixture',
+        grossAmountMinor: $attempt->expected_amount_minor, feeAmountMinor: 0, netAmountMinor: $attempt->expected_amount_minor,
+        currency: $attempt->currency, providerStatus: 'settled', verificationSource: 'fixture',
+        payloadHash: hash('sha256', 'jetinno-http-fixture'),
+        fundingAddress: 'sha256:'.hash('sha256', (string) $attempt->funding_address_ciphertext),
+        occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(), metadata: ['destination_verified' => true],
+    );
+    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    expect(VoucherCollection::query()->count())->toBe(1)
+        ->and($sale->fresh()->status)->toBe(MachineSaleStatus::PaymentConfirmed);
+    Http::fake(['https://jetinno.test/notify' => Http::sequence()->push([], 503)->push([], 200)]);
+    $outbox = MachineSaleAuthorizationOutbox::query()->sole();
+    $job = new DeliverMachineSaleAuthorizationJob($outbox->getKey());
+    $fallback = app(MachineSaleAuthorizationDeliveryContract::class);
+    try {
+        $job->handle($fallback);
+        $this->fail('The first callback should fail.');
+    } catch (RequestException) {
+        expect($outbox->fresh()->delivered_at)->toBeNull();
+    }
+    $job->handle($fallback);
+    $job->handle($fallback);
+    Http::assertSentCount(2);
+    expect($sale->fresh()->status)->toBe(MachineSaleStatus::AuthorizationDelivered);
+    $this->postJson('/jetinno/productdone', $envelope(['deviceNo' => 'device', 'orderNo' => 'order', 'result' => 'SUCCESS']))
+        ->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
+    expect($sale->fresh()->status)->toBe(MachineSaleStatus::Dispensed);
 });
