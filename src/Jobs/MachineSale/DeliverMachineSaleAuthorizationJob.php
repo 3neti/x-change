@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Jobs\MachineSale;
 
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\DB;
+use LBHurtado\XApi\ConnectionResolver;
+use LBHurtado\XApi\Contracts\AuthorizationDelivery;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryWithReferenceContract;
 use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
@@ -24,10 +26,10 @@ use Throwable;
 final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable;
+    use HasSafeQueueTags;
     use InteractsWithQueue;
     use Queueable;
     use SerializesModels;
-    use HasSafeQueueTags;
 
     public int $tries = 0;
 
@@ -61,7 +63,18 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
         }
 
         try {
-            if ($container->bound(MachineSaleAuthorizationDeliveryWithReferenceContract::class)) {
+            $connection = data_get($outbox->sale->metadata, 'x_api_connection');
+            if (is_string($connection) && $connection !== '') {
+                if (! class_exists(ConnectionResolver::class)) {
+                    throw new \RuntimeException('The frozen API connection is unavailable.');
+                }
+                $resolver = $container->make(ConnectionResolver::class);
+                $driver = $resolver->driver($connection);
+                if (! $driver instanceof AuthorizationDelivery) {
+                    throw new \RuntimeException('The frozen API connection cannot deliver authorization.');
+                }
+                $driver->deliver($outbox->sale->device_no, $outbox->sale->order_no, $outbox->sale->metadata ?? [], $resolver->settings($connection));
+            } elseif ($container->bound(MachineSaleAuthorizationDeliveryWithReferenceContract::class)) {
                 $candidate = $container->make(MachineSaleAuthorizationDeliveryWithReferenceContract::class);
                 if ($candidate instanceof MachineSaleAuthorizationDeliveryWithReferenceContract) {
                     $candidate->deliver(new MachineSaleAuthorizationDeliveryData(

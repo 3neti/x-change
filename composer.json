@@ -109,6 +109,8 @@
         "laravel/horizon": "Allows a Redis-enabled host application to operate and inspect the declared x-change queue lanes."
     },
     "require-dev": {
+        "3neti/x-api": "^0.1",
+        "3neti/x-api-jetinno": "^0.1",
         "dedoc/scramble": "^0.13.20",
         "inertiajs/inertia-laravel": "^3.0",
         "khanamiryan/qrcode-detector-decoder": "^2.0",
