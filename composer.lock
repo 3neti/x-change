@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "006e5249f154f486b84e9763790be8cf",
+    "content-hash": "1ee12b67fc8762575ad20983a76ae174",
     "packages": [
         {
             "name": "3neti/cash",
@@ -13597,16 +13597,16 @@
         },
         {
             "name": "3neti/x-api-jetinno",
-            "version": "v0.1.1",
+            "version": "v0.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-api-jetinno.git",
-                "reference": "20e43ac4cadb2ccdd458b578c3d7208f415d4545"
+                "reference": "88139e0f650a4e28ec387dcf5623329ed96d0e5b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-api-jetinno/zipball/20e43ac4cadb2ccdd458b578c3d7208f415d4545",
-                "reference": "20e43ac4cadb2ccdd458b578c3d7208f415d4545",
+                "url": "https://api.github.com/repos/3neti/x-api-jetinno/zipball/88139e0f650a4e28ec387dcf5623329ed96d0e5b",
+                "reference": "88139e0f650a4e28ec387dcf5623329ed96d0e5b",
                 "shasum": ""
             },
             "require": {
@@ -13640,9 +13640,9 @@
             "description": "Jetinno protocol driver for x-api",
             "support": {
                 "issues": "https://github.com/3neti/x-api-jetinno/issues",
-                "source": "https://github.com/3neti/x-api-jetinno/tree/v0.1.1"
+                "source": "https://github.com/3neti/x-api-jetinno/tree/v0.2.0"
             },
-            "time": "2026-12-08T09:17:01+00:00"
+            "time": "2026-12-08T14:14:27+00:00"
         },
         {
             "name": "brianium/paratest",
