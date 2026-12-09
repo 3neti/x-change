@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use LBHurtado\Instruction\Models\InstructionItem;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingQrDecoder;
 use LBHurtado\XChange\Actions\Payment\Pipes\AssociateSettledPayerContact;
 use LBHurtado\XChange\Actions\Payment\Pipes\QueueSettledPaymentSms;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
@@ -3199,7 +3198,7 @@ return [
 
     'machine_sales' => [
         'qr_decoders' => [
-            'netbank' => NetbankFundingQrDecoder::class,
+            'netbank' => env('X_CHANGE_NETBANK_QR_DECODER'),
         ],
         'initial_verification_delay_seconds' => (int) env(
             'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
