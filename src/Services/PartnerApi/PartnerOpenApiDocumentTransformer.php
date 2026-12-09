@@ -31,6 +31,7 @@ final readonly class PartnerOpenApiDocumentTransformer
             'GET /pay-codes/by-reference/{externalReference}' => 'pay-codes:read',
             'GET /pay-codes/{code}' => 'pay-codes:read',
             'POST /pay-codes/{code}/payment-attempts' => 'pay-codes:pay',
+            'POST /machine-sales/{device}/{order}/payment-check' => 'pay-codes:pay',
             'GET /pay-codes/{code}/payment-attempts/{reference}' => 'pay-codes:read',
             'POST /pay-codes/{code}/cancellation' => 'pay-codes:cancel',
             'POST /funded-orders' => 'funded-orders:create',

@@ -6,6 +6,8 @@ namespace LBHurtado\XChange\Console\Commands\Payment;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
@@ -16,6 +18,7 @@ class VerifyOpenPaymentAttemptsCommand extends Command
     protected $signature = 'xchange:payments:verify-open
         {--provider=netbank : Payment provider code}
         {--limit= : Maximum attempts to inspect in this run}
+        {--machine-active : Restrict to recent, unpaid machine sales}
         {--created-since= : Restrict to attempts created at or after this UTC timestamp}';
 
     protected $description = 'Queue authoritative provider verification for open Payment Attempts';
@@ -66,6 +69,17 @@ class VerifyOpenPaymentAttemptsCommand extends Command
 
         PaymentAttempt::query()
             ->where('provider_code', $provider)
+            ->when($this->option('machine-active'), function ($query): void {
+                $activeSeconds = max(10, min(900, (int) config('x-change.machine_sales.fast_verification.active_seconds', 180)));
+                $query->where('instructions_created_at', '>=', now()->subSeconds($activeSeconds))
+                    ->where('expires_at', '>', now())
+                    ->whereIn('status', [PaymentAttemptStatus::AwaitingPayment, PaymentAttemptStatus::Verifying, PaymentAttemptStatus::Verified])
+                    ->whereExists(function ($sale): void {
+                        $sale->select(DB::raw('1'))->from('x_change_machine_sales')
+                            ->whereColumn('x_change_machine_sales.payment_attempt_id', 'x_change_payment_attempts.id')
+                            ->where('x_change_machine_sales.status', MachineSaleStatus::AwaitingPayment->value);
+                    });
+            })
             ->when($createdSince !== null, fn ($query) => $query->where('created_at', '>=', $createdSince))
             ->where(function ($query): void {
                 $query->whereIn('status', [

@@ -2446,6 +2446,19 @@ class XChangeServiceProvider extends ServiceProvider
             });
         }
 
+        if ((bool) config('x-change.machine_sales.fast_verification.enabled', false)) {
+            $batchSize = max(1, min(100, (int) config('x-change.machine_sales.fast_verification.batch_size', 20)));
+
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
+                $schedule->command("xchange:payments:verify-open --provider=netbank --machine-active --limit={$batchSize}")
+                    ->name('xchange:payments:verify-active-machines:netbank')
+                    ->everyTenSeconds()
+                    ->onOneServer()
+                    ->withoutOverlapping(5)
+                    ->runInBackground();
+            });
+        }
+
         if ((bool) config('x-change.payment.monitoring.scheduled_enabled', false)) {
             $batchSize = max(1, (int) config('x-change.payment.monitoring.scheduled_batch_size', 50));
 

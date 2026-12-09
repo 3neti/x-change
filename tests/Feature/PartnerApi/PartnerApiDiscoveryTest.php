@@ -45,6 +45,7 @@ it('serves a valid curated OpenAPI contract without unsafe lifecycle operations'
             '/pay-codes/{code}',
             '/pay-codes/{code}/payment-attempts',
             '/pay-codes/{code}/payment-attempts/{reference}',
+            '/machine-sales/{device}/{order}/payment-check',
             '/pay-codes/{code}/cancellation',
             '/stored-value-instruments/{instrument}/spend-challenges',
             '/stored-value-instruments/{instrument}/spend-challenges/{challenge}/verification',
@@ -70,6 +71,8 @@ it('serves a valid curated OpenAPI contract without unsafe lifecycle operations'
             ->firstWhere('name', 'Idempotency-Key'))
         ->toMatchArray(['in' => 'header', 'required' => true])
         ->and(data_get($document, 'paths./pay-codes/{code}/payment-attempts.post.security.0.partnerOAuth'))
+        ->toBe(['pay-codes:pay'])
+        ->and(data_get($document, 'paths./machine-sales/{device}/{order}/payment-check.post.security.0.partnerOAuth'))
         ->toBe(['pay-codes:pay'])
         ->and(data_get($document, 'paths./pay-codes/{code}/payment-attempts/{reference}.get.security.0.partnerOAuth'))
         ->toBe(['pay-codes:read'])
