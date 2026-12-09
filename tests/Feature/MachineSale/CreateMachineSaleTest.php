@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Queue;
+use LBHurtado\EmiCore\Contracts\FundingQrCodeDecoder;
 use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
 use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDecodeResultData;
 use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentData;
 use LBHurtado\EmiCore\Data\Funding\FundingQrDisplayContentFormat;
 use LBHurtado\Voucher\Models\Voucher;
@@ -50,6 +52,83 @@ beforeEach(function (): void {
     $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
     $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+});
+
+it('decodes a provider QR on demand for the explicitly commissioned cloud channel and reuses the same payment', function (): void {
+    Queue::fake();
+    $provider = app(FakeFundingProviderAdapter::class);
+    $provider->instructions = new FundingInstructionsData(
+        provider: 'netbank', providerReference: 'fixture-qr', amountMinor: 1_000, currency: 'PHP', fundingAddress: '9150012345678901',
+        qrCode: new FundingQrCodeData(mimeType: 'image/png', base64Payload: 'fixture-image', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true, providerGenerated: true),
+    );
+    $decoder = Mockery::mock(FundingQrCodeDecoder::class);
+    $decoder->shouldReceive('decode')->twice()->andReturn(new FundingQrDecodeResultData(str_repeat('X', 175), [
+        'amount' => ['num' => '1000', 'cur' => 'PHP'], 'destination_account' => '9150012345678901', 'qr_type' => 'Dynamic', 'qr_transaction_type' => 'P2M',
+    ]));
+    app()->instance('fixture.machine-qr-decoder', $decoder);
+    config()->set('x-change.machine_sales.qr_decoders.netbank', 'fixture.machine-qr-decoder');
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-qr-decode', 'name' => 'Cloud fixture',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-cloud-175'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'DEVICE1', 'ORDER1', 'MERCHANT1', 'LATTE', 'Latte', 1_000, 'PHP', 'Latte', 'jetinno', null);
+    $first = app(CreateMachineSale::class)->handle($client, $request);
+    $replay = app(CreateMachineSale::class)->handle($client, $request);
+    expect(strlen($first->qrContent))->toBe(175)
+        ->and($replay->qrContent)->toBe($first->qrContent)
+        ->and($replay->replayed)->toBeTrue()
+        ->and($provider->instructionCalls)->toBe(1)
+        ->and(Voucher::query()->count())->toBe(1)
+        ->and(PaymentAttempt::query()->count())->toBe(1)
+        ->and(json_encode(MachineSale::query()->sole()->metadata))->not->toContain(str_repeat('X', 175));
+});
+
+it('holds a decoded QR for review when provider details do not match', function (string $field, string $badValue): void {
+    Queue::fake();
+    $provider = app(FakeFundingProviderAdapter::class);
+    $provider->instructions = new FundingInstructionsData(
+        provider: 'netbank', providerReference: 'fixture-mismatch', amountMinor: 1_000, currency: 'PHP', fundingAddress: '9150012345678901',
+        qrCode: new FundingQrCodeData(mimeType: 'image/png', base64Payload: 'fixture-image', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true, providerGenerated: true),
+    );
+    $decoder = Mockery::mock(FundingQrCodeDecoder::class);
+    $providerData = ['amount' => ['num' => '1000', 'cur' => 'PHP'], 'destination_account' => '9150012345678901', 'qr_type' => 'Dynamic', 'qr_transaction_type' => 'P2M'];
+    data_set($providerData, $field, $badValue);
+    $decoder->shouldReceive('decode')->once()->andReturn(new FundingQrDecodeResultData(str_repeat('X', 175), $providerData));
+    app()->instance('fixture.machine-qr-decoder', $decoder);
+    config()->set('x-change.machine_sales.qr_decoders.netbank', 'fixture.machine-qr-decoder');
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-qr-mismatch', 'name' => 'Cloud fixture',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-cloud-175'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'DEVICE1', 'ORDER1', 'MERCHANT1', 'LATTE', 'Latte', 1_000, 'PHP', 'Latte', 'jetinno', null);
+    expect(fn () => app(CreateMachineSale::class)->handle($client, $request))->toThrow(MachineSaleQrPolicyRejected::class);
+    expect(MachineSale::query()->sole()->status)->toBe(MachineSaleStatus::ReviewRequired)
+        ->and(Voucher::query()->count())->toBe(1)
+        ->and(PaymentAttempt::query()->count())->toBe(1);
+})->with([
+    ['destination_account', '9150099999999999'],
+    ['amount.num', '1001'],
+    ['amount.cur', 'USD'],
+    ['qr_type', 'Static'],
+    ['qr_transaction_type', 'P2P'],
+]);
+
+it('rejects an unavailable decoder before issuing a Pay Code', function (): void {
+    config()->set('x-change.machine_sales.qr_decoders.netbank', 'missing-machine-decoder');
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-qr-no-decoder', 'name' => 'Cloud fixture',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-cloud-175'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'DEVICE1', 'ORDER1', 'MERCHANT1', 'LATTE', 'Latte', 1_000, 'PHP', 'Latte', 'jetinno', null);
+    expect(fn () => app(CreateMachineSale::class)->handle($client, $request))->toThrow(RuntimeException::class, 'decoder is not available')
+        ->and(Voucher::query()->count())->toBe(0)
+        ->and(PaymentAttempt::query()->count())->toBe(0);
 });
 
 it('issues one payable Pay Code and one provider QR for an idempotent machine sale', function (): void {

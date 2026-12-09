@@ -48,7 +48,8 @@ final readonly class JetinnoMachineSales implements MachineSales
             throw new DomainException('The machine and its x-change client must use the same environment.');
         }
         $policy = $this->displayPolicies->resolve($client);
-        if ($policy->maximumContentLength > 128) {
+        $channelLimit = (int) config('jetinno.max_qr_content_length', 128);
+        if ($channelLimit < 1 || $channelLimit > 175 || $policy->maximumContentLength > $channelLimit) {
             throw new DomainException('The machine display policy exceeds the Jetinno QR length limit.');
         }
         $connection = config('jetinno.connection');

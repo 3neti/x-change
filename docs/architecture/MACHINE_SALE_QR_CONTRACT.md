@@ -2,8 +2,8 @@
 
 `CreateMachineSale` is the package-owned boundary for commissioned machine
 sales. The host supplies the machine order identity and receives a
-provider-authoritative QR value; it does not decode the PNG, reconstruct an
-EMV payload, or manufacture a payment URL.
+provider-authoritative QR value; the host does not decode the PNG, reconstruct
+an EMV payload, or manufacture a payment URL.
 
 Machine sales are payable collection vouchers: the persisted instruction uses
 `cash.amount: 0` and places the amount to collect in `target_amount`. This is
@@ -15,7 +15,8 @@ vouchers, not a disbursement.
 `MachineSaleQrData` contains the sale reference, Pay Code, payment-attempt
 reference, `qrContent`, `qrFormat`, and a replay flag. For Jetinno JL500 the
 registered policy requires provider-generated `emv_payload` content of at most
-256 characters. This is a commissioned channel policy, not a universal limit.
+128 characters. The separately commissioned `jetinno-cloud-175` policy permits
+175 characters; this does not establish compatibility with a physical device.
 
 The client must carry an explicit commissioned `machine_display_channel` in
 its server-controlled mandate. There is no implicit global channel fallback.
@@ -23,7 +24,17 @@ The policy is resolved once for a new sale and persisted as an immutable
 `machine_display_policy` snapshot. It records the policy identifier and
 version, channel, limit, allowed formats, provider-content requirement,
 resolved format, provider-generated flag, content hash, and timestamp. The
-raw display value remains in the encrypted Payment Attempt instruction record.
+Native display content remains in the encrypted Payment Attempt instruction
+record. When the commissioned cloud policy permits on-demand provider decoding,
+the decoded value is transient: the sale stores only its hash. Replays decode
+the original QR again and verify that hash.
+
+For NetBank PNGs, the host must explicitly configure the approved decoder via
+`X_CHANGE_NETBANK_QR_DECODER` and set `JETINNO_MAX_QR_CONTENT_LENGTH=175` for
+the cloud connection. The decoder class is supplied by the installed provider
+package. Decoding verifies the amount, currency, destination, and dynamic P2M
+type against the frozen attempt; it does not confirm payment or move funds.
+Keep the default 128-character limit until the channel is commissioned.
 
 Replays use the stored snapshot and original instruction. A policy change is
 prospective and cannot alter an existing sale.

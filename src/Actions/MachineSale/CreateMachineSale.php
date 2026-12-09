@@ -15,13 +15,15 @@ use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Data\MachineSale\MachineDisplayPolicyData;
 use LBHurtado\XChange\Data\MachineSale\MachineSaleQrData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
-use LBHurtado\XChange\Exceptions\MachineSaleQrPolicyRejected;
 use LBHurtado\XChange\Enums\PaymentQrDeliveryMode;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
+use LBHurtado\XChange\Exceptions\MachineSaleQrPolicyRejected;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\PartnerApiClient;
+use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
+use LBHurtado\XChange\Services\MachineSale\MachineQrContentResolver;
 use LogicException;
 use Throwable;
 
@@ -32,6 +34,7 @@ final readonly class CreateMachineSale
         private CreatePaymentAttempt $paymentAttempts,
         private IssuePaymentInstructions $paymentInstructions,
         private MachineDisplayPolicyResolver $displayPolicies,
+        private MachineQrContentResolver $qrContent,
     ) {}
 
     public function handle(PartnerApiClient $client, CreateMachineSaleData $data): MachineSaleQrData
@@ -72,6 +75,9 @@ final readonly class CreateMachineSale
             $policy = is_array($storedPolicy)
                 ? MachineDisplayPolicyData::fromSnapshot($storedPolicy)
                 : $this->displayPolicies->resolve($client);
+            if ($policy->allowProviderDecode) {
+                $this->qrContent->assertDecoderAvailable($data->provider);
+            }
             $sale = DB::transaction(function () use ($client, $data, $fingerprint, $policy): MachineSale {
                 $sale = MachineSale::query()->firstOrCreate([
                     'partner_api_client_id' => $client->getKey(),
@@ -197,9 +203,10 @@ final readonly class CreateMachineSale
     {
         $attempt = $sale->paymentAttempt;
         $voucher = $sale->voucher;
-        $display = data_get($attempt?->instructions_ciphertext, 'qr_code.display_content');
-
         $policySnapshot = data_get($sale->metadata, 'machine_display_policy');
+        $display = $attempt instanceof PaymentAttempt && is_array($policySnapshot)
+            ? $this->qrContent->resolve($attempt, MachineDisplayPolicyData::fromSnapshot($policySnapshot))
+            : null;
         $resolvedFormat = data_get($policySnapshot, 'resolved_format');
         $expectedHash = data_get($policySnapshot, 'content_hash');
         $expectedProviderGenerated = data_get($policySnapshot, 'provider_generated');
@@ -207,7 +214,7 @@ final readonly class CreateMachineSale
         $storedValue = is_array($display) && is_string($display['value'] ?? null) ? $display['value'] : null;
         $storedProviderGenerated = is_array($display) && is_bool($display['provider_generated'] ?? null) ? $display['provider_generated'] : null;
 
-        if (! $attempt instanceof \LBHurtado\XChange\Models\PaymentAttempt
+        if (! $attempt instanceof PaymentAttempt
             || ! $voucher instanceof Voucher
             || ! is_array($display)
             || ! is_string($storedValue)
@@ -244,9 +251,14 @@ final readonly class CreateMachineSale
         );
     }
 
-    private function finalizeQr(MachineSale $sale, Voucher $voucher, \LBHurtado\XChange\Models\PaymentAttempt $attempt, MachineDisplayPolicyData $policy): MachineSaleQrData
+    private function finalizeQr(MachineSale $sale, Voucher $voucher, PaymentAttempt $attempt, MachineDisplayPolicyData $policy): MachineSaleQrData
     {
-        $display = data_get($attempt->instructions_ciphertext, 'qr_code.display_content');
+        try {
+            $display = $this->qrContent->resolve($attempt, $policy);
+        } catch (Throwable) {
+            $failure = $this->markReviewRequired($sale, $policy, $voucher, $attempt, 'qr_decode_verification_failed');
+            throw new MachineSaleQrPolicyRejected((string) $sale->getKey(), 'qr_decode_verification_failed', $failure);
+        }
         $value = is_array($display) && is_string($display['value'] ?? null) ? $display['value'] : null;
         $format = is_array($display) && is_string($display['format'] ?? null) ? $display['format'] : null;
         $providerGenerated = is_array($display) && is_bool($display['provider_generated'] ?? null) ? $display['provider_generated'] : null;
@@ -276,11 +288,18 @@ final readonly class CreateMachineSale
 
         $this->linkFinancialRecords($sale, $voucher, $attempt, $snapshot, MachineSaleStatus::AwaitingPayment);
 
-        return $this->qrFromStoredSale($sale->refresh()->load('voucher', 'paymentAttempt'), false);
+        return new MachineSaleQrData(
+            saleReference: (string) $sale->getKey(),
+            payCode: (string) $voucher->code,
+            paymentAttemptReference: $attempt->reference,
+            qrContent: $value,
+            qrFormat: $format,
+            replayed: false,
+        );
     }
 
     /** @param MachineDisplayPolicyData|array<string, mixed> $policy */
-    private function linkFinancialRecords(MachineSale $sale, Voucher $voucher, \LBHurtado\XChange\Models\PaymentAttempt $attempt, MachineDisplayPolicyData|array $policy, MachineSaleStatus $status): void
+    private function linkFinancialRecords(MachineSale $sale, Voucher $voucher, PaymentAttempt $attempt, MachineDisplayPolicyData|array $policy, MachineSaleStatus $status): void
     {
         $snapshot = $policy instanceof MachineDisplayPolicyData ? $policy->snapshot() : $policy;
 
@@ -298,7 +317,7 @@ final readonly class CreateMachineSale
     }
 
     /** @return array<string, mixed> */
-    private function markReviewRequired(MachineSale $sale, MachineDisplayPolicyData $policy, Voucher $voucher, \LBHurtado\XChange\Models\PaymentAttempt $attempt, string $classification, ?string $format = null, ?string $value = null, ?bool $providerGenerated = null): array
+    private function markReviewRequired(MachineSale $sale, MachineDisplayPolicyData $policy, Voucher $voucher, PaymentAttempt $attempt, string $classification, ?string $format = null, ?string $value = null, ?bool $providerGenerated = null): array
     {
         $resolvedAt = now()->toIso8601String();
         $failure = [

@@ -3197,6 +3197,9 @@ return [
     ],
 
     'machine_sales' => [
+        'qr_decoders' => [
+            'netbank' => env('X_CHANGE_NETBANK_QR_DECODER'),
+        ],
         'initial_verification_delay_seconds' => (int) env(
             'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
             15,
@@ -3208,6 +3211,14 @@ return [
                 'maximum_content_length' => 128,
                 'allowed_formats' => ['emv_payload'],
                 'provider_content_required' => true,
+            ],
+            'jetinno-cloud-175' => [
+                'policy_identifier' => 'machine-display:jetinno-cloud-175',
+                'policy_version' => '1',
+                'maximum_content_length' => 175,
+                'allowed_formats' => ['emv_payload'],
+                'provider_content_required' => true,
+                'allow_provider_decode' => true,
             ],
         ],
     ],

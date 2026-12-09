@@ -5,6 +5,10 @@ declare(strict_types=1);
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use LBHurtado\EmiCore\Contracts\FundingQrCodeDecoder;
+use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
+use LBHurtado\EmiCore\Data\Funding\FundingQrDecodeResultData;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\XApi\ConnectionResolver;
@@ -154,7 +158,7 @@ it('creates and reuses the same sale with its frozen connection through the adap
     expect($sale->refresh()->status)->toBe(MachineSaleStatus::Dispensed);
 });
 
-it('handles the signed HTTP journey and retries an unsuccessful payment authorization', function (): void {
+it('handles the signed HTTP journey and retries an unsuccessful payment authorization', function (bool $cloudQr): void {
     Queue::fake();
     Http::preventStrayRequests();
     $issuer = actingAsTestUser();
@@ -162,8 +166,21 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
         'reference' => (string) str()->ulid(), 'oauth_client_id' => 'jetinno-http-client', 'name' => 'Jetinno fixture',
         'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(),
         'environment' => 'sandbox', 'status' => PartnerApiClientStatus::Active,
-        'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+        'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => $cloudQr ? 'jetinno-cloud-175' : 'jetinno-jl500'], 'activated_at' => now(),
     ]);
+    if ($cloudQr) {
+        config()->set('jetinno.max_qr_content_length', 175);
+        app(FakeFundingProviderAdapter::class)->instructions = new FundingInstructionsData(
+            provider: 'netbank', providerReference: 'cloud-qr', amountMinor: 12500, currency: 'PHP', fundingAddress: '9150012345678901',
+            qrCode: new FundingQrCodeData(mimeType: 'image/png', base64Payload: 'fixture-image', qrMode: 'dynamic', transactionType: 'p2m', embeddedAmount: true, providerGenerated: true),
+        );
+        $decoder = Mockery::mock(FundingQrCodeDecoder::class);
+        $decoder->shouldReceive('decode')->twice()->andReturn(new FundingQrDecodeResultData(str_repeat('X', 175), [
+            'amount' => ['num' => '12500', 'cur' => 'PHP'], 'destination_account' => '9150012345678901', 'qr_type' => 'Dynamic', 'qr_transaction_type' => 'P2M',
+        ]));
+        app()->instance('fixture.http-machine-qr-decoder', $decoder);
+        config()->set('x-change.machine_sales.qr_decoders.netbank', 'fixture.http-machine-qr-decoder');
+    }
     $machineRegistry = new class((string) $client->getKey()) implements MachineRegistry
     {
         public function __construct(private string $clientId) {}
@@ -196,6 +213,9 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     };
     $request = $envelope(['deviceNo' => 'device', 'productId' => 'latte', 'productName' => 'Latte', 'orderNo' => 'order', 'orderAmount' => '12500', 'notifyUrl' => 'https://jetinno.test/notify']);
     $first = $this->postJson('/jetinno/getQrCode', $request)->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
+    if ($cloudQr) {
+        expect($first->json('data.qrCode'))->toHaveLength(175);
+    }
     $this->postJson('/jetinno/getQrCode', $request)->assertOk()->assertJsonPath('data.qrCode', $first->json('data.qrCode'));
     $sale = MachineSale::query()->sole();
     $attempt = $sale->paymentAttempt;
@@ -234,7 +254,7 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     $this->postJson('/jetinno/productdone', $envelope(['deviceNo' => 'device', 'productId' => 'latte', 'orderNo' => 'order', 'orderAmount' => '12500', 'isFinish' => 'SUCCESS']))
         ->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
     expect($sale->fresh()->status)->toBe(MachineSaleStatus::Dispensed);
-});
+})->with([false, true]);
 
 it('rejects a machine linked to a client from another environment before issuing', function (string $machineEnvironment, string $clientEnvironment): void {
     Queue::fake();
