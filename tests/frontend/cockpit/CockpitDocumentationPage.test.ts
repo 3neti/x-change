@@ -163,6 +163,16 @@ const documentation = {
 };
 
 describe('Cockpit documentation beta playbook', () => {
+    it('uses a browser download link for the Jetinno kit', () => {
+        const wrapper = mount(CockpitDocumentation, {
+            props: { documentation: { ...documentation, builder_links: [
+                { label: 'Jetinno Postman collection', description: 'Download', href: '/x/cockpit/documentation/jetinno-kit/collection', download: true },
+            ] } },
+        });
+
+        const link = wrapper.get('a[download]');
+        expect(link.attributes('href')).toBe('/x/cockpit/documentation/jetinno-kit/collection');
+    });
     it('renders operator-first guides before technical references', () => {
         const wrapper = mount(CockpitDocumentation, {
             props: { documentation },

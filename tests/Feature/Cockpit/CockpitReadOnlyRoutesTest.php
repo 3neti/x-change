@@ -12,6 +12,7 @@ use LBHurtado\XChange\Data\PayCodeLinksData;
 use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Http\Controllers\PayCode\GeneratePayCodeController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitFundingIntentController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitJetinnoKitDownloadController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQrPhFundingSimulationController;
 use LBHurtado\XChange\Services\Cockpit\DatabaseCockpitOperatorIssuanceActivityRepository;
 
@@ -74,6 +75,34 @@ it('renders the cockpit documentation hub without exposing operational secrets',
         ->assertJsonMissing(['label' => 'System Readiness'])
         ->assertJsonMissingPath('props.documentation.credentials')
         ->assertJsonMissingPath('props.documentation.secrets');
+});
+
+it('requires authentication for Jetinno kit downloads', function (): void {
+    $this->getJson(route('x-change.cockpit.documentation.jetinno-kit', ['file' => 'collection']))
+        ->assertUnauthorized();
+});
+
+it('does not serve unlisted Jetinno kit files', function (): void {
+    actingAsTestUser();
+
+    $this->get('/x/cockpit/documentation/jetinno-kit/secrets')->assertNotFound();
+});
+
+it('offers only Jetinno kit files present in the installed package', function (): void {
+    actingAsTestUser();
+    $response = $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.documentation'));
+
+    foreach (['collection', 'environment', 'guide', 'license'] as $file) {
+        $path = CockpitJetinnoKitDownloadController::path($file);
+        $url = route('x-change.cockpit.documentation.jetinno-kit', ['file' => $file]);
+        if ($path === null) {
+            $response->assertJsonMissing(['href' => $url]);
+            $this->get($url)->assertNotFound();
+        } else {
+            $response->assertJsonFragment(['href' => $url]);
+            $this->get($url)->assertOk()->assertDownload(basename($path));
+        }
+    }
 });
 
 it('includes system readiness navigation when the authenticated workspace is enabled', function (): void {

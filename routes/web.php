@@ -82,6 +82,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitInstanceKeepsakeDownlo
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitInstanceKeepsakeDownloadShowController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitIssuanceDiagnosticController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitIssuerInvoiceDraftController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitJetinnoKitDownloadController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitLeadCampaignScenarioRunnerController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitNetbankStandingFundingAddressController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitOnDemandIssuanceFundingOrderController;
@@ -543,6 +544,9 @@ Route::prefix('x')->middleware([
             ->name('x-change.cockpit.operations-economics.report');
         Route::get('documentation', CockpitDocumentationPageController::class)
             ->name('x-change.cockpit.documentation');
+        Route::get('documentation/jetinno-kit/{file}', CockpitJetinnoKitDownloadController::class)
+            ->whereIn('file', ['collection', 'environment', 'guide', 'license'])
+            ->name('x-change.cockpit.documentation.jetinno-kit');
         Route::get('commercial', CockpitCommercialOfferingPageController::class)
             ->name('x-change.cockpit.commercial.index');
         Route::get('api-partners', CockpitPartnerApiPageController::class)
