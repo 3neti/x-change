@@ -110,7 +110,7 @@
     },
     "require-dev": {
         "3neti/x-api": "^0.1",
-        "3neti/x-api-jetinno": "^0.2",
+        "3neti/x-api-jetinno": "^0.2.1",
         "dedoc/scramble": "^0.13.20",
         "inertiajs/inertia-laravel": "^3.0",
         "khanamiryan/qrcode-detector-decoder": "^2.0",

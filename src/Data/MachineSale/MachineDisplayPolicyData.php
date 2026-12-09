@@ -18,6 +18,7 @@ final class MachineDisplayPolicyData extends Data
         public int $maximumContentLength,
         public array $allowedFormats,
         public bool $providerContentRequired,
+        public bool $allowProviderDecode = false,
     ) {}
 
     /** @param array<string, mixed> $snapshot */
@@ -30,6 +31,7 @@ final class MachineDisplayPolicyData extends Data
             maximumContentLength: (int) ($snapshot['maximum_content_length'] ?? 0),
             allowedFormats: array_values(array_filter(array_map('strval', (array) ($snapshot['allowed_formats'] ?? [])))),
             providerContentRequired: (bool) ($snapshot['provider_content_required'] ?? true),
+            allowProviderDecode: (bool) ($snapshot['allow_provider_decode'] ?? false),
         );
     }
 
@@ -46,6 +48,7 @@ final class MachineDisplayPolicyData extends Data
             'maximum_content_length' => $this->maximumContentLength,
             'allowed_formats' => $this->allowedFormats,
             'provider_content_required' => $this->providerContentRequired,
+            'allow_provider_decode' => $this->allowProviderDecode,
             'resolved_format' => $decision['format'] ?? null,
             'provider_generated' => $decision['provider_generated'] ?? null,
             'content_hash' => $decision['content_hash'] ?? null,

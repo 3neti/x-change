@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use LBHurtado\Instruction\Models\InstructionItem;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingQrDecoder;
 use LBHurtado\XChange\Actions\Payment\Pipes\AssociateSettledPayerContact;
 use LBHurtado\XChange\Actions\Payment\Pipes\QueueSettledPaymentSms;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
@@ -3197,6 +3198,9 @@ return [
     ],
 
     'machine_sales' => [
+        'qr_decoders' => [
+            'netbank' => NetbankFundingQrDecoder::class,
+        ],
         'initial_verification_delay_seconds' => (int) env(
             'XCHANGE_MACHINE_SALES_INITIAL_VERIFICATION_DELAY_SECONDS',
             15,
@@ -3208,6 +3212,14 @@ return [
                 'maximum_content_length' => 128,
                 'allowed_formats' => ['emv_payload'],
                 'provider_content_required' => true,
+            ],
+            'jetinno-cloud-175' => [
+                'policy_identifier' => 'machine-display:jetinno-cloud-175',
+                'policy_version' => '1',
+                'maximum_content_length' => 175,
+                'allowed_formats' => ['emv_payload'],
+                'provider_content_required' => true,
+                'allow_provider_decode' => true,
             ],
         ],
     ],

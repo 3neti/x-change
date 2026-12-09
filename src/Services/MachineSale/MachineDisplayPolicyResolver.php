@@ -30,6 +30,7 @@ final class MachineDisplayPolicyResolver
             maximumContentLength: (int) ($definition['maximum_content_length'] ?? 0),
             allowedFormats: array_values(array_filter(array_map('strval', (array) ($definition['allowed_formats'] ?? [])))),
             providerContentRequired: (bool) ($definition['provider_content_required'] ?? true),
+            allowProviderDecode: (bool) ($definition['allow_provider_decode'] ?? false),
         );
 
         if ($policy->maximumContentLength <= 0 || $policy->allowedFormats === []) {
