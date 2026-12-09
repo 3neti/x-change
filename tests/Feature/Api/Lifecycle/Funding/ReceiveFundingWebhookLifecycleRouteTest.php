@@ -59,6 +59,13 @@ it('deduplicates replayed provider evidence by its raw body', function () {
     expect(WebhookReceipt::query()->count())->toBe(1);
 });
 
+it('keeps accepted acknowledgments for other funding providers', function () {
+    $otherProvider = new FakeFundingProviderAdapter('other-provider');
+    $this->app->instance(FundingProviderAdapterRegistry::class, new FundingProviderAdapterRegistry([$otherProvider]));
+
+    fundingWebhookRequest($this, 'other-provider', 'other provider evidence')->assertAccepted();
+});
+
 it('preserves rejected evidence but never accepts it for verification', function () {
     $this->fundingAdapter->webhookAuthentication = new WebhookAuthenticationData(
         authenticated: false,

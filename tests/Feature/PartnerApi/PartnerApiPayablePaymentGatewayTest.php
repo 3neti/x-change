@@ -72,6 +72,35 @@ it('checks only the authenticated machine client existing payment attempt', func
     $this->postJson($url)->assertForbidden();
 });
 
+it('refuses ambiguous machine orders and preserves verified payment on provider failure', function (): void {
+    [$issuer, $credential] = partnerPayableGatewayAuthenticate(['pay-codes:pay']);
+    $voucher = partnerPayableGatewayVoucher($issuer, 'MACHINE-ERROR');
+    $this->postJson("/api/partner/v1/pay-codes/{$voucher->code}/payment-attempts", [], ['Idempotency-Key' => 'machine-error'])->assertCreated();
+    $attempt = PaymentAttempt::query()->sole();
+    $client = PartnerApiClient::query()->where('oauth_client_id', $credential->client_id)->firstOrFail();
+    $sale = MachineSale::query()->create([
+        'partner_api_client_id' => $client->id, 'environment' => 'sandbox', 'device_no' => 'DEVICE-2', 'order_no' => 'ORDER-2',
+        'merchant_no' => 'MERCHANT-1', 'product_id' => 'COFFEE', 'product_name' => 'Coffee', 'amount_minor' => 10000,
+        'currency' => 'PHP', 'purpose' => 'Coffee', 'request_fingerprint' => str_repeat('b', 64), 'callback_profile' => 'jetinno',
+        'voucher_id' => $voucher->id, 'payment_attempt_id' => $attempt->id, 'status' => 'awaiting_payment',
+    ]);
+    $duplicate = $sale->replicate();
+    $duplicate->environment = 'production';
+    $duplicate->save();
+    $url = '/api/partner/v1/machine-sales/DEVICE-2/ORDER-2/payment-check';
+    $this->postJson($url)->assertNotFound();
+    $duplicate->delete();
+
+    $verifier = Mockery::mock(VerifyPaymentAttempt::class);
+    $verifier->shouldReceive('handle')->twice()->andThrow(new RuntimeException('private provider detail'));
+    $this->app->instance(VerifyPaymentAttempt::class, $verifier);
+    $this->postJson($url)->assertServiceUnavailable()->assertJsonPath('code', 'PAYMENT_CHECK_UNAVAILABLE')
+        ->assertDontSee('private provider detail');
+    PaymentAttempt::query()->whereKey($attempt->id)->update(['status' => 'verified']);
+    $this->postJson($url)->assertOk()->assertJsonPath('data.state', 'verified_settlement_pending');
+    expect(PaymentAttempt::query()->count())->toBe(1)->and(VoucherCollection::query()->count())->toBe(0);
+});
+
 it('exposes safe attempt states only to an authorized owner', function (): void {
     [$issuer] = partnerPayableGatewayAuthenticate(['pay-codes:pay', 'pay-codes:read']);
     $voucher = partnerPayableGatewayVoucher($issuer, 'STATUS-OWN');
