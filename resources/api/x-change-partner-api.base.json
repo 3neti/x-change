@@ -97,6 +97,16 @@
         }
       }
     },
+    "/machine-sales/{device}/{order}/payment-check": {
+      "post": {
+        "operationId": "checkPartnerMachineSalePayment",
+        "summary": "Immediately check the existing machine sale payment",
+        "description": "Checks the existing attempt without creating another QR. Awaiting payment does not prove a payment failed. Verified settlement pending means do not pay again. This endpoint is not part of the Jetinno A5 protocol.",
+        "security": [{"partnerOAuth": ["pay-codes:pay"]}],
+        "parameters": [{"name": "device", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "order", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Current state", "content": {"application/json": {"schema": {"type": "object", "properties": {"success": {"type": "boolean"}, "data": {"type": "object", "properties": {"state": {"type": "string", "enum": ["preparing", "awaiting_payment", "checking", "verified_settlement_pending", "settled", "credited_to_client_funds", "review_required", "expired", "cancelled"]}, "last_checked_at": {"type": ["string", "null"], "format": "date-time"}}}}}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Order unavailable to this client"}, "429": {"description": "Payment checks temporarily rate limited"}, "503": {"description": "Provider check temporarily unavailable; automatic recovery continues"}}
+      }
+    },
     "/pay-codes/{code}/payment-attempts/{reference}": {
       "get": {
         "operationId": "showPartnerPaymentAttempt",

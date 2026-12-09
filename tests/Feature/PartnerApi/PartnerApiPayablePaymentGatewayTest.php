@@ -2,11 +2,17 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Passport\Client;
 use Laravel\Passport\Passport;
+use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
+use LBHurtado\XChange\Actions\Payment\VerifyPaymentAttempt;
 use LBHurtado\XChange\Contracts\VoucherLifecycleServiceContract;
+use LBHurtado\XChange\Models\MachineSale;
+use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PartnerApiOperation;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Models\VoucherCollection;
@@ -24,6 +30,46 @@ beforeEach(function (): void {
     $this->app->instance(FakeFundingProviderAdapter::class, $this->partnerPaymentAdapter);
     $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
     $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+});
+
+it('checks only the authenticated machine client existing payment attempt', function (): void {
+    [$issuer, $credential] = partnerPayableGatewayAuthenticate(['pay-codes:pay']);
+    $voucher = partnerPayableGatewayVoucher($issuer, 'MACHINE-CHECK');
+    $this->postJson("/api/partner/v1/pay-codes/{$voucher->code}/payment-attempts", [], ['Idempotency-Key' => 'machine-check'])->assertCreated();
+    $attempt = PaymentAttempt::query()->sole();
+    $this->partnerPaymentAdapter->fundingVerificationResolver = static function (): never {
+        throw new ProviderFundingNotObserved('No payment yet');
+    };
+    $client = PartnerApiClient::query()->where('oauth_client_id', $credential->client_id)->firstOrFail();
+    MachineSale::query()->create([
+        'partner_api_client_id' => $client->id, 'environment' => 'sandbox', 'device_no' => 'DEVICE-1', 'order_no' => 'ORDER-1',
+        'merchant_no' => 'MERCHANT-1', 'product_id' => 'COFFEE', 'product_name' => 'Coffee', 'amount_minor' => 10000,
+        'currency' => 'PHP', 'purpose' => 'Coffee', 'request_fingerprint' => str_repeat('a', 64), 'callback_profile' => 'jetinno',
+        'voucher_id' => $voucher->id, 'payment_attempt_id' => $attempt->id, 'status' => 'awaiting_payment',
+    ]);
+
+    $url = '/api/partner/v1/machine-sales/DEVICE-1/ORDER-1/payment-check';
+    $this->postJson($url)->assertOk()->assertJsonPath('data.state', 'awaiting_payment')->assertJsonMissingPath('data.qr_code');
+    $this->postJson($url)->assertOk()->assertJsonPath('data.state', 'awaiting_payment');
+    expect(PaymentAttempt::query()->count())->toBe(1);
+
+    $providerKey = md5('x-change-provider-verificationnetbank');
+    RateLimiter::clear($providerKey);
+    for ($i = 0; $i < 30; $i++) {
+        RateLimiter::hit($providerKey, 60);
+    }
+    $this->postJson($url)->assertStatus(429)->assertJsonPath('code', 'PAYMENT_CHECK_RATE_LIMITED');
+    RateLimiter::clear($providerKey);
+
+    $verifier = Mockery::mock(VerifyPaymentAttempt::class);
+    $verifier->shouldReceive('handle')->once()->andThrow(new LockTimeoutException);
+    $this->app->instance(VerifyPaymentAttempt::class, $verifier);
+    $this->postJson($url)->assertOk()->assertJsonPath('data.state', 'checking');
+
+    partnerPayableGatewayAuthenticateExisting($issuer, ['pay-codes:pay']);
+    $this->postJson($url)->assertNotFound();
+    partnerPayableGatewayAuthenticateExisting($issuer, ['pay-codes:read']);
+    $this->postJson($url)->assertForbidden();
 });
 
 it('exposes safe attempt states only to an authorized owner', function (): void {

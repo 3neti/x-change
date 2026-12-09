@@ -118,6 +118,7 @@ Cache the returned token only until `expires_in`; request a new token after expi
 | `GET /api/partner/v1/pay-codes/{code}` | `pay-codes:read` | No |
 | `POST /api/partner/v1/pay-codes/{code}/payment-attempts` | `pay-codes:pay` | Yes |
 | `GET /api/partner/v1/pay-codes/{code}/payment-attempts/{reference}` | `pay-codes:read` | No |
+| `POST /api/partner/v1/machine-sales/{device}/{order}/payment-check` | `pay-codes:pay` | No |
 | `POST /api/partner/v1/pay-codes/{code}/cancellation` | `pay-codes:cancel` | Yes |
 | `GET /api/partner/v1/pay-codes/by-reference/{externalReference}` | `pay-codes:read` | No |
 | `POST /api/partner/v1/account-funded-orders` | `funded-orders:create` **and** `pay-codes:issue` | Yes |
@@ -127,6 +128,8 @@ Cache the returned token only until `expires_in`; request a new token after expi
 All Partner calls use `Authorization: Bearer <access token>` and `Accept: application/json`. JSON requests use `Content-Type: application/json`. Issuance and both funded-order creation routes require an `Idempotency-Key`; direct issuance and account-funded orders also require an `external_reference`. The reference is unique within the client. An account-funded order supports one Pay Code per order.
 
 For a customer payment, issue a payable Pay Code, then create its QR with `POST /pay-codes/{code}/payment-attempts` and a separate stable `Idempotency-Key`. The response includes the attempt reference and QR data when available; an identical replay returns the original response. Poll the attempt status endpoint for that reference. `settled` means collection completed; `verified_settlement_pending` and `review_required` require recovery, and `credited_to_client_funds` does not mean the Pay Code was paid. No other state proves that a payment did not occur. Do not create a new sale merely because a check is delayed. The endpoint reads persisted state; background verification remains responsible for checking the provider. See `bpls-qrph-integration-guide.md` for request examples.
+
+For a machine sale owned by the authenticated partner client, `POST /machine-sales/{device}/{order}/payment-check` checks its existing payment synchronously without creating another QR. `checking` means another check is in progress; `awaiting_payment` is not proof that payment failed; `verified_settlement_pending` means do not pay again; `settled` means collection completed. `review_required`, `credited_to_client_funds`, `expired`, and `cancelled` are not permission to dispense. A 429 or 503 means check again later while normal recovery continues. This additive endpoint is not a Jetinno A5 protocol command.
 
 ### Three account-backed issuance journeys
 

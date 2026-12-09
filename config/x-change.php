@@ -3197,6 +3197,11 @@ return [
     ],
 
     'machine_sales' => [
+        'fast_verification' => [
+            'enabled' => (bool) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ENABLED', false),
+            'active_seconds' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ACTIVE_SECONDS', 180),
+            'batch_size' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_BATCH_SIZE', 20),
+        ],
         'qr_decoders' => [
             'netbank' => env('X_CHANGE_NETBANK_QR_DECODER'),
         ],

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\CancelPartnerPayCodeController;
+use LBHurtado\XChange\Http\Controllers\PartnerApi\CheckPartnerMachineSalePaymentController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\CreatePartnerAccountFundedOrderController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\CreatePartnerFundedOrderController;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\CreatePartnerPayCodePaymentAttemptController;
@@ -74,6 +75,10 @@ Route::prefix($prefix)
         Route::middleware(EnsurePartnerApiClient::using('pay-codes:pay'))
             ->post('/pay-codes/{code}/payment-attempts', CreatePartnerPayCodePaymentAttemptController::class)
             ->name('pay-codes.payment-attempts.store');
+
+        Route::middleware([EnsurePartnerApiClient::using('pay-codes:pay'), 'throttle:x-change-payment-check'])
+            ->post('/machine-sales/{device}/{order}/payment-check', CheckPartnerMachineSalePaymentController::class)
+            ->name('machine-sales.payment-check');
 
         Route::middleware(EnsurePartnerApiClient::using('pay-codes:read'))
             ->get('/pay-codes/{code}/payment-attempts/{reference}', ShowPartnerPaymentAttemptController::class)

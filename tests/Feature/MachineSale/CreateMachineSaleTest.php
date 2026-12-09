@@ -76,6 +76,7 @@ it('decodes a provider QR on demand for the explicitly commissioned cloud channe
     $request = new CreateMachineSaleData('sandbox', 'DEVICE1', 'ORDER1', 'MERCHANT1', 'LATTE', 'Latte', 1_000, 'PHP', 'Latte', 'jetinno', null);
     $first = app(CreateMachineSale::class)->handle($client, $request);
     $replay = app(CreateMachineSale::class)->handle($client, $request);
+    $sale = MachineSale::query()->sole();
     expect(strlen($first->qrContent))->toBe(175)
         ->and($replay->qrContent)->toBe($first->qrContent)
         ->and($replay->replayed)->toBeTrue()
@@ -83,6 +84,26 @@ it('decodes a provider QR on demand for the explicitly commissioned cloud channe
         ->and(Voucher::query()->count())->toBe(1)
         ->and(PaymentAttempt::query()->count())->toBe(1)
         ->and(json_encode(MachineSale::query()->sole()->metadata))->not->toContain(str_repeat('X', 175));
+
+    Queue::fake();
+    $this->artisan('xchange:payments:verify-open', ['--provider' => 'netbank', '--machine-active' => true])->assertSuccessful();
+    Queue::assertPushed(VerifyPaymentAttemptJob::class, fn (VerifyPaymentAttemptJob $job): bool => $job->paymentAttemptId === $sale->payment_attempt_id);
+
+    $sale->update(['status' => MachineSaleStatus::ReviewRequired]);
+    Queue::fake();
+    $this->artisan('xchange:payments:verify-open', ['--provider' => 'netbank', '--machine-active' => true])->assertSuccessful();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+
+    $sale->update(['status' => MachineSaleStatus::AwaitingPayment]);
+    $sale->paymentAttempt->forceFill(['expires_at' => now()->subSecond()])->saveQuietly();
+    Queue::fake();
+    $this->artisan('xchange:payments:verify-open', ['--provider' => 'netbank', '--machine-active' => true])->assertSuccessful();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+
+    $sale->paymentAttempt->forceFill(['expires_at' => now()->addMinutes(10), 'instructions_created_at' => now()->subMinutes(4)])->saveQuietly();
+    Queue::fake();
+    $this->artisan('xchange:payments:verify-open', ['--provider' => 'netbank', '--machine-active' => true])->assertSuccessful();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
 });
 
 it('holds a decoded QR for review when provider details do not match', function (string $field, string $badValue): void {

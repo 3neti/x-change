@@ -30,6 +30,7 @@ use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PartnerApiClientStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
+use LBHurtado\XChange\Http\Controllers\PartnerApi\CheckPartnerMachineSalePaymentController;
 use LBHurtado\XChange\Integrations\XApi\JetinnoMachineSales;
 use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Models\MachineSale;
@@ -39,6 +40,7 @@ use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
+use LBHurtado\XChange\Services\PartnerApi\PartnerApiRequestContext;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 
@@ -93,8 +95,11 @@ it('creates and reuses the same sale with its frozen connection through the adap
     $attempt = $sale->paymentAttempt;
     $provider = app(FakeFundingProviderAdapter::class);
     $provider->fundingVerificationResolver = fn () => throw new ProviderFundingNotObserved;
-    $verify = app(VerifyPaymentAttempt::class);
-    $verify->handle($attempt, PaymentVerificationTrigger::Schedule);
+    $context = app(PartnerApiRequestContext::class);
+    $context->setClient($client);
+    $check = app(CheckPartnerMachineSalePaymentController::class);
+    $firstCheck = app()->call($check, ['device' => 'device', 'order' => 'order']);
+    expect($firstCheck->getData(true)['data']['state'])->toBe('awaiting_payment');
     expect($sale->fresh()->status)->toBe(MachineSaleStatus::AwaitingPayment);
     $provider->fundingVerificationResolver = null;
     $provider->fundingObservation = new ProviderFundingObservationData(
@@ -105,8 +110,10 @@ it('creates and reuses the same sale with its frozen connection through the adap
         fundingAddress: 'sha256:'.hash('sha256', (string) $attempt->funding_address_ciphertext),
         occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(), metadata: ['destination_verified' => true],
     );
-    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
-    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    $paidCheck = app()->call($check, ['device' => 'device', 'order' => 'order']);
+    $repeatedCheck = app()->call($check, ['device' => 'device', 'order' => 'order']);
+    expect($paidCheck->getData(true)['data']['state'])->toBe('settled')
+        ->and($repeatedCheck->getData(true)['data']['state'])->toBe('settled');
     expect(VoucherCollection::query()->count())->toBe(1)
         ->and($sale->fresh()->status)->toBe(MachineSaleStatus::PaymentConfirmed);
     $outbox = MachineSaleAuthorizationOutbox::query()->sole();

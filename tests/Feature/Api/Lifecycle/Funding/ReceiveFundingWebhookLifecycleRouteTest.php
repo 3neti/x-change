@@ -25,7 +25,7 @@ it('stores authenticated raw evidence without changing a balance', function () {
 
     $response = fundingWebhookRequest($this, 'netbank', $body);
 
-    $response->assertAccepted()
+    $response->assertOk()
         ->assertJsonPath('success', true)
         ->assertJsonPath('data.acknowledgement', 'accepted')
         ->assertJsonPath('data.provider', 'netbank')
@@ -53,8 +53,8 @@ it('stores authenticated raw evidence without changing a balance', function () {
 });
 
 it('deduplicates replayed provider evidence by its raw body', function () {
-    fundingWebhookRequest($this, 'netbank', 'same opaque provider body')->assertAccepted();
-    fundingWebhookRequest($this, 'netbank', 'same opaque provider body')->assertAccepted();
+    fundingWebhookRequest($this, 'netbank', 'same opaque provider body')->assertOk();
+    fundingWebhookRequest($this, 'netbank', 'same opaque provider body')->assertOk();
 
     expect(WebhookReceipt::query()->count())->toBe(1);
 });

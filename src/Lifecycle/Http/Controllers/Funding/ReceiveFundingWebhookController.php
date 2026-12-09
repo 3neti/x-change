@@ -83,7 +83,7 @@ class ReceiveFundingWebhookController extends Controller
         ], [
             'balance_changed' => false,
             'verification_queued' => true,
-        ], 202);
+        ], $provider === 'netbank' ? 200 : 202);
     }
 
     private function signature(Request $request): ?string
