@@ -101,6 +101,14 @@ final class CockpitDocumentationPageController extends Controller
                     ['label' => 'Getting Started', 'description' => 'Adopt x-change in a fresh Laravel application.', 'href' => 'https://github.com/3neti/x-change/blob/main/GETTING_STARTED.md', 'external' => true],
                     ['label' => 'Deployment Guide', 'description' => 'Install, commission, and verify a thin host.', 'href' => 'https://github.com/3neti/x-change/blob/main/DEPLOYMENT.md', 'external' => true],
                     ['label' => 'BPLS QR Ph Developer Guide', 'description' => 'Issue payable Pay Codes and render QR Ph payment instructions through the Partner API.', 'href' => 'https://github.com/3neti/x-change/blob/main/docs/partner-api/bpls-qrph-integration-guide.md', 'external' => true],
+                    CockpitJetinnoKitDownloadController::path('collection') !== null
+                        ? ['label' => 'Jetinno Postman collection', 'description' => 'Download requests for the Jetinno machine payment journey.', 'href' => route('x-change.cockpit.documentation.jetinno-kit', ['file' => 'collection']), 'download' => true] : null,
+                    CockpitJetinnoKitDownloadController::path('environment') !== null
+                        ? ['label' => 'Jetinno environment template', 'description' => 'Download the credential-free Postman environment.', 'href' => route('x-change.cockpit.documentation.jetinno-kit', ['file' => 'environment']), 'download' => true] : null,
+                    CockpitJetinnoKitDownloadController::path('guide') !== null
+                        ? ['label' => 'Jetinno integration guide', 'description' => 'Download setup, payment and callback instructions.', 'href' => route('x-change.cockpit.documentation.jetinno-kit', ['file' => 'guide']), 'download' => true] : null,
+                    CockpitJetinnoKitDownloadController::path('license') !== null
+                        ? ['label' => 'Jetinno kit QR license', 'description' => 'Download the bundled QR renderer license.', 'href' => route('x-change.cockpit.documentation.jetinno-kit', ['file' => 'license']), 'download' => true] : null,
                     ['label' => 'Package Reference', 'description' => 'Architecture, commands, and package boundaries.', 'href' => 'https://github.com/3neti/x-change', 'external' => true],
                     $this->systemReadinessAccess->isVisible()
                         ? ['label' => 'System Readiness', 'description' => 'Deployment diagnostics for enabled workspaces.', 'href' => route('x-change.cockpit.diagnostics.runtime-profile')]

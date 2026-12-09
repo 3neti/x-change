@@ -28,6 +28,7 @@ type DocumentationLink = {
     description: string;
     href: string;
     external?: boolean;
+    download?: boolean;
     visible?: boolean;
 };
 
@@ -397,10 +398,11 @@ function visibleLinks(links: DocumentationLink[]): DocumentationLink[] {
                         :key="link.href + link.label"
                     >
                         <a
-                            v-if="link.external"
+                            v-if="link.external || link.download"
                             :href="link.href"
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            :target="link.external ? '_blank' : undefined"
+                            :rel="link.external ? 'noopener noreferrer' : undefined"
+                            :download="link.download || undefined"
                             class="group rounded-2xl border border-slate-100 bg-slate-50 p-3 transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:border-slate-700"
                             data-testid="documentation-builder-link"
                         >
