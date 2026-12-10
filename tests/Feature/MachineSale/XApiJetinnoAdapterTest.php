@@ -33,6 +33,7 @@ use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Http\Controllers\PartnerApi\CheckPartnerMachineSalePaymentController;
 use LBHurtado\XChange\Integrations\XApi\JetinnoMachineSales;
 use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
+use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\MachineSaleAuthorizationOutbox;
 use LBHurtado\XChange\Models\PartnerApiClient;
@@ -229,7 +230,8 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     $provider = app(FakeFundingProviderAdapter::class);
     $provider->fundingVerificationResolver = fn () => throw new ProviderFundingNotObserved;
     $verify = app(VerifyPaymentAttempt::class);
-    $verify->handle($attempt, PaymentVerificationTrigger::Schedule);
+    $fastJob = new VerifyPaymentAttemptJob((int) $attempt->getKey(), 'netbank', PaymentVerificationTrigger::MachineFast);
+    $fastJob->handle($verify);
     expect(MachineSaleAuthorizationOutbox::query()->count())->toBe(0);
     $provider->fundingVerificationResolver = null;
     $provider->fundingObservation = new ProviderFundingObservationData(
@@ -240,10 +242,11 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
         fundingAddress: 'sha256:'.hash('sha256', (string) $attempt->funding_address_ciphertext),
         occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(), metadata: ['destination_verified' => true],
     );
-    $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
+    $fastJob->handle($verify);
     $verify->handle($attempt->fresh(), PaymentVerificationTrigger::Schedule);
     expect(VoucherCollection::query()->count())->toBe(1)
-        ->and($sale->fresh()->status)->toBe(MachineSaleStatus::PaymentConfirmed);
+        ->and($sale->fresh()->status)->toBe(MachineSaleStatus::PaymentConfirmed)
+        ->and($attempt->events()->where('event_type', 'provider_payment_verified')->where('trigger', 'machine_fast')->exists())->toBeTrue();
     Http::fake(['https://jetinno.test/notify' => Http::sequence()->push([], 503)->push(['returnCode' => 'SUCCESS', 'msg' => 'OK'], 200)]);
     $outbox = MachineSaleAuthorizationOutbox::query()->sole();
     $job = new DeliverMachineSaleAuthorizationJob($outbox->getKey());

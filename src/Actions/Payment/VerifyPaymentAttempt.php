@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Actions\Payment;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
 use LBHurtado\EmiCore\Data\Funding\FundingVerificationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
@@ -157,6 +158,7 @@ class VerifyPaymentAttempt
             );
         }
 
+        $providerStartedAt = microtime(true);
         try {
             $observationData = $this->providers
                 ->for($attempt->provider_code)
@@ -184,6 +186,14 @@ class VerifyPaymentAttempt
                 ['last_checked_at' => now()],
                 ['failure_type' => class_basename($exception)],
             );
+        } finally {
+            if ($trigger === PaymentVerificationTrigger::MachineFast) {
+                Log::info('Machine payment provider check completed.', [
+                    'payment_attempt_id' => (int) $attempt->getKey(),
+                    'trigger' => $trigger->value,
+                    'duration_ms' => (int) round((microtime(true) - $providerStartedAt) * 1000),
+                ]);
+            }
         }
 
         $observation = $this->recordObservation->handle($observationData);

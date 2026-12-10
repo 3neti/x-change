@@ -24,6 +24,7 @@ use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
 use LBHurtado\XChange\Services\MachineSale\MachineQrContentResolver;
+use LBHurtado\XChange\Services\Payment\MachinePaymentWorkerReadiness;
 use LogicException;
 use Throwable;
 
@@ -142,13 +143,15 @@ final readonly class CreateMachineSale
 
             $result = $this->finalizeQr($sale, $voucher, $attempt, $policy);
 
+            $dedicatedVerification = (bool) config('x-change.machine_sales.fast_verification.dedicated_enabled', false)
+                && $attempt->provider_code === 'netbank'
+                && app(MachinePaymentWorkerReadiness::class)->isReady();
             VerifyPaymentAttemptJob::dispatch(
                 paymentAttemptId: (int) $attempt->getKey(),
                 providerCode: $attempt->provider_code,
-                trigger: PaymentVerificationTrigger::Schedule,
-            )->delay(now()->addSeconds(max(0, (int) config(
-                'x-change.machine_sales.initial_verification_delay_seconds',
-                15,
+                trigger: $dedicatedVerification ? PaymentVerificationTrigger::MachineFast : PaymentVerificationTrigger::Schedule,
+            )->delay(now()->addSeconds($dedicatedVerification ? 0 : max(0, (int) config(
+                'x-change.machine_sales.initial_verification_delay_seconds', 15,
             ))));
 
             return $result;

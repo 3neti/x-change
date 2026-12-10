@@ -26,6 +26,7 @@ it('advertises and loads the versioned package queue manifest', function (): voi
             'partner-payments',
             'voucher-events',
             'machine-sales',
+            'machine-payments',
             'issuance',
         ]);
 });
@@ -53,11 +54,12 @@ it('declares every package queued job exactly once', function (): void {
     sort($declared);
 
     expect($declared)->toBe($discovered)
-        ->and($declared)->toHaveCount(31);
+        ->and($declared)->toHaveCount(32);
 });
 
 it('resolves configurable queue selectors without silently merging lanes', function (): void {
     config()->set('x-change.redemption.feedback.queue', 'custom-feedback');
+    config()->set('x-change.machine_sales.fast_verification.queue', 'custom-machine-payments');
 
     $resolved = collect(app(QueueTopologyManifest::class)->resolved())->keyBy('lane');
 
@@ -67,6 +69,7 @@ it('resolves configurable queue selectors without silently merging lanes', funct
         ->and($resolved['partner-payments']['effective_queues'])->toBe(['partner-payments'])
         ->and($resolved['voucher-events']['effective_queues'])->toBe(['voucher-events'])
         ->and($resolved['machine-sales']['effective_queues'])->toBe(['x-change-machine-sales'])
+        ->and($resolved['machine-payments']['effective_queues'])->toBe(['custom-machine-payments'])
         ->and($resolved['issuance']['effective_queues'])->toBe(['x-change-issuance'])
         ->and($resolved['issuance']['status'])->toBe('active');
 });

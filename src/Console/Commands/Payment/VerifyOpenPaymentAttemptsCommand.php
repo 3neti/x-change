@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Console\Commands\Payment;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
@@ -19,12 +20,18 @@ class VerifyOpenPaymentAttemptsCommand extends Command
         {--provider=netbank : Payment provider code}
         {--limit= : Maximum attempts to inspect in this run}
         {--machine-active : Restrict to recent, unpaid machine sales}
+        {--machine-fast : Dispatch active machine checks to the dedicated queue}
         {--created-since= : Restrict to attempts created at or after this UTC timestamp}';
 
     protected $description = 'Queue authoritative provider verification for open Payment Attempts';
 
     public function handle(): int
     {
+        if ($this->option('machine-fast') && ! $this->option('machine-active')) {
+            $this->components->error('Fast machine checks require the active machine filter.');
+
+            return self::INVALID;
+        }
         $provider = strtolower(trim((string) $this->option('provider')));
 
         if ($provider === '' || ! config()->has("x-change.funding.providers.{$provider}")) {
@@ -66,6 +73,7 @@ class VerifyOpenPaymentAttemptsCommand extends Command
         }
 
         $queued = 0;
+        $leaseLost = false;
 
         PaymentAttempt::query()
             ->where('provider_code', $provider)
@@ -101,16 +109,38 @@ class VerifyOpenPaymentAttemptsCommand extends Command
             ->oldest('expires_at')
             ->oldest('id')
             ->limit($limit)
-            ->each(function (PaymentAttempt $attempt) use ($provider, &$queued): void {
+            ->each(function (PaymentAttempt $attempt) use ($provider, &$queued, &$leaseLost): bool {
+                if ($this->option('machine-fast') && app()->bound('x-change.machine-verifier.lease')
+                    && ! app('x-change.machine-verifier.lease')->isOwnedByCurrentProcess()) {
+                    $leaseLost = true;
+
+                    return false;
+                }
                 VerifyPaymentAttemptJob::dispatch(
                     paymentAttemptId: (int) $attempt->getKey(),
                     providerCode: $provider,
-                    trigger: PaymentVerificationTrigger::Schedule,
+                    trigger: $this->option('machine-fast') ? PaymentVerificationTrigger::MachineFast : PaymentVerificationTrigger::Schedule,
                 );
+                if ($this->option('machine-fast')) {
+                    Log::info('Machine payment verification dispatch requested.', [
+                        'payment_attempt_id' => (int) $attempt->getKey(),
+                        'trigger' => PaymentVerificationTrigger::MachineFast->value,
+                    ]);
+                }
                 $queued++;
+
+                return true;
             });
 
-        $this->components->info("Queued {$queued} payment verification check(s).");
+        if ($leaseLost) {
+            $this->components->error('The machine verifier lost its lease before completing the batch.');
+
+            return self::FAILURE;
+        }
+
+        $this->components->info($this->option('machine-fast')
+            ? "Requested verification for {$queued} active machine payment(s)."
+            : "Queued {$queued} payment verification check(s).");
 
         return self::SUCCESS;
     }

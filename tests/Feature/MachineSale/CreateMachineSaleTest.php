@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 use LBHurtado\EmiCore\Contracts\FundingQrCodeDecoder;
 use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
@@ -20,6 +21,7 @@ use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Data\MachineSale\MachineSaleAuthorizationDeliveryData;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
 use LBHurtado\XChange\Enums\PartnerApiClientStatus;
+use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Exceptions\MachineSaleQrPolicyRejected;
 use LBHurtado\XChange\Jobs\MachineSale\DeliverMachineSaleAuthorizationJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
@@ -29,6 +31,7 @@ use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Payment\MachinePaymentWorkerReadiness;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
 
@@ -88,6 +91,33 @@ it('decodes a provider QR on demand for the explicitly commissioned cloud channe
     Queue::fake();
     $this->artisan('xchange:payments:verify-open', ['--provider' => 'netbank', '--machine-active' => true])->assertSuccessful();
     Queue::assertPushed(VerifyPaymentAttemptJob::class, fn (VerifyPaymentAttemptJob $job): bool => $job->paymentAttemptId === $sale->payment_attempt_id);
+
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    config()->set('queue.default', 'redis');
+    Cache::put(MachinePaymentWorkerReadiness::heartbeatKey(), now()->toIso8601String(), 120);
+    Queue::fake();
+    $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertSuccessful();
+    Queue::assertPushed(VerifyPaymentAttemptJob::class, fn (VerifyPaymentAttemptJob $job): bool => $job->paymentAttemptId === $sale->payment_attempt_id
+        && $job->trigger === PaymentVerificationTrigger::MachineFast
+        && $job->queue === 'x-change-machine-payments');
+    $this->artisan('xchange:payments:machine-verifier-health', ['--json' => true])
+        ->expectsOutputToContain('"oldest_due_seconds":0');
+
+    Queue::fake();
+    $lostLease = Mockery::mock();
+    $lostLease->shouldReceive('isOwnedByCurrentProcess')->andReturnFalse();
+    app()->instance('x-change.machine-verifier.lease', $lostLease);
+    try {
+        $this->artisan('xchange:payments:verify-open', ['--machine-active' => true, '--machine-fast' => true])->assertFailed();
+        Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+    } finally {
+        app()->forgetInstance('x-change.machine-verifier.lease');
+    }
+
+    Cache::forget(MachinePaymentWorkerReadiness::heartbeatKey());
+    Queue::fake();
+    $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertSuccessful();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
 
     $sale->update(['status' => MachineSaleStatus::ReviewRequired]);
     Queue::fake();
@@ -152,8 +182,31 @@ it('rejects an unavailable decoder before issuing a Pay Code', function (): void
         ->and(PaymentAttempt::query()->count())->toBe(0);
 });
 
+it('keeps the initial check on the ordinary queue when the dedicated worker is unavailable', function (): void {
+    Queue::fake();
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    config()->set('queue.default', 'redis');
+    Cache::forget(MachinePaymentWorkerReadiness::heartbeatKey());
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) str()->ulid(), 'oauth_client_id' => 'machine-worker-unavailable', 'name' => 'Worker unavailable',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(), 'environment' => 'sandbox',
+        'status' => PartnerApiClientStatus::Active, 'scopes' => ['pay-codes:issue'],
+        'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
+    ]);
+    $request = new CreateMachineSaleData('sandbox', 'DEVICE1', 'ORDER1', 'MERCHANT1', 'LATTE', 'Latte', 1_000, 'PHP', 'Latte', 'jetinno', null);
+
+    app(CreateMachineSale::class)->handle($client, $request);
+
+    Queue::assertPushed(VerifyPaymentAttemptJob::class, fn (VerifyPaymentAttemptJob $job): bool => $job->trigger === PaymentVerificationTrigger::Schedule
+        && $job->queue === 'x-change-funding');
+});
+
 it('issues one payable Pay Code and one provider QR for an idempotent machine sale', function (): void {
     Queue::fake();
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    config()->set('queue.default', 'redis');
+    Cache::put(MachinePaymentWorkerReadiness::heartbeatKey(), now()->toIso8601String(), 120);
     $issuer = actingAsTestUser();
     $client = PartnerApiClient::query()->create([
         'reference' => (string) str()->ulid(),
@@ -197,6 +250,8 @@ it('issues one payable Pay Code and one provider QR for an idempotent machine sa
         ->and((float) data_get($sale->voucher->metadata, 'instructions.target_amount'))->toBe(125.0);
 
     Queue::assertPushed(VerifyPaymentAttemptJob::class, 1);
+    Queue::assertPushed(VerifyPaymentAttemptJob::class, fn (VerifyPaymentAttemptJob $job): bool => $job->trigger === PaymentVerificationTrigger::MachineFast
+        && $job->queue === 'x-change-machine-payments');
 
     app(QueueMachineSaleAuthorization::class)->handle($sale->paymentAttempt);
     $outbox = MachineSaleAuthorizationOutbox::query()->sole();

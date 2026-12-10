@@ -2,10 +2,20 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Queue\Events\UniqueJobSkipped;
 use Illuminate\Queue\SyncQueue;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use LBHurtado\XChange\Enums\FundingVerificationTrigger;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
@@ -15,10 +25,13 @@ use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingWebhookReceiptJob;
 use LBHurtado\XChange\Jobs\Payment\MonitorPaymentAttemptJob;
 use LBHurtado\XChange\Jobs\Payment\ReconcileValueFlowPayoutJob;
+use LBHurtado\XChange\Jobs\Payment\RecordMachinePaymentWorkerHeartbeatJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyAdditionalQrPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Providers\XChangeServiceProvider;
+use LBHurtado\XChange\Queue\Middleware\InstrumentedMachineProviderRateLimit;
+use LBHurtado\XChange\Services\Payment\MachinePaymentWorkerReadiness;
 
 beforeEach(function (): void {
     Queue::fake();
@@ -57,6 +70,184 @@ it('does not queue Payment Attempts for a disabled provider', function (): void 
         ->assertSuccessful();
 
     Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+});
+
+it('does not start the dedicated verifier without explicit configuration', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', false);
+
+    $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertFailed();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+});
+
+it('does not dispatch when another dedicated verifier holds the lease', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    $lock = Cache::lock('x-change:machine-payment-verifier:leader', 120);
+    expect($lock->get())->toBeTrue();
+
+    try {
+        $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertSuccessful();
+        Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+    } finally {
+        $lock->release();
+    }
+});
+
+it('takes over after the previous verifier lease expires', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    $this->freezeTime();
+    $lock = Cache::lock('x-change:machine-payment-verifier:leader', 1);
+    expect($lock->get())->toBeTrue();
+    $this->travel(2)->seconds();
+
+    $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertSuccessful();
+    expect(Cache::get('x-change:machine-payment-verifier:heartbeat'))->not->toBeNull();
+});
+
+it('coordinates a leader with a verifier in a separate process using shared cache', function (): void {
+    if (! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires pcntl for a separate verifier process.');
+    }
+
+    $database = tempnam(sys_get_temp_dir(), 'machine-verifier-cache-');
+    $resultFile = tempnam(sys_get_temp_dir(), 'machine-verifier-result-');
+    if ($database === false || $resultFile === false) {
+        throw new RuntimeException('Unable to prepare the shared-cache fixture.');
+    }
+    $previousDriver = Cache::getDefaultDriver();
+    config()->set('database.connections.machine_verifier_cache', ['driver' => 'sqlite', 'database' => $database, 'prefix' => '', 'foreign_key_constraints' => true]);
+    config()->set('cache.stores.machine_verifier_cache', ['driver' => 'database', 'connection' => 'machine_verifier_cache', 'table' => 'cache', 'lock_table' => 'cache_locks', 'lock_lottery' => [0, 100]]);
+    Schema::connection('machine_verifier_cache')->create('cache', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->mediumText('value');
+        $table->integer('expiration');
+    });
+    Schema::connection('machine_verifier_cache')->create('cache_locks', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->string('owner');
+        $table->integer('expiration');
+    });
+    Cache::setDefaultDriver('machine_verifier_cache');
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    $leader = Cache::lock('x-change:machine-payment-verifier:leader', 120);
+
+    try {
+        expect($leader->get())->toBeTrue();
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            throw new RuntimeException('Unable to start the verifier fixture process.');
+        }
+        if ($pid === 0) {
+            try {
+                DB::purge('machine_verifier_cache');
+                Cache::forgetDriver('machine_verifier_cache');
+                $exitCode = Artisan::call('xchange:payments:machine-verifier', ['--once' => true]);
+                file_put_contents($resultFile, json_encode(['exit' => $exitCode, 'output' => Artisan::output()], JSON_THROW_ON_ERROR));
+                exit(0);
+            } catch (Throwable $exception) {
+                file_put_contents($resultFile, $exception::class);
+                exit(1);
+            }
+        }
+        pcntl_waitpid($pid, $status);
+        expect(pcntl_wexitstatus($status))->toBe(0);
+        $child = json_decode((string) file_get_contents($resultFile), true, flags: JSON_THROW_ON_ERROR);
+        expect($child['exit'])->toBe(0)->and($child['output'])->toContain('Another verifier holds the leader lease.');
+
+        $leader->release();
+        $orphan = pcntl_fork();
+        if ($orphan === -1) {
+            throw new RuntimeException('Unable to start the orphaned-lease fixture process.');
+        }
+        if ($orphan === 0) {
+            DB::purge('machine_verifier_cache');
+            Cache::forgetDriver('machine_verifier_cache');
+            exit(Cache::lock('x-change:machine-payment-verifier:leader', 1)->get() ? 0 : 1);
+        }
+        pcntl_waitpid($orphan, $status);
+        expect(pcntl_wexitstatus($status))->toBe(0);
+        sleep(2);
+        $this->artisan('xchange:payments:machine-verifier', ['--once' => true])->assertSuccessful();
+        expect(Cache::get('x-change:machine-payment-verifier:heartbeat'))->not->toBeNull();
+    } finally {
+        $leader->release();
+        Cache::setDefaultDriver($previousDriver);
+        Cache::forgetDriver('machine_verifier_cache');
+        DB::purge('machine_verifier_cache');
+        @unlink($database);
+        @unlink($resultFile);
+    }
+});
+
+it('does not report a current heartbeat when the verifier has not run', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    Cache::forget('x-change:machine-payment-verifier:heartbeat');
+
+    $this->artisan('xchange:payments:machine-verifier-health', ['--json' => true])
+        ->expectsOutputToContain('"heartbeat_healthy":false')
+        ->assertFailed();
+});
+
+it('requires a dedicated worker heartbeat independently of the verifier heartbeat', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    config()->set('queue.default', 'redis');
+    Cache::put('x-change:machine-payment-verifier:heartbeat', now()->toIso8601String(), 120);
+    Cache::forget(MachinePaymentWorkerReadiness::heartbeatKey());
+    $this->artisan('xchange:payments:machine-verifier-health', ['--json' => true])
+        ->expectsOutputToContain('"worker_heartbeat_healthy":false')
+        ->assertFailed();
+
+    (new RecordMachinePaymentWorkerHeartbeatJob)->handle();
+    $this->artisan('xchange:payments:machine-verifier-health', ['--json' => true])
+        ->expectsOutputToContain('"worker_heartbeat_healthy":true');
+    config()->set('x-change.machine_sales.fast_verification.queue', 'another-machine-queue');
+    expect(app(MachinePaymentWorkerReadiness::class)->isReady())->toBeFalse();
+    config()->set('queue.default', 'sync');
+    Cache::put(MachinePaymentWorkerReadiness::heartbeatKey(), now()->toIso8601String(), 120);
+    expect(app(MachinePaymentWorkerReadiness::class)->isReady())->toBeFalse();
+});
+
+it('rejects an unbounded fast-machine dispatch', function (): void {
+    $this->artisan('xchange:payments:verify-open', ['--machine-fast' => true])->assertFailed();
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
+});
+
+it('records queue acceptance and uniqueness skips without logging payment evidence', function (): void {
+    Log::spy();
+    $job = new VerifyPaymentAttemptJob(42, 'netbank', PaymentVerificationTrigger::MachineFast);
+    Event::dispatch(new JobQueued('redis', 'x-change-machine-payments', 'job-id', $job, '{}', null));
+    Event::dispatch(new UniqueJobSkipped($job));
+
+    Log::shouldHaveReceived('info')->with('Machine payment verification queued.', ['payment_attempt_id' => 42, 'trigger' => 'machine_fast'])->once();
+    Log::shouldHaveReceived('info')->with('Machine payment verification skipped as duplicate.', ['payment_attempt_id' => 42, 'trigger' => 'machine_fast'])->once();
+});
+
+it('defers a fast check at the existing provider rate limit and records the reason', function (): void {
+    Log::spy();
+    RateLimiter::for('machine-test-provider', fn (): Limit => Limit::perMinute(1)->by('netbank'));
+    RateLimiter::clear(md5('machine-test-providernetbank'));
+    $first = (new VerifyPaymentAttemptJob(41, 'netbank', PaymentVerificationTrigger::MachineFast))->withFakeQueueInteractions();
+    $second = (new VerifyPaymentAttemptJob(42, 'netbank', PaymentVerificationTrigger::MachineFast))->withFakeQueueInteractions();
+    $middleware = new InstrumentedMachineProviderRateLimit('machine-test-provider');
+    $runs = 0;
+    $next = function () use (&$runs): void {
+        $runs++;
+    };
+
+    $middleware->handle($first, $next);
+    $middleware->handle($second, $next);
+
+    expect($runs)->toBe(1);
+    $second->assertReleased();
+    Log::shouldHaveReceived('info')->with('Machine payment verification deferred by provider rate limit.', ['payment_attempt_id' => 42, 'trigger' => 'machine_fast'])->once();
+});
+
+it('shares the same unique payment lock across fast and ordinary queues', function (): void {
+    $fast = new VerifyPaymentAttemptJob(42, 'netbank', PaymentVerificationTrigger::MachineFast);
+    $ordinary = new VerifyPaymentAttemptJob(42, 'netbank', PaymentVerificationTrigger::Schedule);
+
+    expect($fast->uniqueId())->toBe($ordinary->uniqueId())
+        ->and($fast->queue)->toBe('x-change-machine-payments')
+        ->and($ordinary->queue)->toBe('x-change-funding');
 });
 
 it('queues verified Payment Attempts for provider-free settlement retry', function (): void {

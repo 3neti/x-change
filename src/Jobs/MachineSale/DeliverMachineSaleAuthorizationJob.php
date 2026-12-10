@@ -13,6 +13,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use LBHurtado\XApi\ConnectionResolver;
 use LBHurtado\XApi\Contracts\AuthorizationDelivery;
 use LBHurtado\XChange\Contracts\MachineSaleAuthorizationDeliveryContract;
@@ -62,6 +63,8 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
             return;
         }
 
+        $startedAt = microtime(true);
+        Log::info('Machine authorization delivery started.', ['machine_sale_id' => $outbox->machine_sale_id, 'outbox_id' => $outbox->getKey()]);
         try {
             $connection = data_get($outbox->sale->metadata, 'x_api_connection');
             if (is_string($connection) && $connection !== '') {
@@ -91,6 +94,12 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
                 $delivery->deliver($outbox->sale);
             }
         } catch (Throwable $exception) {
+            Log::warning('Machine authorization delivery failed.', [
+                'machine_sale_id' => $outbox->machine_sale_id,
+                'outbox_id' => $outbox->getKey(),
+                'failure_type' => $exception::class,
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            ]);
             DB::transaction(function () use ($outbox, $exception): void {
                 $locked = MachineSaleAuthorizationOutbox::query()->lockForUpdate()->findOrFail($outbox->getKey());
                 $locked->forceFill([
@@ -111,5 +120,10 @@ final class DeliverMachineSaleAuthorizationJob implements ShouldBeUnique, Should
             $locked->forceFill(['status' => 'delivered', 'attempts' => $locked->attempts + 1, 'delivered_at' => now(), 'last_error_class' => null])->save();
             $locked->sale->forceFill(['status' => MachineSaleStatus::AuthorizationDelivered])->save();
         }, 3);
+        Log::info('Machine authorization delivery completed.', [
+            'machine_sale_id' => $outbox->machine_sale_id,
+            'outbox_id' => $outbox->getKey(),
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+        ]);
     }
 }

@@ -24,6 +24,7 @@ use LBHurtado\XChange\Jobs\Payment\MonitorPaymentAttemptJob;
 use LBHurtado\XChange\Jobs\Payment\ProcessSettledPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\QueueIssuedPayCodeSmsJob;
 use LBHurtado\XChange\Jobs\Payment\ReconcileValueFlowPayoutJob;
+use LBHurtado\XChange\Jobs\Payment\RecordMachinePaymentWorkerHeartbeatJob;
 use LBHurtado\XChange\Jobs\Payment\RecoverSettledPayerIdentityJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyAdditionalQrPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
@@ -163,6 +164,26 @@ return [
             'tags' => ['package:x-change', 'lane:machine-sales'],
             'jobs' => [
                 DeliverMachineSaleAuthorizationJob::class => [],
+            ],
+        ],
+        'machine-payments' => [
+            'queue' => 'x-change-machine-payments',
+            'criticality' => 'financial',
+            'ordering' => 'independent',
+            'idempotency_required' => true,
+            'durable_recovery_required' => true,
+            'explicit_commissioning' => true,
+            'recommended' => [
+                'timeout' => 60,
+                'tries' => 1,
+                'backoff' => [10, 30, 120],
+                'max_processes' => 1,
+            ],
+            'tags' => ['package:x-change', 'lane:machine-payments'],
+            'jobs' => [
+                RecordMachinePaymentWorkerHeartbeatJob::class => [
+                    'configuration_key' => 'x-change.machine_sales.fast_verification.queue',
+                ],
             ],
         ],
         'issuance' => [
