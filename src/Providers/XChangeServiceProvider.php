@@ -2295,6 +2295,19 @@ class XChangeServiceProvider extends ServiceProvider
 
     protected function bootFundingVerificationSchedule(): void
     {
+        if ((bool) config('x-change.machine_sales.fast_verification.enabled', false)) {
+            $batchSize = max(1, min(100, (int) config('x-change.machine_sales.fast_verification.batch_size', 20)));
+
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
+                $schedule->command("xchange:payments:verify-open --provider=netbank --machine-active --limit={$batchSize}")
+                    ->name('xchange:payments:verify-active-machines:netbank')
+                    ->everyTenSeconds()
+                    ->onOneServer()
+                    ->withoutOverlapping(5)
+                    ->runInBackground();
+            });
+        }
+
         if ((bool) config('x-change.reserve_transfer.enabled', false)) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
                 $schedule->command('xchange:reserve:dispatch-issuances --limit=100')
@@ -2443,19 +2456,6 @@ class XChangeServiceProvider extends ServiceProvider
                     ->everyMinute()
                     ->onOneServer()
                     ->withoutOverlapping(5);
-            });
-        }
-
-        if ((bool) config('x-change.machine_sales.fast_verification.enabled', false)) {
-            $batchSize = max(1, min(100, (int) config('x-change.machine_sales.fast_verification.batch_size', 20)));
-
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
-                $schedule->command("xchange:payments:verify-open --provider=netbank --machine-active --limit={$batchSize}")
-                    ->name('xchange:payments:verify-active-machines:netbank')
-                    ->everyTenSeconds()
-                    ->onOneServer()
-                    ->withoutOverlapping(5)
-                    ->runInBackground();
             });
         }
 

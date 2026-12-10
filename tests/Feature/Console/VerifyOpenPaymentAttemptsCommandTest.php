@@ -114,6 +114,26 @@ it('registers the package-owned non-overlapping payment verification schedule', 
         );
 });
 
+it('schedules fast machine checks before the ordinary funding maintenance tasks', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.enabled', true);
+    $schedule = app(Schedule::class);
+    $before = count($schedule->events());
+    (new XChangeServiceProvider($this->app))->boot();
+    $events = collect(array_slice($schedule->events(), $before));
+    $fast = $events->first(fn ($event): bool => $event->description === 'xchange:payments:verify-active-machines:netbank');
+    $fastIndex = $events->search(fn ($event): bool => $event === $fast);
+    $expiryIndex = $events->search(fn ($event): bool => $event->description === 'xchange:funding:expire-issuance-orders');
+
+    expect($fast)->not->toBeNull()
+        ->and($fastIndex)->not->toBeFalse()
+        ->and($expiryIndex)->not->toBeFalse()
+        ->and($fastIndex)->toBeLessThan($expiryIndex)
+        ->and($fast->repeatSeconds)->toBe(10)
+        ->and($fast->runInBackground)->toBeTrue()
+        ->and($fast->onOneServer)->toBeTrue()
+        ->and($fast->withoutOverlapping)->toBeTrue();
+});
+
 it('queues only QR attempts inside the bounded monitoring window including settled attempts', function (): void {
     $live = scheduledPaymentAttempt(status: PaymentAttemptStatus::Settled);
     $expired = scheduledPaymentAttempt(expiresAt: now()->subDays(8));
