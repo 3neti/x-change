@@ -8,6 +8,7 @@ enum PaymentVerificationTrigger: string
 {
     case Payer = 'payer';
     case Schedule = 'schedule';
+    case MachineFast = 'machine_fast';
     case Webhook = 'webhook';
     case Operator = 'operator';
 }

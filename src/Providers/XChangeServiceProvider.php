@@ -17,6 +17,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Pipeline\Pipeline;
+use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Queue\Events\UniqueJobSkipped;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
@@ -190,9 +192,11 @@ use LBHurtado\XChange\Console\Commands\PartnerApi\RunPartnerApiLifecycleCommand;
 use LBHurtado\XChange\Console\Commands\PayCode\EstimatePayCodeCostCommand;
 use LBHurtado\XChange\Console\Commands\PayCode\GeneratePayCodeCommand;
 use LBHurtado\XChange\Console\Commands\Payment\DeliverPartnerPaymentEventsCommand;
+use LBHurtado\XChange\Console\Commands\Payment\MachinePaymentVerifierHealthCommand;
 use LBHurtado\XChange\Console\Commands\Payment\MonitorOpenPaymentAttemptsCommand;
 use LBHurtado\XChange\Console\Commands\Payment\ReplaySettledPaymentPipelineCommand;
 use LBHurtado\XChange\Console\Commands\Payment\ResumeVerifiedPaymentAttemptsCommand;
+use LBHurtado\XChange\Console\Commands\Payment\RunMachinePaymentVerifierCommand;
 use LBHurtado\XChange\Console\Commands\Payment\VerifyOpenPaymentAttemptsCommand;
 use LBHurtado\XChange\Console\Commands\PreviewCommissioningManifestCommand;
 use LBHurtado\XChange\Console\Commands\Provisioning\AuthorizeProvisioningOperatorCommand;
@@ -414,6 +418,7 @@ use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleScenarioRepository;
 use LBHurtado\XChange\Lifecycle\Scenarios\LifecycleUserModelResolver;
 use LBHurtado\XChange\Listeners\HandleConfirmedDisbursement;
 use LBHurtado\XChange\Listeners\HandleRejectedDisbursement;
+use LBHurtado\XChange\Listeners\Payment\RecordMachineVerificationQueueEvent;
 use LBHurtado\XChange\Listeners\QueueAutomaticDemonstrationPolicy;
 use LBHurtado\XChange\Listeners\QueueCampaignPaymentLifecycle;
 use LBHurtado\XChange\Listeners\QueueDemonstrationPolicySummary;
@@ -1846,6 +1851,8 @@ class XChangeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Event::listen(JobQueued::class, [RecordMachineVerificationQueueEvent::class, 'queued']);
+        Event::listen(UniqueJobSkipped::class, [RecordMachineVerificationQueueEvent::class, 'skipped']);
         Event::listen(
             DocumentSubmitted::class,
             [ClaimDocumentEnvelopeBridge::class, 'handle'],
@@ -1959,6 +1966,8 @@ class XChangeServiceProvider extends ServiceProvider
                 VerifyOpenFundingIntentsCommand::class,
                 ReconcileOpenBankTransferFundingRequestsCommand::class,
                 VerifyOpenPaymentAttemptsCommand::class,
+                RunMachinePaymentVerifierCommand::class,
+                MachinePaymentVerifierHealthCommand::class,
                 MonitorOpenPaymentAttemptsCommand::class,
                 CommissionAssignedPayableQrCommand::class,
                 ResumeVerifiedPaymentAttemptsCommand::class,
@@ -2295,7 +2304,8 @@ class XChangeServiceProvider extends ServiceProvider
 
     protected function bootFundingVerificationSchedule(): void
     {
-        if ((bool) config('x-change.machine_sales.fast_verification.enabled', false)) {
+        if ((bool) config('x-change.machine_sales.fast_verification.enabled', false)
+            && ! (bool) config('x-change.machine_sales.fast_verification.dedicated_enabled', false)) {
             $batchSize = max(1, min(100, (int) config('x-change.machine_sales.fast_verification.batch_size', 20)));
 
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {

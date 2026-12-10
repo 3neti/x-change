@@ -12,12 +12,14 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
 use LBHurtado\XChange\Actions\Operations\RecordExternalJobFailure;
 use LBHurtado\XChange\Actions\Payment\VerifyPaymentAttempt;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\InstrumentedMachineProviderRateLimit;
 use Throwable;
 
 class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
@@ -39,6 +41,8 @@ class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
 
     public int $uniqueFor;
 
+    public ?float $dispatchRequestedAt = null;
+
     /** @var list<int> */
     public array $backoff = [30, 120, 300, 900];
 
@@ -48,7 +52,10 @@ class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
         public readonly PaymentVerificationTrigger $trigger,
     ) {
         $this->uniqueFor = (int) config('x-change.payment.attempts.verification_lock_seconds', 120);
-        $this->onQueue(self::Queue);
+        $this->dispatchRequestedAt = microtime(true);
+        $this->onQueue($trigger === PaymentVerificationTrigger::MachineFast
+            ? (string) config('x-change.machine_sales.fast_verification.queue', 'x-change-machine-payments')
+            : self::Queue);
     }
 
     /**
@@ -61,7 +68,9 @@ class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
                 ->releaseAfter(5)
                 ->expireAfter($this->uniqueFor)
                 ->shared(),
-            new RateLimited('x-change-provider-verification'),
+            $this->trigger === PaymentVerificationTrigger::MachineFast
+                ? new InstrumentedMachineProviderRateLimit('x-change-provider-verification')
+                : new RateLimited('x-change-provider-verification'),
         ];
     }
 
@@ -78,7 +87,39 @@ class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        $verify->handle($attempt, $this->trigger);
+        if ($this->trigger !== PaymentVerificationTrigger::MachineFast) {
+            $verify->handle($attempt, $this->trigger);
+
+            return;
+        }
+
+        $startedAt = microtime(true);
+        $elapsedSinceDispatch = $this->dispatchRequestedAt === null ? null : max(0, (int) round(($startedAt - $this->dispatchRequestedAt) * 1000));
+        Log::info('Machine payment verification started.', [
+            'payment_attempt_id' => $this->paymentAttemptId,
+            'trigger' => $this->trigger->value,
+            'job_attempt' => $this->attempts(),
+            'queue_wait_ms' => $this->attempts() <= 1 ? $elapsedSinceDispatch : null,
+            'elapsed_since_dispatch_ms' => $elapsedSinceDispatch,
+        ]);
+
+        try {
+            $result = $verify->handle($attempt, $this->trigger);
+            Log::info('Machine payment verification completed.', [
+                'payment_attempt_id' => $this->paymentAttemptId,
+                'trigger' => $this->trigger->value,
+                'status' => $result->status->value,
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            ]);
+        } catch (Throwable $exception) {
+            Log::warning('Machine payment verification failed.', [
+                'payment_attempt_id' => $this->paymentAttemptId,
+                'trigger' => $this->trigger->value,
+                'exception' => $exception::class,
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            ]);
+            throw $exception;
+        }
     }
 
     public function failed(Throwable $exception): void

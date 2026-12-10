@@ -1,5 +1,7 @@
 # Machine payment detection plan
 
+The dedicated verifier work supersedes the scheduler-only portion of this historical plan. See [Dedicated machine-payment verifier plan](DEDICATED_MACHINE_VERIFIER_PLAN.md) and its [compass](DEDICATED_MACHINE_VERIFIER_COMPASS.md) for the current implementation and commissioning gates.
+
 Status: implementation in progress. This work is separate from the postponed UI-based Verify Now plan. The fast scheduler and Partner API check are local, disabled or unreleased work; they are not commissioned for live use.
 
 1. Reuse the existing authoritative payment verification and settlement action for webhook, immediate checks and short-interval monitoring. Never create a replacement payment attempt on a retry.

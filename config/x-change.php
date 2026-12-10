@@ -3199,6 +3199,11 @@ return [
     'machine_sales' => [
         'fast_verification' => [
             'enabled' => (bool) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ENABLED', false),
+            'dedicated_enabled' => (bool) env('XCHANGE_MACHINE_SALES_DEDICATED_VERIFIER_ENABLED', false),
+            'interval_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_INTERVAL_SECONDS', 10),
+            'lease_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_LEASE_SECONDS', 120),
+            'heartbeat_warning_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_HEARTBEAT_WARNING_SECONDS', 0),
+            'queue' => env('XCHANGE_MACHINE_SALES_VERIFIER_QUEUE', 'x-change-machine-payments'),
             'active_seconds' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ACTIVE_SECONDS', 180),
             'batch_size' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_BATCH_SIZE', 20),
         ],
