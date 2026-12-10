@@ -8,7 +8,6 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\SerializesModels;
 use LBHurtado\XChange\Actions\Funding\SyncStandingFundingAddress;
 use LBHurtado\XChange\Actions\Operations\RecordExternalJobFailure;
@@ -16,6 +15,7 @@ use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use LBHurtado\XChange\Services\Funding\StandingFundingSyncRuntime;
 use Throwable;
 
@@ -57,7 +57,7 @@ final class SyncStandingFundingAddressJob implements ShouldQueue
     public function middleware(): array
     {
         return [
-            new RateLimited('x-change-provider-verification'),
+            new ProviderVerificationRateLimit('x-change-provider-verification'),
         ];
     }
 

@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Console\Commands\Payment;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use LBHurtado\XChange\Enums\MachineSaleStatus;
@@ -122,6 +123,7 @@ class VerifyOpenPaymentAttemptsCommand extends Command
                     trigger: $this->option('machine-fast') ? PaymentVerificationTrigger::MachineFast : PaymentVerificationTrigger::Schedule,
                 );
                 if ($this->option('machine-fast')) {
+                    Cache::put('x-change:machine-payment-verifier:last-dispatch-requested', now()->toIso8601String(), 3600);
                     Log::info('Machine payment verification dispatch requested.', [
                         'payment_attempt_id' => (int) $attempt->getKey(),
                         'trigger' => PaymentVerificationTrigger::MachineFast->value,

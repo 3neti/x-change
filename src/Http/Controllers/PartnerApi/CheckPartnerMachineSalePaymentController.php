@@ -7,13 +7,13 @@ namespace LBHurtado\XChange\Http\Controllers\PartnerApi;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\RateLimiter;
 use LBHurtado\XChange\Actions\Payment\VerifyPaymentAttempt;
 use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Services\ApiResponseFactory;
 use LBHurtado\XChange\Services\PartnerApi\PartnerApiRequestContext;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use Throwable;
 
 final class CheckPartnerMachineSalePaymentController extends Controller
@@ -29,22 +29,12 @@ final class CheckPartnerMachineSalePaymentController extends Controller
 
         try {
             $provider = strtolower(trim((string) $attempt->provider_code));
-            $limit = max(1, min(
-                (int) config('x-change.funding.verification_provider_rate_limit_per_minute', 30),
-                (int) config('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 30),
-            ));
-            // Match the existing queue middleware's provider-wide limiter key.
-            $checked = RateLimiter::attempt(
-                md5('x-change-provider-verification'.$provider),
-                $limit,
-                fn () => $verify->handle($attempt, PaymentVerificationTrigger::Operator),
-                60,
-            );
-            if ($checked === false) {
+            $budget = app(ProviderVerificationBudget::class)->acquire($provider, true);
+            if (! $budget['allowed']) {
                 return $responses->error('Payment checking is temporarily busy.', 'PAYMENT_CHECK_RATE_LIMITED', [], 429)
                     ->header('Cache-Control', 'no-store, private');
             }
-            $attempt = $checked;
+            $attempt = $verify->handle($attempt, PaymentVerificationTrigger::Operator);
         } catch (LockTimeoutException) {
             return $responses->success(['state' => 'checking'])->header('Cache-Control', 'no-store, private');
         } catch (Throwable $exception) {

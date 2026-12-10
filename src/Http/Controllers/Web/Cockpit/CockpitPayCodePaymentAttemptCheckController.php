@@ -15,6 +15,7 @@ use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\Cockpit\CockpitPayCodeDetailAccess;
 use LBHurtado\XChange\Services\Payment\PaymentAttemptPresenter;
 use LBHurtado\XChange\Services\Payment\PaymentAttemptSessionGuard;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use Throwable;
 
 final class CockpitPayCodePaymentAttemptCheckController extends Controller
@@ -42,6 +43,13 @@ final class CockpitPayCodePaymentAttemptCheckController extends Controller
 
         $browserKey = (string) $request->session()->get('x-change.cockpit.payment.browser-key', '');
         $this->sessions->assertOwner($attempt, $browserKey);
+
+        if (in_array($attempt->status, [PaymentAttemptStatus::AwaitingPayment, PaymentAttemptStatus::Verifying, PaymentAttemptStatus::Expired], true)) {
+            $budget = app(ProviderVerificationBudget::class)->acquire($attempt->provider_code);
+            abort_unless($budget['allowed'], 429, 'Payment checks are busy. Try again shortly.', [
+                'Retry-After' => (string) $budget['retry_after'],
+            ]);
+        }
 
         try {
             $checked = $this->verify->handle($attempt, PaymentVerificationTrigger::Operator);

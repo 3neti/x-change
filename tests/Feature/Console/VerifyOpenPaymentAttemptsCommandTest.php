@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Queue\Events\UniqueJobSkipped;
 use Illuminate\Queue\SyncQueue;
@@ -28,10 +29,13 @@ use LBHurtado\XChange\Jobs\Payment\ReconcileValueFlowPayoutJob;
 use LBHurtado\XChange\Jobs\Payment\RecordMachinePaymentWorkerHeartbeatJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyAdditionalQrPaymentJob;
 use LBHurtado\XChange\Jobs\Payment\VerifyPaymentAttemptJob;
+use LBHurtado\XChange\Models\MachineSale;
+use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Providers\XChangeServiceProvider;
 use LBHurtado\XChange\Queue\Middleware\InstrumentedMachineProviderRateLimit;
 use LBHurtado\XChange\Services\Payment\MachinePaymentWorkerReadiness;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 
 beforeEach(function (): void {
     Queue::fake();
@@ -39,6 +43,82 @@ beforeEach(function (): void {
     config()->set('x-change.payment.attempts.scheduled_verification_enabled', true);
     config()->set('x-change.payment.attempts.scheduled_batch_size', 100);
     config()->set('x-change.payment.monitoring.scheduled_enabled', false);
+});
+
+it('reserves machine capacity within the shared provider budget and replenishes it', function (): void {
+    $this->freezeTime();
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    config()->set('x-change.machine_sales.fast_verification.reserved_provider_checks_per_minute', 1);
+    config()->set('x-change.funding.verification_provider_rate_limit_per_minute', 4);
+    config()->set('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 4);
+    $budget = app(ProviderVerificationBudget::class);
+    RateLimiter::clear(md5('x-change-provider-verificationnetbank'));
+    RateLimiter::clear(md5('x-change-provider-verificationnetbank:background'));
+
+    expect($budget->acquire('netbank')['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank')['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank')['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank')['reason'])->toBe('reserved_capacity')
+        ->and($budget->acquire('NETBANK', true)['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank', true)['reason'])->toBe('provider_limit')
+        ->and($budget->acquire('other')['allowed'])->toBeTrue();
+    $this->travel(61)->seconds();
+    expect($budget->acquire('netbank')['allowed'])->toBeTrue();
+});
+
+it('shares the verification ceiling across concurrent worker processes', function (): void {
+    if (! function_exists('pcntl_fork')) {
+        $this->markTestSkipped('Process control is required to test shared cache contention.');
+    }
+
+    $directory = sys_get_temp_dir().'/xchange-budget-'.Str::uuid();
+    config()->set([
+        'cache.limiter' => 'provider_budget_test',
+        'cache.stores.provider_budget_test' => ['driver' => 'file', 'path' => $directory],
+        'x-change.machine_sales.fast_verification.dedicated_enabled' => true,
+        'x-change.machine_sales.fast_verification.reserved_provider_checks_per_minute' => 1,
+        'x-change.funding.verification_provider_rate_limit_per_minute' => 3,
+        'x-change.payment.attempts.verification_provider_rate_limit_per_minute' => 3,
+    ]);
+    $this->app->forgetInstance(Illuminate\Cache\RateLimiter::class);
+    RateLimiter::clearResolvedInstance(Illuminate\Cache\RateLimiter::class);
+    mkdir($directory);
+    $workers = [];
+
+    try {
+        foreach ([false, false, false, true, true, true] as $index => $priority) {
+            $pid = pcntl_fork();
+            if ($pid === 0) {
+                $result = app(ProviderVerificationBudget::class)->acquire('netbank', $priority);
+                file_put_contents($directory.'/result-'.$index, $result['reason']);
+                exit(0);
+            }
+            expect($pid)->toBeGreaterThan(0);
+            $workers[] = $pid;
+        }
+
+        foreach ($workers as $pid) {
+            pcntl_waitpid($pid, $status);
+            expect(pcntl_wexitstatus($status))->toBe(0);
+        }
+
+        $reasons = array_map(file_get_contents(...), glob($directory.'/result-*'));
+        expect(array_count_values($reasons)['available'] ?? 0)->toBe(3)
+            ->and($reasons)->not->toContain('budget_busy');
+    } finally {
+        app(Filesystem::class)->deleteDirectory($directory);
+    }
+});
+
+it('keeps the original budget when the dedicated verifier is disabled', function (): void {
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', false);
+    config()->set('x-change.funding.verification_provider_rate_limit_per_minute', 2);
+    config()->set('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 2);
+    RateLimiter::clear(md5('x-change-provider-verificationnetbank'));
+    $budget = app(ProviderVerificationBudget::class);
+    expect($budget->acquire('netbank')['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank')['allowed'])->toBeTrue()
+        ->and($budget->acquire('netbank')['allowed'])->toBeFalse();
 });
 
 it('queues only eligible enabled-provider Payment Attempts within the configured batch', function (): void {
@@ -223,6 +303,7 @@ it('records queue acceptance and uniqueness skips without logging payment eviden
 
 it('defers a fast check at the existing provider rate limit and records the reason', function (): void {
     Log::spy();
+    Cache::forget('x-change:machine-payment-verifier:provider-deferrals');
     RateLimiter::for('machine-test-provider', fn (): Limit => Limit::perMinute(1)->by('netbank'));
     RateLimiter::clear(md5('machine-test-providernetbank'));
     $first = (new VerifyPaymentAttemptJob(41, 'netbank', PaymentVerificationTrigger::MachineFast))->withFakeQueueInteractions();
@@ -239,6 +320,10 @@ it('defers a fast check at the existing provider rate limit and records the reas
     expect($runs)->toBe(1);
     $second->assertReleased();
     Log::shouldHaveReceived('info')->with('Machine payment verification deferred by provider rate limit.', ['payment_attempt_id' => 42, 'trigger' => 'machine_fast'])->once();
+    $this->artisan('xchange:payments:machine-verifier-health', ['--json' => true])
+        ->expectsOutputToContain('"provider_deferrals_in_window":1')
+        ->expectsOutputToContain('"last_provider_deferral_reason":"provider_limit"')
+        ->assertSuccessful();
 });
 
 it('shares the same unique payment lock across fast and ordinary queues', function (): void {
@@ -339,6 +424,35 @@ it('queues only QR attempts inside the bounded monitoring window including settl
         MonitorPaymentAttemptJob::class,
         fn (MonitorPaymentAttemptJob $job): bool => $job->paymentAttemptId === $live->getKey(),
     );
+});
+
+it('defers duplicate monitoring of active machine attempts only while the verifier is healthy', function (): void {
+    config()->set('queue.default', 'database');
+    config()->set('x-change.machine_sales.fast_verification.dedicated_enabled', true);
+    Cache::put(MachinePaymentWorkerReadiness::heartbeatKey(), now()->toIso8601String(), 120);
+    Cache::put('x-change:machine-payment-verifier:heartbeat', now()->toIso8601String(), 120);
+    $active = scheduledPaymentAttempt();
+    $other = scheduledPaymentAttempt(status: PaymentAttemptStatus::Settled);
+    PaymentAttempt::query()->whereKey([$active->id, $other->id])->update(['instructions_created_at' => now()]);
+    $issuer = actingAsTestUser();
+    $client = PartnerApiClient::query()->create([
+        'reference' => (string) Str::ulid(), 'oauth_client_id' => (string) Str::uuid(), 'name' => 'Fixture',
+        'issuer_type' => $issuer->getMorphClass(), 'issuer_id' => (string) $issuer->getKey(),
+    ]);
+    MachineSale::query()->create([
+        'partner_api_client_id' => $client->id, 'environment' => 'sandbox', 'device_no' => 'TEST', 'order_no' => 'TEST',
+        'merchant_no' => 'TEST', 'product_id' => 'TEST', 'product_name' => 'Test', 'amount_minor' => 10000,
+        'currency' => 'PHP', 'purpose' => 'Test', 'request_fingerprint' => str_repeat('a', 64),
+        'callback_profile' => 'jetinno', 'voucher_id' => $active->voucher_id, 'payment_attempt_id' => $active->id,
+        'status' => 'awaiting_payment',
+    ]);
+    $this->artisan('xchange:payments:monitor-open')->assertSuccessful();
+    Queue::assertNotPushed(MonitorPaymentAttemptJob::class, fn ($job) => $job->paymentAttemptId === $active->id);
+    Queue::assertPushed(MonitorPaymentAttemptJob::class, fn ($job) => $job->paymentAttemptId === $other->id);
+    Queue::fake();
+    Cache::forget('x-change:machine-payment-verifier:heartbeat');
+    $this->artisan('xchange:payments:monitor-open')->assertSuccessful();
+    Queue::assertPushed(MonitorPaymentAttemptJob::class, fn ($job) => $job->paymentAttemptId === $active->id);
 });
 
 it('registers monitoring by default and respects the host setting', function (): void {

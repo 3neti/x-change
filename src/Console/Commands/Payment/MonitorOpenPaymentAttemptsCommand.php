@@ -6,8 +6,12 @@ namespace LBHurtado\XChange\Console\Commands\Payment;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use LBHurtado\XChange\Enums\MachineSaleStatus;
+use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Jobs\Payment\MonitorPaymentAttemptJob;
 use LBHurtado\XChange\Models\PaymentAttempt;
+use LBHurtado\XChange\Services\Payment\MachinePaymentWorkerReadiness;
 
 final class MonitorOpenPaymentAttemptsCommand extends Command
 {
@@ -52,11 +56,25 @@ final class MonitorOpenPaymentAttemptsCommand extends Command
         }
 
         $queued = 0;
+        $skipActiveMachine = $provider === 'netbank' && app(MachinePaymentWorkerReadiness::class)->isVerifierReady();
+        $activeSeconds = max(10, min(900, (int) config('x-change.machine_sales.fast_verification.active_seconds', 180)));
 
         PaymentAttempt::query()
             ->where('provider_code', $provider)
             ->when($createdSince !== null, fn ($query) => $query->where('created_at', '>=', $createdSince))
             ->whereNotNull('instructions_created_at')
+            ->when($skipActiveMachine, function ($query) use ($activeSeconds): void {
+                $query->whereNot(function ($active) use ($activeSeconds): void {
+                    $active->where('instructions_created_at', '>=', now()->subSeconds($activeSeconds))
+                        ->where('expires_at', '>', now())
+                        ->whereIn('status', [PaymentAttemptStatus::AwaitingPayment, PaymentAttemptStatus::Verifying])
+                        ->whereExists(function ($sale): void {
+                            $sale->select(DB::raw('1'))->from('x_change_machine_sales')
+                                ->whereColumn('x_change_machine_sales.payment_attempt_id', 'x_change_payment_attempts.id')
+                                ->where('x_change_machine_sales.status', MachineSaleStatus::AwaitingPayment->value);
+                        });
+                });
+            })
             ->where('expires_at', '>', now()->subDays($days))
             ->where(fn ($query) => $query->whereNull('last_monitored_at')->orWhere('last_monitored_at', '<=', now()->subSeconds($interval)))
             ->orderByRaw('CASE WHEN last_monitored_at IS NULL THEN 0 ELSE 1 END')

@@ -41,4 +41,24 @@ final class MachinePaymentWorkerReadiness
 
         return $age >= 0 && $age <= $maximumAge;
     }
+
+    public function isVerifierReady(): bool
+    {
+        if (! config('x-change.machine_sales.fast_verification.dedicated_enabled', false) || ! $this->isReady()) {
+            return false;
+        }
+        $heartbeat = Cache::get('x-change:machine-payment-verifier:heartbeat');
+        if (! is_string($heartbeat)) {
+            return false;
+        }
+        $interval = max(5, min(60, (int) config('x-change.machine_sales.fast_verification.interval_seconds', 10)));
+        $configured = (int) config('x-change.machine_sales.fast_verification.heartbeat_warning_seconds', 0);
+        try {
+            $age = CarbonImmutable::parse($heartbeat)->diffInSeconds(now());
+        } catch (Throwable) {
+            return false;
+        }
+
+        return $age >= 0 && $age <= ($configured > 0 ? max($interval, $configured) : $interval * 3);
+    }
 }

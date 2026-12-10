@@ -159,6 +159,9 @@ class VerifyPaymentAttempt
         }
 
         $providerStartedAt = microtime(true);
+        if ($trigger === PaymentVerificationTrigger::MachineFast) {
+            Cache::put('x-change:machine-payment-verifier:last-provider-check-started', now()->toIso8601String(), 3600);
+        }
         try {
             $observationData = $this->providers
                 ->for($attempt->provider_code)

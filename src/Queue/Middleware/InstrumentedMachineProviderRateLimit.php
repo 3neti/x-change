@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Queue\Middleware;
 
-use Illuminate\Queue\Middleware\RateLimited;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
-class InstrumentedMachineProviderRateLimit extends RateLimited
+class InstrumentedMachineProviderRateLimit extends ProviderVerificationRateLimit
 {
     public function handle($job, $next)
     {
@@ -19,6 +19,10 @@ class InstrumentedMachineProviderRateLimit extends RateLimited
         });
 
         if (! $executed) {
+            Cache::put('x-change:machine-payment-verifier:last-provider-deferral', now()->toIso8601String(), 3600);
+            Cache::put('x-change:machine-payment-verifier:last-provider-deferral-reason', $this->deferredReason ?? 'provider_limit', 3600);
+            Cache::add('x-change:machine-payment-verifier:provider-deferrals', 0, 3600);
+            Cache::increment('x-change:machine-payment-verifier:provider-deferrals');
             Log::info('Machine payment verification deferred by provider rate limit.', [
                 'payment_attempt_id' => $job->paymentAttemptId,
                 'trigger' => $job->trigger->value,

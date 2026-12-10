@@ -8,7 +8,6 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\SerializesModels;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\EmiCore\Models\WebhookReceipt;
@@ -22,6 +21,7 @@ use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use LBHurtado\XChange\Services\Funding\StandingFundingSyncAdmission;
 use Throwable;
 
@@ -60,7 +60,7 @@ class VerifyFundingWebhookReceiptJob implements ShouldQueue
             ->whereKey($this->webhookReceiptId)
             ->value('provider_code');
 
-        return [new RateLimited('x-change-provider-verification')];
+        return [new ProviderVerificationRateLimit('x-change-provider-verification')];
     }
 
     public function handle(

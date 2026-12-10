@@ -9,7 +9,6 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use LBHurtado\XChange\Actions\Funding\CheckFundingRequestTransfer;
@@ -18,6 +17,7 @@ use LBHurtado\XChange\Enums\FundingRequestStatus;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use Throwable;
 
 final class ReconcileBankTransferFundingRequestJob implements ShouldBeUnique, ShouldQueue
@@ -60,7 +60,7 @@ final class ReconcileBankTransferFundingRequestJob implements ShouldBeUnique, Sh
                 ->releaseAfter(5)
                 ->expireAfter($this->uniqueFor)
                 ->shared(),
-            new RateLimited('x-change-provider-verification'),
+            new ProviderVerificationRateLimit('x-change-provider-verification'),
         ];
     }
 

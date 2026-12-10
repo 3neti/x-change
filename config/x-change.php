@@ -3203,6 +3203,7 @@ return [
             'interval_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_INTERVAL_SECONDS', 10),
             'lease_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_LEASE_SECONDS', 120),
             'heartbeat_warning_seconds' => (int) env('XCHANGE_MACHINE_SALES_VERIFIER_HEARTBEAT_WARNING_SECONDS', 0),
+            'reserved_provider_checks_per_minute' => (int) env('XCHANGE_MACHINE_SALES_RESERVED_PROVIDER_CHECKS_PER_MINUTE', 10),
             'queue' => env('XCHANGE_MACHINE_SALES_VERIFIER_QUEUE', 'x-change-machine-payments'),
             'active_seconds' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ACTIVE_SECONDS', 180),
             'batch_size' => (int) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_BATCH_SIZE', 20),

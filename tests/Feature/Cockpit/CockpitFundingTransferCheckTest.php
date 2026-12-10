@@ -7,6 +7,7 @@ use LBHurtado\XChange\Data\Funding\CreateFundingRequestData;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Services\Cockpit\FundingRequestCockpitReadModel;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 
 it('enforces and presents the configured minimum bank transfer amount', function () {
     enableNetbankTreasuryForTests();
@@ -60,6 +61,16 @@ it('lets only the request owner check an InstaPay reference without crediting se
             externalReference: '026208691236',
         ),
     );
+
+    config()->set('x-change.funding.verification_provider_rate_limit_per_minute', 1);
+    $budget = app(ProviderVerificationBudget::class);
+    expect($budget->acquire('netbank', priority: true)['allowed'])->toBeTrue();
+
+    $this->post(route(
+        'x-change.cockpit.funding.requests.transfer-checks.store',
+        ['fundingRequest' => $fundingRequest->reference],
+    ))->assertSessionHas('funding_notice', 'NetBank checks are busy. Try again shortly.');
+    $this->travel(61)->seconds();
 
     $this->post(route(
         'x-change.cockpit.funding.requests.transfer-checks.store',
