@@ -9,6 +9,7 @@ export default defineConfig({
     plugins: [vue()],
     resolve: {
         alias: {
+            '@/routes/x-change/stamps': path.resolve(import.meta.dirname, '../frontend/stubs/stamp-preview-route.ts'),
             '@inertiajs/vue3': path.join(root, 'inertia-shim.ts'),
         },
     },

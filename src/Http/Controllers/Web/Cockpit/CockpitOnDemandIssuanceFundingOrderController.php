@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Http\Controllers\Web\Cockpit;
 
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,6 +24,8 @@ use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Services\Cockpit\OnDemandIssuanceFundingOrderPresenter;
+use LBHurtado\XChange\Services\Funding\ManualFundingVerificationDeadline;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceOrderAccess;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -106,6 +109,28 @@ final class CockpitOnDemandIssuanceFundingOrderController extends Controller
                 FundingIntentStatus::Verified,
             ], true)) {
             return response()->json($this->present($request, $order, $presenter));
+        }
+
+        if ($request->routeIs('x-change.cockpit.quick-generate.funding-orders.verification') && $request->boolean('verify_now')) {
+            if ($intent->status !== FundingIntentStatus::Verified) {
+                $allowance = app(ProviderVerificationBudget::class)->acquire($intent->provider_code);
+                abort_unless($allowance['allowed'], 429, 'Payment checks are busy. Try again shortly.', [
+                    'Retry-After' => (string) $allowance['retry_after'],
+                ]);
+            }
+
+            try {
+                app(ManualFundingVerificationDeadline::class)->run(fn () => app()->call([new VerifyFundingIntentJob(
+                    fundingIntentId: $intent->getKey(),
+                    providerCode: $intent->provider_code,
+                    trigger: FundingVerificationTrigger::Operator,
+                    actorId: $this->actorIdentifier($request->user()),
+                ), 'handle']));
+            } catch (LockTimeoutException) {
+                abort(429, 'A payment check is already running.', ['Retry-After' => '5']);
+            }
+
+            return response()->json($this->present($request, $order->refresh(), $presenter));
         }
 
         $intervalSeconds = max(

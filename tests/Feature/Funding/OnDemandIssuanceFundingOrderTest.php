@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Bavix\Wallet\Exceptions\InsufficientFunds;
 use Bavix\Wallet\Models\Wallet;
+use GuzzleHttp\Psr7\Request;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -88,6 +89,7 @@ use LBHurtado\XChange\Services\Cockpit\FundingMethodSelectorCockpitReadModel;
 use LBHurtado\XChange\Services\Cockpit\OnDemandIssuanceFundingOrderPresenter;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Funding\ManualFundingVerificationDeadline;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingPolicy;
 use LBHurtado\XChange\Services\Funding\OnDemandIssuanceFundingRequirement;
 use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
@@ -3110,3 +3112,192 @@ it('recovers an expired split-funded order against the frozen shared connection 
         ->and($case->refresh()->status)->toBe('resolved');
     Http::assertNothingSent();
 })->with(['original client funds available' => [true], 'original client funds already spent' => [false]]);
+
+it('defers Verify Now while its funding worker owns the intent lock', function (): void {
+    config()->set('x-change.funding.verification_lock_wait_seconds', 0);
+    $owner = actingAsTestUser(0);
+    $order = issuanceFundingOrder($owner);
+    $intent = fundingIntentAwaitingOnDemandBankTransfer();
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+    $url = route('x-change.cockpit.quick-generate.funding-orders.verification', [
+        'order' => $order->reference,
+        'verify_now' => 1,
+    ]);
+
+    $adapter = new FakeFundingProviderAdapter;
+    $adapter->fundingVerificationResolver = function () use ($url): never {
+        $this->postJson($url)->assertTooManyRequests()->assertHeader('Retry-After', '5');
+
+        throw new ProviderFundingNotObserved;
+    };
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+
+    app()->call([new VerifyFundingIntentJob(
+        fundingIntentId: $intent->getKey(),
+        providerCode: 'netbank',
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'test-worker',
+    ), 'handle']);
+
+    expect($adapter->fundingVerifications)->toHaveCount(1);
+    expect(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(0);
+});
+
+it('settles an already verified Pay & Issue payment once across manual and worker checks', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($owner);
+    $this->travel(2)->minutes();
+    $observation = onDemandFundingObservation(5_000);
+    $intent = onDemandFundingIntent($wallet->uuid, $observation, 5_000);
+    $intent->forceFill(['created_by_type' => $owner::class, 'created_by_id' => (string) $owner->getKey()])->saveQuietly();
+    $order->forceFill(['funding_intent_id' => $intent->getKey()])->saveQuietly();
+
+    $this->postJson(route('x-change.cockpit.quick-generate.funding-orders.verification', [
+        'order' => $order->reference,
+        'verify_now' => 1,
+    ]))->assertOk()->assertJsonPath('order.status', 'funded');
+
+    app()->call([new VerifyFundingIntentJob(
+        fundingIntentId: $intent->getKey(),
+        providerCode: 'netbank',
+        trigger: FundingVerificationTrigger::Schedule,
+        actorId: 'test-worker',
+    ), 'handle']);
+
+    expect(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+    Queue::assertPushed(ResumeOnDemandPayCodeIssuanceJob::class, 1);
+});
+
+it('shares a manual provider deadline across calls and restores worker timeouts', function (): void {
+    $deadline = app(ManualFundingVerificationDeadline::class);
+    $request = new Request('GET', 'https://provider.example/history');
+    $next = static fn ($request, array $options): array => $options;
+    $options = ['timeout' => 15, 'connect_timeout' => 5];
+
+    $deadline->run(function () use ($deadline, $next, $request, $options): void {
+        $first = $deadline->limit($next, $request, $options);
+        $second = $deadline->limit($next, $request, $options);
+
+        expect($first['timeout'])->toBeLessThanOrEqual(8)
+            ->and($first['connect_timeout'])->toBe(5.0)
+            ->and($second['timeout'])->toBeLessThanOrEqual($first['timeout']);
+    });
+
+    expect($deadline->limit($next, $request, $options))->toBe($options);
+});
+
+it('serves the local browser fixture through the real funding routes', function (): void {
+    $dir = getenv('VERIFY_NOW_BROWSER_BRIDGE');
+    if (! $dir) {
+        $this->markTestSkipped('Opt-in local browser bridge.');
+    }
+    Http::preventStrayRequests();
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    provisionTestCommercialOfferings();
+    config()->set('x-change.commercial.enabled', false);
+    config()->set('x-change.funding.verification_lock_wait_seconds', 0);
+    config()->set('x-change.funding.providers.netbank.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.enabled', true);
+    config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.netbank_mode', 'direct_qr');
+    $owner = actingAsTestUser(100_000);
+    $adapter = new FakeFundingProviderAdapter;
+    $this->app->instance(FakeFundingProviderAdapter::class, $adapter);
+    $this->app->tag(FakeFundingProviderAdapter::class, 'emi.funding-provider-adapters');
+    $this->app->forgetInstance(FundingProviderAdapterRegistry::class);
+    $balances = Mockery::mock(AccountBalanceReadModelContract::class);
+    $balances->shouldReceive('providerBalanceMinor')->andReturn(100_000);
+    app()->instance(AccountBalanceReadModelContract::class, $balances);
+
+    $sourceReadiness = Mockery::mock(CheckProviderSourceAccountReadiness::class);
+    $sourceReadiness->shouldReceive('handle')->andReturn(['ready' => true, 'available_minor' => 100_000]);
+    app()->instance(CheckProviderSourceAccountReadiness::class, $sourceReadiness);
+
+    $next = static function () use ($dir): ?string {
+        return glob($dir.'/*.request')[0] ?? null;
+    };
+    $respond = static function (string $file, int $status, array $body, ?string $retry = null): void {
+        file_put_contents($file.'.tmp', json_encode(compact('status', 'body', 'retry'), JSON_THROW_ON_ERROR));
+        rename($file.'.tmp', $file.'.response');
+    };
+    $deadline = microtime(true) + 75;
+    $order = null;
+    $workerObserved = false;
+    while (microtime(true) < $deadline && ! file_exists($dir.'/done')) {
+        $file = $next();
+        if ($file === null) {
+            usleep(15_000);
+
+            continue;
+        }
+        [$method, $path] = json_decode(file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+        unlink($file);
+        if ($path === '/fixture-order' && $method === 'POST' && $order === null) {
+            $instructions = validVoucherInstructions(50)->toArray();
+            $instructions['feedback'] = ['email' => null, 'mobile' => null, 'webhook' => null];
+            $order = app(PrepareOnDemandPayCodeIssuance::class)->handle(
+                issuer: $owner,
+                instructions: $instructions,
+                pricing: new PricingEstimateData(currency: 'PHP', pay_code_value: 50, account_debit: 65),
+                idempotencyKey: 'local-browser-pay-issue',
+                fundingBasis: OnDemandIssuanceFundingBasis::FullAmount,
+            );
+            $intent = $order->fundingIntent;
+            $show = route('x-change.cockpit.quick-generate.funding-orders.show', ['order' => $order->reference], false);
+            $respond($file, 200, $this->getJson($show)->assertOk()->json());
+
+            $adapter->fundingVerificationResolver = function ($verification) use ($next, $respond, $deadline, &$workerObserved): ProviderFundingObservationData {
+                while (! $workerObserved && microtime(true) < $deadline) {
+                    $overlap = $next();
+                    if ($overlap === null) {
+                        usleep(15_000);
+
+                        continue;
+                    }
+                    [$verb, $url] = json_decode(file_get_contents($overlap), true, flags: JSON_THROW_ON_ERROR);
+                    unlink($overlap);
+                    $response = $verb === 'POST' ? $this->postJson($url) : $this->getJson($url);
+                    $workerObserved = $verb === 'POST' && str_contains($url, 'verify_now=1');
+                    if ($workerObserved) {
+                        $response->assertTooManyRequests()->assertHeader('Retry-After', '5');
+                    }
+                    $respond($overlap, $response->status(), $response->json(), $response->headers->get('Retry-After'));
+                }
+
+                return new ProviderFundingObservationData(
+                    provider: 'netbank',
+                    providerTransactionId: 'LOCAL-BROWSER-FIXTURE',
+                    grossAmountMinor: $verification->expectedAmountMinor,
+                    feeAmountMinor: 0,
+                    netAmountMinor: $verification->expectedAmountMinor,
+                    currency: 'PHP',
+                    providerStatus: 'settled',
+                    verificationSource: 'local-browser-fixture',
+                    payloadHash: hash('sha256', 'local-browser-fixture'),
+                    occurredAt: now()->toDateTimeImmutable(),
+                    settledAt: now()->toDateTimeImmutable(),
+                    metadata: ['destination_verified' => true],
+                );
+            };
+            app()->call([new VerifyFundingIntentJob($intent->getKey(), 'netbank', FundingVerificationTrigger::Schedule, 'browser-fixture'), 'handle']);
+            expect($workerObserved)->toBeTrue();
+            expect($intent->refresh()->status)->toBe(FundingIntentStatus::Settled);
+            app()->call([new ResumeOnDemandPayCodeIssuanceJob($order->getKey()), 'handle']);
+
+            continue;
+        }
+        $response = $method === 'POST' ? $this->postJson($path) : $this->getJson($path);
+        $respond($file, $response->status(), $response->json(), $response->headers->get('Retry-After'));
+    }
+    expect(file_exists($dir.'/done'))->toBeTrue();
+    expect($adapter->instructionCalls)->toBe(1);
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued);
+    expect(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
+    expect($order->events()->where('event_type', 'pay_code_issued')->count())->toBe(1);
+});

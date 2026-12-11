@@ -677,7 +677,7 @@ function handleEscape(): void {
                                     class="size-3.5 animate-spin"
                                     aria-hidden="true"
                                 />
-                                {{ paymentCheckBusy ? 'Checking payment…' : 'Check payment' }}
+                                {{ paymentCheckBusy ? 'Checking payment…' : 'Verify Now' }}
                             </button>
                             <p
                                 v-if="paymentCheckMessage"

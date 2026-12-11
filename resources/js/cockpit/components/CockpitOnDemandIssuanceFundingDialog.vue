@@ -36,6 +36,8 @@ const stampBackground = ref("");
 watch(() => [props.open, props.projection?.order.reference], () => { showingStamp.value = false; });
 const selectedMode = ref<CockpitPrimaryFundingWorkspaceMode>("bank_transfer");
 const checking = ref(false);
+const checkDeferred = tracker.checkDeferred;
+const supportsImmediateCheck = computed(() => current.value?.actions.verify.includes("/cockpit/") ?? false);
 const monitoring = ref(false);
 const refreshing = tracker.busy;
 const retrying = ref(false);
@@ -343,6 +345,7 @@ async function requestVerification(automatic = false): Promise<void> {
   if (
     current.value === null ||
     checking.value ||
+    (!automatic && checkDeferred.value) ||
     monitoring.value ||
     !current.value.monitor.eligible
   ) {
@@ -358,7 +361,9 @@ async function requestVerification(automatic = false): Promise<void> {
   }
 
   try {
-    const response = await tracker.request(current.value.actions.verify, {
+    const immediate = !automatic && supportsImmediateCheck.value;
+    const url = current.value.actions.verify + (immediate ? "?verify_now=1" : "");
+    const response = await tracker.request(url, {
       method: "POST",
       credentials: "same-origin",
       headers: {
@@ -368,21 +373,15 @@ async function requestVerification(automatic = false): Promise<void> {
         ...guestAccessHeader(),
       },
     });
-    const body =
-      (await response.json()) as CockpitOnDemandIssuanceFundingProjection & {
-        message?: string;
-      };
-
     if (!response.ok) {
-      throw new Error(
-        body.message ?? "The payment check could not be started.",
-      );
+      throw new Error("Payment check temporarily unavailable. Try again shortly. Do not pay again.");
     }
+    const body = (await response.json()) as CockpitOnDemandIssuanceFundingProjection;
 
     current.value = body;
     monitorMessage.value = automatic
       ? "Automatic checking is active. Please pay only once."
-      : "Payment check started. You do not need to pay again.";
+      : "Payment status updated. Do not pay again.";
   } catch (exception) {
     if (automatic) {
       monitorMessage.value =
@@ -530,6 +529,9 @@ function text(value: unknown): string | null {
           </p>
           <p class="mt-1 leading-6">
             {{ current.lifecycle.message }}
+          </p>
+          <p v-if="current.status === 'issued' && current.order.voucher" class="mt-2 font-mono text-lg font-bold" data-testid="funding-issued-code">
+            {{ current.order.voucher.code }}
           </p>
           <button
             v-if="current.batch?.download_url && current.batch.item_count > 1 && current.batch.issued_item_count > 0"
@@ -737,7 +739,6 @@ function text(value: unknown): string | null {
           >
             Save / reopen order
           </a>
-          <p v-if="monitorMessage" role="status">{{ monitorMessage }}</p>
           <p>{{ lastCheckedLabel }}</p>
           </div>
         </details>
@@ -745,6 +746,7 @@ function text(value: unknown): string | null {
           v-if="current.status !== 'issued'"
           class="sticky bottom-0 mt-3 flex flex-wrap justify-end gap-2 bg-white pt-2 dark:bg-slate-950"
         >
+          <p v-if="monitorMessage" class="w-full text-sm" role="status">{{ monitorMessage }}</p>
           <p v-if="needsAttention && additionalClientFunds" class="w-full text-sm text-slate-700 dark:text-slate-300" role="status">
             Add {{ additionalClientFunds }} to Client Funds, then refresh status and try issuing again. Your payment for this order is already held; do not pay it again.
           </p>
@@ -816,7 +818,7 @@ function text(value: unknown): string | null {
             v-if="paymentOpen && !needsAttention"
             type="button"
             class="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-            :disabled="checking || monitoring"
+            :disabled="checking || monitoring || checkDeferred"
             data-testid="on-demand-payment-check"
             @click="checkNow"
           >
@@ -826,7 +828,7 @@ function text(value: unknown): string | null {
               aria-hidden="true"
             />
             <RefreshCw v-else class="size-4" aria-hidden="true" />
-            Check now
+            {{ checking ? "Checking payment…" : supportsImmediateCheck ? "Verify Now" : "Check payment" }}
           </button>
           <button
             v-if="!terminal && !paymentNeedsReview"
