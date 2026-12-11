@@ -34,7 +34,7 @@ final class ReduceProviderFundingTransactionEvidence
     /**
      * @param  iterable<ProviderFundingObservation>  $observations
      */
-    public function handle(iterable $observations): CanonicalProviderFundingTransactionData
+    public function handle(iterable $observations, bool $allowNetbankCampaignTimestampPair = false): CanonicalProviderFundingTransactionData
     {
         $evidence = collect($observations)
             ->each(function (mixed $observation): void {
@@ -93,7 +93,10 @@ final class ReduceProviderFundingTransactionEvidence
             'request_id',
             $transactionKey,
         );
-        $occurredAt = $this->stableOccurredAt($evidence, $transactionKey);
+        $timestampAnchor = $allowNetbankCampaignTimestampPair && $providerCode === 'netbank'
+            ? $this->netbankCampaignTimestampAnchor($evidence)
+            : null;
+        $occurredAt = $timestampAnchor?->occurredAtInstant() ?? $this->stableOccurredAt($evidence, $transactionKey);
         $destinationVerified = data_get($first->metadata, 'destination_verified');
         $settledAt = null;
 
@@ -150,7 +153,7 @@ final class ReduceProviderFundingTransactionEvidence
                 data_get($observation->metadata, 'destination_verified'),
             );
 
-            $nextSettledAt = $observation->settledAtInstant();
+            $nextSettledAt = ($timestampAnchor ?? $observation)->settledAtInstant();
 
             if ($settledAt instanceof CarbonImmutable
                 && $nextSettledAt instanceof CarbonImmutable
@@ -242,6 +245,42 @@ final class ReduceProviderFundingTransactionEvidence
         }
 
         return $values[0] ?? null;
+    }
+
+    /**
+     * @param  Collection<int, ProviderFundingObservation>  $evidence
+     */
+    private function netbankCampaignTimestampAnchor(Collection $evidence): ?ProviderFundingObservation
+    {
+        if ($evidence->count() < 2 || ! $evidence->every(fn (ProviderFundingObservation $row): bool => $row->verification_source === 'netbank-vca-transaction-history'
+            && $row->provider_status === 'settled'
+            && data_get($row->metadata, 'destination_verified') === true)) {
+            return null;
+        }
+
+        $anchor = $evidence->first(function (ProviderFundingObservation $row): bool {
+            $occurred = $row->occurredAtInstant();
+            $settled = $row->settledAtInstant();
+
+            return $occurred !== null && $settled !== null
+                && $settled->getTimestamp() - $occurred->getTimestamp() === 86_400;
+        });
+
+        if ($anchor === null) {
+            return null;
+        }
+
+        $early = $anchor->occurredAtInstant()->getTimestamp();
+        $late = $anchor->settledAtInstant()->getTimestamp();
+        $matches = $evidence->every(function (ProviderFundingObservation $row) use ($early, $late): bool {
+            $occurred = $row->occurredAtInstant()?->getTimestamp();
+            $settled = $row->settledAtInstant()?->getTimestamp();
+
+            return ($occurred === $early && $settled === $late)
+                || ($occurred === $late && $settled !== null && $settled > $early && $settled <= $early + 60);
+        });
+
+        return $matches ? $anchor : null;
     }
 
     /**

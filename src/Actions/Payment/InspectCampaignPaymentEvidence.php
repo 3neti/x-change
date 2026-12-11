@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Actions\Payment;
 
 use InvalidArgumentException;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
+use LBHurtado\XChange\Enums\CampaignPaymentAmountMode;
 use LBHurtado\XChange\Exceptions\IncompatibleProviderFundingEvidence;
 use LBHurtado\XChange\Models\CampaignPaymentEvidenceQuarantine;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
@@ -50,7 +51,7 @@ final readonly class InspectCampaignPaymentEvidence
         $reasonDetail = null;
 
         try {
-            $canonical = $this->reduce->handle($evidence);
+            $canonical = $this->reduce->handle($evidence, allowNetbankCampaignTimestampPair: $binding->amount_mode === CampaignPaymentAmountMode::Fixed);
             $status = strtolower(trim($canonical->providerStatus));
 
             if (in_array($status, self::AdverseStatuses, true)) {
