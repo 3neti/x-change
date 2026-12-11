@@ -1788,7 +1788,7 @@ it('governs durable policy completion requests and terminal outcomes without tra
     Http::assertNothingSent();
 });
 
-it('projects exactly two paid Cockpit leads after two equal payments and webhook and polling replays', function (bool $timestampSkew): void {
+it('projects exactly two paid Cockpit leads after two equal payments and webhook and polling replays', function (bool $timestampSkew, bool $conflictingPair = false): void {
     $owner = campaignPaymentQrOwner();
     $campaign = campaignPaymentQrCampaign($owner, CampaignEntryMode::ReusablePaymentQr);
     [$address, $artifact] = campaignPaymentQrAddress($owner);
@@ -1802,7 +1802,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
     );
     $adapter = Mockery::mock(FundingProviderAdapter::class, StandingFundingAddressProvider::class);
     $adapter->shouldReceive('providerCode')->andReturn('netbank');
-    $fixture = fn (string $id) => new ProviderFundingObservationData(
+    $fixture = fn (string $id, bool $alternate = false) => new ProviderFundingObservationData(
         provider: 'netbank',
         providerTransactionId: $id,
         grossAmountMinor: 12_200,
@@ -1810,11 +1810,11 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         netAmountMinor: 12_200,
         currency: 'PHP',
         providerStatus: 'settled',
-        verificationSource: 'campaign-test-fixture',
-        payloadHash: hash('sha256', $id),
+        verificationSource: 'netbank-vca-transaction-history',
+        payloadHash: hash('sha256', $id.($alternate ? '-alternate' : '')),
         fundingAddress: 'sha256:'.$address->funding_address_hash,
-        occurredAt: $timestampSkew ? now()->addSeconds(2)->subDay()->toImmutable() : now()->addSecond()->toImmutable(),
-        settledAt: now()->addSeconds(2)->toImmutable(),
+        occurredAt: $alternate ? now()->addSeconds(2)->toImmutable() : ($timestampSkew ? now()->addSeconds(2)->subDay()->toImmutable() : now()->addSecond()->toImmutable()),
+        settledAt: $alternate ? now()->addSeconds(14)->subDay()->toImmutable() : now()->addSeconds(2)->toImmutable(),
         metadata: ['destination_verified' => true, 'settlement_rail' => 'INSTAPAY'],
     );
     $first = $fixture('campaign-two-payment-first');
@@ -1830,6 +1830,11 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
                 reasonDetail: 'binding_or_settlement_mismatch',
                 evidenceObservationIds: [$observation->id],
             );
+        }
+    }
+    if ($conflictingPair) {
+        foreach ([$first, $second] as $data) {
+            app(RecordProviderFundingObservation::class)->handle($fixture($data->providerTransactionId, true));
         }
     }
     $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'schedule'))->ordered()->andReturn([$first, $second]);
@@ -1856,7 +1861,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
                 && $row['progress']['started'] === 0
                 && $row['progress']['completed'] === 0;
         })->etc());
-})->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true]);
+})->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {
     $outcome = auiDemoSummaryOutcome();

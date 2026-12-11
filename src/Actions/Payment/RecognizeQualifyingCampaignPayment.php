@@ -44,7 +44,7 @@ final readonly class RecognizeQualifyingCampaignPayment
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
-            $canonical = $this->reduce->handle($evidence);
+            $canonical = $this->reduce->handle($evidence, allowNetbankCampaignTimestampPair: $lockedBinding->amount_mode === CampaignPaymentAmountMode::Fixed);
 
             if ($canonical->providerStatus !== 'settled') {
                 return ['state' => 'pending'];
