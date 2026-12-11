@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\ValidationException;
@@ -567,6 +568,7 @@ use LBHurtado\XChange\Services\Funding\ConfigSystemAccountFundingPayCodeAuthoriz
 use LBHurtado\XChange\Services\Funding\DefaultFundingDestinationResolver;
 use LBHurtado\XChange\Services\Funding\FundingProjectionChannel;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Funding\ManualFundingVerificationDeadline;
 use LBHurtado\XChange\Services\Funding\QrPhSimulatorFundingProviderAdapter;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Funding\StandingFundingRuntimeChannel;
@@ -672,6 +674,7 @@ class XChangeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->scoped(ManualFundingVerificationDeadline::class);
         if (interface_exists(MachineSales::class)) {
             $this->app->bindIf(
                 MachineSales::class,
@@ -1851,6 +1854,7 @@ class XChangeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Http::globalMiddleware(static fn (callable $next): callable => static fn ($request, array $options) => app(ManualFundingVerificationDeadline::class)->limit($next, $request, $options));
         Event::listen(JobQueued::class, [RecordMachineVerificationQueueEvent::class, 'queued']);
         Event::listen(UniqueJobSkipped::class, [RecordMachineVerificationQueueEvent::class, 'skipped']);
         Event::listen(

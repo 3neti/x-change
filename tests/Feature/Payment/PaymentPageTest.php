@@ -325,6 +325,7 @@ it('checks NetBank history and applies an exact settled payment once', function 
 
     $attempt = PaymentAttempt::query()->sole();
     $this->paymentAdapter->fundingObservation = publicExactPaymentObservation($attempt);
+    Queue::fake([VerifyPaymentAttemptJob::class]);
 
     $response = $this->post(route('x-change.pay.attempts.checks.store', [
         'code' => $voucher->code,
@@ -494,7 +495,7 @@ it('lets only the voucher owner request the scheduled payment and payout checks'
     Queue::assertPushed(ReconcileValueFlowPayoutJob::class, fn ($job): bool => $job->payoutId === $payout->id);
 });
 
-it('queues manual verification through the same job as scheduled checks', function (): void {
+it('checks for payment in the payer request without queueing verification', function (): void {
     $voucher = publicPaymentVoucher();
     $this->post(route('x-change.pay.attempts.store', ['code' => $voucher->code]))->assertRedirect();
     $attempt = PaymentAttempt::query()->sole();
@@ -503,13 +504,9 @@ it('queues manual verification through the same job as scheduled checks', functi
     $this->post(route('x-change.pay.attempts.checks.store', [
         'code' => $voucher->code,
         'attempt' => $attempt->reference,
-    ]))->assertRedirect()->assertSessionHas('payment_notice', 'We are checking your payment. Please do not pay again.');
+    ]))->assertRedirect()->assertSessionHas('payment_notice', 'NetBank returned payment evidence that needs review.');
 
-    Queue::assertPushed(
-        VerifyPaymentAttemptJob::class,
-        fn ($job): bool => $job->paymentAttemptId === $attempt->getKey()
-            && $job->trigger === PaymentVerificationTrigger::Payer,
-    );
+    Queue::assertNotPushed(VerifyPaymentAttemptJob::class);
 });
 
 it('tells the payer when provider verification is unavailable', function (): void {

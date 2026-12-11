@@ -649,7 +649,7 @@ function responseMessage(
                     class="size-4 animate-spin"
                     aria-hidden="true"
                 />
-                {{ paymentCheckBusy ? 'Checking payment…' : 'Check payment' }}
+                {{ paymentCheckBusy ? 'Checking payment…' : 'Verify Now' }}
             </button>
 
             <p

@@ -24,6 +24,8 @@ export function useIssuanceProgress(
   let disposed = false;
   let failures = 0;
   let notBefore = 0;
+  const checkDeferred = ref(false);
+  let deferralTimer: ReturnType<typeof setTimeout> | undefined;
   let emittedReference: string | null = null;
   let paidReference: string | null = null;
   const terminal = computed(() =>
@@ -88,7 +90,7 @@ export function useIssuanceProgress(
   ): Promise<Response> {
     if (busy.value || Date.now() < notBefore)
       throw new Error(
-        "Status checking will resume shortly. Your order is still active.",
+        "Payment check temporarily unavailable. Try again shortly. Do not pay again.",
       );
     busy.value = true;
     try {
@@ -106,8 +108,11 @@ export function useIssuanceProgress(
           Date.now() + 5000,
           Number.isFinite(until) ? until : Date.now() + 30000,
         );
+        clearTimeout(deferralTimer);
+        checkDeferred.value = true;
+        deferralTimer = setTimeout(() => { checkDeferred.value = false; }, notBefore - Date.now());
         throw new Error(
-          "Status checking will resume shortly. Your order is still active.",
+          "Payment check temporarily unavailable. Try again shortly. Do not pay again.",
         );
       }
       if (response.status >= 500)
@@ -197,6 +202,8 @@ export function useIssuanceProgress(
       if (next?.order.reference !== previous?.order.reference) {
         failures = 0;
         notBefore = 0;
+        clearTimeout(deferralTimer);
+        checkDeferred.value = false;
         try {
           const saved = JSON.parse(storage() ?? "null");
           dismissed.value =
@@ -289,8 +296,9 @@ export function useIssuanceProgress(
     disposed = true;
     if (timer) clearTimeout(timer);
     if (delayTimer) clearTimeout(delayTimer);
+    clearTimeout(deferralTimer);
   });
-  return { current, busy, error, dismissed, delayed, refresh, verify, request };
+  return { current, busy, error, dismissed, delayed, refresh, verify, request, checkDeferred };
 }
 
 export type IssuanceProgress = ReturnType<typeof useIssuanceProgress>;
