@@ -107,7 +107,12 @@ final class SyncStandingFundingAddress
             if ($data->occurredAt !== null
                 && $address->activated_at !== null
                 && $data->occurredAt < $address->activated_at
-                && ! $this->watermark->isDedicatedAutomatic($address)) {
+                && ! $this->watermark->isDedicatedAutomatic($address)
+                && ! ($address->provider_code === 'netbank'
+                    && $address->purpose === FundingAddressPurpose::Payment
+                    && $data->settledAt !== null
+                    && $data->settledAt >= $address->activated_at
+                    && $data->settledAt->getTimestamp() - $data->occurredAt->getTimestamp() === 86_400)) {
                 $counts['pre_activation_ignored']++;
 
                 continue;
