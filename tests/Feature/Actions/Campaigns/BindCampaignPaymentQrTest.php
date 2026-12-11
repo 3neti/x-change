@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\Fluent\AssertableJson;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Contact\Models\Contact;
+use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
 use LBHurtado\EmiCore\Contracts\FundingProviderAdapter;
 use LBHurtado\EmiCore\Contracts\StandingFundingAddressProvider;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
@@ -43,6 +44,7 @@ use LBHurtado\XChange\Actions\Claim\SubmitCompiledFormClaim;
 use LBHurtado\XChange\Actions\Funding\SyncStandingFundingAddress;
 use LBHurtado\XChange\Actions\Leads\CreateLeadCampaign;
 use LBHurtado\XChange\Actions\Payment\InspectCampaignPaymentEvidence;
+use LBHurtado\XChange\Actions\Payment\QuarantineCampaignPaymentEvidence;
 use LBHurtado\XChange\Actions\Payment\RecognizeQualifyingCampaignPayment;
 use LBHurtado\XChange\Actions\Payment\RunSettledPaymentPipeline;
 use LBHurtado\XChange\Actions\Redemption\PrepareVoucherClaimEvidence;
@@ -1786,7 +1788,7 @@ it('governs durable policy completion requests and terminal outcomes without tra
     Http::assertNothingSent();
 });
 
-it('projects exactly two paid Cockpit leads after two equal payments and webhook and polling replays', function (): void {
+it('projects exactly two paid Cockpit leads after two equal payments and webhook and polling replays', function (bool $timestampSkew): void {
     $owner = campaignPaymentQrOwner();
     $campaign = campaignPaymentQrCampaign($owner, CampaignEntryMode::ReusablePaymentQr);
     [$address, $artifact] = campaignPaymentQrAddress($owner);
@@ -1811,12 +1813,25 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         verificationSource: 'campaign-test-fixture',
         payloadHash: hash('sha256', $id),
         fundingAddress: 'sha256:'.$address->funding_address_hash,
-        occurredAt: now()->addSecond()->toImmutable(),
+        occurredAt: $timestampSkew ? now()->addSeconds(2)->subDay()->toImmutable() : now()->addSecond()->toImmutable(),
         settledAt: now()->addSeconds(2)->toImmutable(),
         metadata: ['destination_verified' => true, 'settlement_rail' => 'INSTAPAY'],
     );
     $first = $fixture('campaign-two-payment-first');
     $second = $fixture('campaign-two-payment-second');
+    if ($timestampSkew) {
+        foreach ([$first, $second] as $data) {
+            $observation = app(RecordProviderFundingObservation::class)->handle($data);
+            app(QuarantineCampaignPaymentEvidence::class)->handle(
+                binding: $binding,
+                trigger: $observation,
+                providerTransactionKey: hash('sha256', implode("\0", ['netbank', $observation->provider_transaction_id])),
+                reasonCode: 'qualification_rejected',
+                reasonDetail: 'binding_or_settlement_mismatch',
+                evidenceObservationIds: [$observation->id],
+            );
+        }
+    }
     $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'schedule'))->ordered()->andReturn([$first, $second]);
     $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'webhook'))->ordered()->andReturn([$first]);
     $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'schedule'))->ordered()->andReturn([$first]);
@@ -1841,7 +1856,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
                 && $row['progress']['started'] === 0
                 && $row['progress']['completed'] === 0;
         })->etc());
-});
+})->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true]);
 
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {
     $outcome = auiDemoSummaryOutcome();

@@ -66,11 +66,15 @@ final readonly class RecognizeQualifyingCampaignPayment
                 ->where('provider_transaction_key', $canonical->providerTransactionKey)
                 ->first();
 
-            if ($quarantine instanceof CampaignPaymentEvidenceQuarantine) {
+            $correctedTimestamp = $this->netbankTimestampCorrection($lockedBinding, $canonical);
+            if ($quarantine instanceof CampaignPaymentEvidenceQuarantine
+                && ! ($correctedTimestamp
+                    && $quarantine->reason_code === 'qualification_rejected'
+                    && in_array($quarantine->reason_detail, ['binding_or_settlement_mismatch', 'outside_availability'], true))) {
                 return ['state' => 'quarantined', 'quarantine' => $quarantine];
             }
 
-            $rejection = $this->qualificationRejection($lockedBinding, $canonical);
+            $rejection = $this->qualificationRejection($lockedBinding, $canonical, $correctedTimestamp);
 
             if ($rejection !== null) {
                 return [
@@ -115,7 +119,7 @@ final readonly class RecognizeQualifyingCampaignPayment
                 (int) $canonical->grossAmountMinor,
             );
 
-            return ['state' => 'recognized', 'recognition' => $recognition, 'created' => true];
+            return ['state' => 'recognized', 'recognition' => $recognition, 'created' => true, 'timestamp_corrected' => $correctedTimestamp];
         }, attempts: 5);
 
         if ($outcome['state'] === 'pending') {
@@ -155,6 +159,7 @@ final readonly class RecognizeQualifyingCampaignPayment
                 'currency' => $recognition->currency,
                 'evidence_count' => count($recognition->evidence_observation_ids),
                 'financial_side_effects' => false,
+                'netbank_timestamp_anomaly_accepted' => $outcome['timestamp_corrected'],
             ]);
             CampaignPaymentRecognized::dispatch(
                 ownerType: (string) $binding->standingFundingAddress->owner_type,
@@ -181,11 +186,31 @@ final readonly class RecognizeQualifyingCampaignPayment
         }
     }
 
+    private function netbankTimestampCorrection(
+        CampaignPaymentQrBinding $binding,
+        CanonicalProviderFundingTransactionData $payment,
+    ): bool {
+        $activatedAt = $binding->standingFundingAddress->activated_at;
+        $occurredAt = $payment->occurredAt;
+        $settledAt = $payment->settledAt;
+
+        return $payment->providerCode === 'netbank'
+            && $binding->amount_mode === CampaignPaymentAmountMode::Fixed
+            && $activatedAt !== null
+            && $occurredAt !== null
+            && $settledAt !== null
+            && $occurredAt->lessThan($activatedAt)
+            && $settledAt->greaterThanOrEqualTo($activatedAt)
+            && $settledAt->getTimestamp() - $occurredAt->getTimestamp() === 86_400;
+    }
+
     private function qualificationRejection(
         CampaignPaymentQrBinding $binding,
         CanonicalProviderFundingTransactionData $payment,
+        bool $correctedTimestamp,
     ): ?string {
         $address = $binding->standingFundingAddress;
+        $effectiveOccurrence = $correctedTimestamp ? $payment->settledAt : $payment->occurredAt;
         $rules = $binding->permitted_payment_rules ?? [];
         $unsupported = CampaignPaymentRuleKeys::unsupported($rules);
 
@@ -197,22 +222,22 @@ final readonly class RecognizeQualifyingCampaignPayment
             || $payment->providerCode !== strtolower((string) $binding->provider_code)
             || $payment->currency !== strtoupper((string) $binding->currency)
             || ! $payment->destinationVerified
-            || $payment->occurredAt === null
+            || $effectiveOccurrence === null
             || $payment->settledAt === null
             || $payment->grossAmountMinor < 1
             || $payment->netAmountMinor < 1
             || $address->activated_at === null
-            || $payment->occurredAt->lessThan($address->activated_at)) {
+            || $effectiveOccurrence->lessThan($address->activated_at)) {
             return 'binding_or_settlement_mismatch';
         }
 
         if ($binding->available_from !== null
-            && $payment->occurredAt->lessThan($binding->available_from)) {
+            && $effectiveOccurrence->lessThan($binding->available_from)) {
             return 'outside_availability';
         }
 
         if ($binding->available_until !== null
-            && $payment->occurredAt->greaterThan($binding->available_until)) {
+            && $effectiveOccurrence->greaterThan($binding->available_until)) {
             return 'outside_availability';
         }
 
