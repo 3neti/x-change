@@ -1087,10 +1087,10 @@ function printReceipt(): void {
                                 class="mr-2 h-4 w-4 animate-spin"
                             /><RefreshCw v-else class="mr-2 h-4 w-4" />{{
                                 checking
-                                    ? 'Checking payment status…'
+                                    ? 'Checking payment…'
                                     : checkCooldownSeconds > 0
                                       ? `Check again in ${checkCooldownSeconds}s`
-                                      : 'Check payment status'
+                                      : 'Verify Now'
                             }}
                         </Button>
                     </template>

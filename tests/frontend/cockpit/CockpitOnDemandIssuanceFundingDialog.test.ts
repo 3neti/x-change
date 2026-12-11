@@ -97,6 +97,33 @@ describe("CockpitOnDemandIssuanceFundingDialog", () => {
     wrapper.unmount();
   });
 
+  it("checks the existing Cockpit order immediately when Verify Now is clicked", async () => {
+    const order = structuredClone(projection);
+    order.actions.verify = "/x/cockpit/quick-generate/funding-orders/test/verification";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => order,
+    } as Response);
+    const wrapper = mount(CockpitOnDemandIssuanceFundingDialog, {
+      props: { open: true, projection: order },
+      attachTo: document.body,
+    });
+    try {
+      const button = document.querySelector<HTMLButtonElement>('[data-testid="on-demand-payment-check"]');
+      expect(button?.textContent).toContain("Verify Now");
+      button?.click();
+      await nextTick();
+      expect(fetchMock).toHaveBeenCalledWith(
+        order.actions.verify + "?verify_now=1",
+        expect.objectContaining({ method: "POST" }),
+      );
+    } finally {
+      wrapper.unmount();
+      fetchMock.mockRestore();
+    }
+  });
+
   it("automatically requests an idempotent provider check while the order is open", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
@@ -306,7 +333,7 @@ describe("CockpitOnDemandIssuanceFundingDialog", () => {
     });
 
     expect(document.body.textContent).toContain("Payment is not visible yet");
-    expect(document.body.textContent).toContain("Check now");
+    expect(document.body.textContent).toContain("Verify Now");
     expect(document.body.querySelector('[aria-label="Close"]')).toBeNull();
     expect(wrapper.emitted("cancelled")).toBeUndefined();
 
@@ -361,7 +388,7 @@ describe("CockpitOnDemandIssuanceFundingDialog", () => {
       document.body.querySelector('[data-testid="on-demand-payment-review"]'),
     ).not.toBeNull();
     expect(document.body.textContent).not.toContain("Exact transfer amount");
-    expect(document.body.textContent).not.toContain("Check now");
+    expect(document.body.textContent).not.toContain("Verify Now");
     expect(document.body.textContent).not.toContain("Cancel safely");
     expect(document.body.textContent).toContain("Close");
 
@@ -403,7 +430,7 @@ describe("CockpitOnDemandIssuanceFundingDialog", () => {
     expect(document.body.textContent).not.toContain("QR Ph · Scan to pay");
     expect(document.querySelector('[data-testid="on-demand-qr-ph-artifact"]')?.classList.contains('-translate-y-1/2')).toBe(true);
     expect(document.querySelector('[data-testid="funding-qr-amount"]')?.textContent).toBe('₱50.00');
-    expect(document.body.textContent).toContain("Check now");
+    expect(document.body.textContent).toContain("Verify Now");
     expect(document.body.querySelector("img")?.getAttribute("src")).toBe(
       "data:image/png;base64,ZmFrZQ==",
     );
@@ -432,7 +459,7 @@ describe("CockpitOnDemandIssuanceFundingDialog", () => {
       "Payment added to Client Funds",
     );
     expect(document.body.textContent).toContain("Your money is safe");
-    expect(document.body.textContent).not.toContain("Check now");
+    expect(document.body.textContent).not.toContain("Verify Now");
     expect(
       document.body.querySelector('[data-testid="on-demand-fixed-qr-ph"]'),
     ).toBeNull();

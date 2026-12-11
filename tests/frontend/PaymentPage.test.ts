@@ -538,7 +538,7 @@ describe('PaymentPage', () => {
         );
         expect(wrapper.text()).toContain('Download QR Ph');
         expect(wrapper.text()).toContain('cannot fund your x-change Account');
-        expect(wrapper.text()).toContain('Check payment status');
+        expect(wrapper.text()).toContain('Verify Now');
         expect(usePoll).toHaveBeenCalledWith(
             5000,
             {
