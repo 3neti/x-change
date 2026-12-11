@@ -123,7 +123,7 @@ type EndpointCampaign = {
     payment_progress?: {
         product_key: 'aui_demo_policy' | 'medicard_demo_benefit';
         summary_label: string;
-        payments_received: number;
+        paid_leads: number;
         received_amounts: { currency: string; amount_minor: number }[];
         details_submitted: number;
         demo_summaries_ready: number;
@@ -1722,9 +1722,9 @@ const updatedRelativeTime = (value: string | null): string =>
                                         >
                                             {{
                                                 campaign.payment_progress
-                                                    .payments_received
+                                                    .paid_leads
                                             }}
-                                            payments received
+                                            {{ campaign.payment_progress.paid_leads === 1 ? 'paid lead' : 'paid leads' }}
                                         </p>
                                         <p
                                             v-for="amount in campaign
