@@ -182,7 +182,7 @@ describe('Cockpit campaign worksheets', () => {
             payment_progress: {
                 product_key: 'aui_demo_policy' as const,
                 summary_label: 'demo policies ready',
-                payments_received: 7,
+                paid_leads: 2,
                 received_amounts: [{ currency: 'PHP', amount_minor: 35000 }],
                 details_submitted: 6,
                 demo_summaries_ready: 6,
@@ -199,7 +199,7 @@ describe('Cockpit campaign worksheets', () => {
         const row = wrapper.get(
             `[data-testid="campaign-endpoint-card-${campaign.reference}"]`,
         );
-        expect(row.text()).toContain('7 payments received');
+        expect(row.text()).toContain('2 paid leads');
         expect(row.text()).toContain('₱350.00 received');
         expect(row.text()).toContain(
             '6 details submitted · 6 demo policies ready',

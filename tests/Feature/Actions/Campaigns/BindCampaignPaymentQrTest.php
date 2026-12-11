@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\Fluent\AssertableJson;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Contact\Models\Contact;
+use LBHurtado\EmiCore\Contracts\FundingProviderAdapter;
+use LBHurtado\EmiCore\Contracts\StandingFundingAddressProvider;
+use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\EngageSpark\Classes\ServiceMode;
@@ -37,6 +40,7 @@ use LBHurtado\Wallet\Treasury\Models\TreasuryInventoryOperation;
 use LBHurtado\XChange\Actions\Campaigns\BindCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Campaigns\SendDemonstrationPolicySummarySms;
 use LBHurtado\XChange\Actions\Claim\SubmitCompiledFormClaim;
+use LBHurtado\XChange\Actions\Funding\SyncStandingFundingAddress;
 use LBHurtado\XChange\Actions\Leads\CreateLeadCampaign;
 use LBHurtado\XChange\Actions\Payment\InspectCampaignPaymentEvidence;
 use LBHurtado\XChange\Actions\Payment\RecognizeQualifyingCampaignPayment;
@@ -106,6 +110,7 @@ use LBHurtado\XChange\Services\Cockpit\CampaignPolicyLifecycleReadModel;
 use LBHurtado\XChange\Services\Cockpit\CampaignPolicyLifecycleStageResolver;
 use LBHurtado\XChange\Services\DefaultRedemptionFlowPreparationService;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Settlement\AuiPersonalAccidentCampaignCoverageDriver;
 use LBHurtado\XChange\Services\Settlement\AuiPersonalAccidentPolicyCompletionDriver;
 use LBHurtado\XChange\Services\Settlement\CampaignCoverageDriverRegistry;
@@ -1779,6 +1784,63 @@ it('governs durable policy completion requests and terminal outcomes without tra
         );
     });
     Http::assertNothingSent();
+});
+
+it('projects exactly two paid Cockpit leads after two equal payments and webhook and polling replays', function (): void {
+    $owner = campaignPaymentQrOwner();
+    $campaign = campaignPaymentQrCampaign($owner, CampaignEntryMode::ReusablePaymentQr);
+    [$address, $artifact] = campaignPaymentQrAddress($owner);
+    $binding = app(BindCampaignPaymentQr::class)->handle(
+        owner: $owner,
+        campaign: $campaign,
+        address: $address,
+        artifact: $artifact,
+        amountMode: CampaignPaymentAmountMode::Fixed,
+        fixedAmountMinor: 12_200,
+    );
+    $adapter = Mockery::mock(FundingProviderAdapter::class, StandingFundingAddressProvider::class);
+    $adapter->shouldReceive('providerCode')->andReturn('netbank');
+    $fixture = fn (string $id) => new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: $id,
+        grossAmountMinor: 12_200,
+        feeAmountMinor: 0,
+        netAmountMinor: 12_200,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'campaign-test-fixture',
+        payloadHash: hash('sha256', $id),
+        fundingAddress: 'sha256:'.$address->funding_address_hash,
+        occurredAt: now()->addSecond()->toImmutable(),
+        settledAt: now()->addSeconds(2)->toImmutable(),
+        metadata: ['destination_verified' => true, 'settlement_rail' => 'INSTAPAY'],
+    );
+    $first = $fixture('campaign-two-payment-first');
+    $second = $fixture('campaign-two-payment-second');
+    $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'schedule'))->ordered()->andReturn([$first, $second]);
+    $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'webhook'))->ordered()->andReturn([$first]);
+    $adapter->shouldReceive('observeStandingFundingAddress')->once()->with(Mockery::on(fn ($request) => $request->verificationSource === 'schedule'))->ordered()->andReturn([$first]);
+    $this->app->instance(StandingFundingAddressProviderRegistry::class, new StandingFundingAddressProviderRegistry([$adapter]));
+    Event::fake([CampaignPaymentRecognized::class]);
+    $sync = app(SyncStandingFundingAddress::class);
+
+    $sync->handle($address, 'schedule');
+    $sync->handle($address, 'webhook');
+    $sync->handle($address, 'schedule');
+
+    expect(CampaignPaymentRecognition::query()->where('campaign_payment_qr_binding_id', $binding->id)->count())->toBe(2);
+    Event::assertDispatchedTimes(CampaignPaymentRecognized::class, 2);
+    $this->actingAs($owner)->withHeader('X-Inertia', 'true')
+        ->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()->assertJson(fn (AssertableJson $json) => $json
+        ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign): bool {
+            $row = collect($campaigns)->firstWhere('reference', $campaign->reference);
+
+            return $row['payment_progress']['payments_received'] === 2
+                    && $row['payment_progress']['paid_leads'] === 2
+                && $row['progress']['started'] === 0
+                && $row['progress']['completed'] === 0;
+        })->etc());
 });
 
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {

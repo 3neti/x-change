@@ -15,7 +15,7 @@ final class CampaignPaymentProgressReadModel
 {
     /**
      * @param  Collection<int, EndpointCampaign>  $campaigns  Owner-scoped campaigns.
-     * @return array<int|string, array{source: string, product_key: string, summary_label: string, payments_received: int, received_amounts: list<array{currency: string, amount_minor: int}>, details_submitted: int, demo_summaries_ready: int, awaiting_claim: int, awaiting_invitation: int}>
+     * @return array<int|string, array{source: string, product_key: string, summary_label: string, payments_received: int, paid_leads: int, received_amounts: list<array{currency: string, amount_minor: int}>, details_submitted: int, demo_summaries_ready: int, awaiting_claim: int, awaiting_invitation: int}>
      */
     public function forCampaigns(Collection $campaigns): array
     {
@@ -51,13 +51,15 @@ final class CampaignPaymentProgressReadModel
         return $campaigns->whereIn('id', $ids)->mapWithKeys(function (EndpointCampaign $campaign) use ($totals, $details, $awaiting, $pending, $demos): array {
             $id = $campaign->getKey();
             $currencies = $totals->get($id, collect());
+            $paidLeads = (int) $currencies->sum('payments_received');
             $isMedicard = data_get($campaign->settings, 'scenario_run.envelope_driver_id') === 'medicard.demo-benefit';
 
             return [$id => [
                 'source' => 'recognized_campaign_payments',
                 'product_key' => $isMedicard ? 'medicard_demo_benefit' : 'aui_demo_policy',
                 'summary_label' => $isMedicard ? 'demo benefits ready' : 'demo policies ready',
-                'payments_received' => (int) $currencies->sum('payments_received'),
+                'payments_received' => $paidLeads,
+                'paid_leads' => $paidLeads,
                 'received_amounts' => $currencies->map(fn ($total): array => [
                     'currency' => $total->currency,
                     'amount_minor' => (int) $total->amount_minor,
