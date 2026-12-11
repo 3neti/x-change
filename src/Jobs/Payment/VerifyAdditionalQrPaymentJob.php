@@ -9,7 +9,6 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +30,7 @@ use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\VoucherCollectionProgressService;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
@@ -64,7 +64,7 @@ final class VerifyAdditionalQrPaymentJob implements ShouldBeUnique, ShouldQueue
     public function middleware(): array
     {
         return [(new WithoutOverlapping($this->uniqueId()))->releaseAfter(5)->expireAfter($this->uniqueFor)->shared(),
-            new RateLimited('x-change-provider-verification')];
+            new ProviderVerificationRateLimit('x-change-provider-verification')];
     }
 
     public function handle(FundingProviderAdapterRegistry $providers, RecordProviderFundingObservation $record, SettleAdditionalQrPayment $settle, VerifyPaymentAttempt $verify): void

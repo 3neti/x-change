@@ -9,7 +9,6 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use LBHurtado\XChange\Actions\Operations\RecordExternalJobFailure;
@@ -17,6 +16,7 @@ use LBHurtado\XChange\Contracts\DisbursementReconciliationContract;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use Throwable;
 
 final class ReconcileValueFlowPayoutJob implements ShouldBeUnique, ShouldQueue
@@ -45,7 +45,7 @@ final class ReconcileValueFlowPayoutJob implements ShouldBeUnique, ShouldQueue
     public function middleware(): array
     {
         return [(new WithoutOverlapping($this->uniqueId()))->releaseAfter(5)->expireAfter($this->uniqueFor)->shared(),
-            new RateLimited('x-change-provider-verification')];
+            new ProviderVerificationRateLimit('x-change-provider-verification')];
     }
 
     public function handle(DisbursementReconciliationContract $reconciler): void

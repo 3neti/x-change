@@ -13,7 +13,6 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\RateLimiter;
 use Inertia\Inertia;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Disbursement\ReviewTreasuryPayoutOutbox;
@@ -29,6 +28,7 @@ use LBHurtado\XChange\Models\ObservedPaymentTransaction;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Execution\ValueFlowPayoutService;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use LBHurtado\XChange\Services\VoucherCollectionProgressService;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -275,10 +275,8 @@ final class PaymentRecoveryController extends Controller
 
     private function limitProviderStatusCheck(string $provider): void
     {
-        $key = md5('x-change-provider-verification'.strtolower(trim($provider)));
-        $limit = max(1, min((int) config('x-change.funding.verification_provider_rate_limit_per_minute', 30), (int) config('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 30)));
-        abort_if(RateLimiter::tooManyAttempts($key, $limit), 429, 'Provider checks are temporarily busy. Please try again shortly.');
-        RateLimiter::hit($key, 60);
+        $budget = app(ProviderVerificationBudget::class)->acquire($provider);
+        abort_unless($budget['allowed'], 429, 'Provider checks are temporarily busy. Please try again shortly.');
     }
 
     public function markAccounted(Request $request, int $review): RedirectResponse

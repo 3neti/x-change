@@ -26,7 +26,7 @@ class CockpitFundingRequestTransferCheckController extends Controller
             throw new HttpException(404);
         }
 
-        $result = $check->handle($fundingRequest);
+        $result = $check->handle($fundingRequest, acquireProviderBudget: true);
 
         return redirect()
             ->route('x-change.cockpit.funding.index', ['mode' => 'bank_transfer'])

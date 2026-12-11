@@ -31,6 +31,7 @@ use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 use LBHurtado\XChange\Services\Funding\FundingRequestWorkflowPublisher;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use RuntimeException;
 use Throwable;
 
@@ -45,7 +46,7 @@ final readonly class CheckFundingRequestTransfer
         private FundingProviderDiagnosticJournal $diagnosticJournal,
     ) {}
 
-    public function handle(FundingRequest $fundingRequest): FundingTransferCheckResultData
+    public function handle(FundingRequest $fundingRequest, bool $acquireProviderBudget = false): FundingTransferCheckResultData
     {
         $lock = Cache::lock(
             'x-change:funding-request:provider-check:'.$fundingRequest->getKey(),
@@ -61,13 +62,13 @@ final readonly class CheckFundingRequestTransfer
         }
 
         try {
-            return $this->check($fundingRequest);
+            return $this->check($fundingRequest, $acquireProviderBudget);
         } finally {
             $lock->release();
         }
     }
 
-    private function check(FundingRequest $fundingRequest): FundingTransferCheckResultData
+    private function check(FundingRequest $fundingRequest, bool $acquireProviderBudget): FundingTransferCheckResultData
     {
         $request = $fundingRequest->fresh([
             'voucher',
@@ -167,6 +168,14 @@ final readonly class CheckFundingRequestTransfer
             : $now->addSeconds($clockSkewSeconds);
         $databaseSearchStartedAt = $searchStartedAt->utc();
         $databaseSearchEndedAt = $searchEndedAt->utc();
+        if ($acquireProviderBudget && ! app(ProviderVerificationBudget::class)->acquire($provider)['allowed']) {
+            return new FundingTransferCheckResultData(
+                status: 'provider_rate_limited',
+                message: 'NetBank checks are busy. Try again shortly.',
+                credited: false,
+            );
+        }
+
         $providerLookupFailure = $this->refreshProviderEvidence(
             request: $request,
             provider: $provider,

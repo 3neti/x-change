@@ -9,7 +9,6 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
@@ -20,6 +19,7 @@ use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
 use LBHurtado\XChange\Queue\Middleware\InstrumentedMachineProviderRateLimit;
+use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use Throwable;
 
 class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
@@ -70,7 +70,7 @@ class VerifyPaymentAttemptJob implements ShouldBeUnique, ShouldQueue
                 ->shared(),
             $this->trigger === PaymentVerificationTrigger::MachineFast
                 ? new InstrumentedMachineProviderRateLimit('x-change-provider-verification')
-                : new RateLimited('x-change-provider-verification'),
+                : new ProviderVerificationRateLimit('x-change-provider-verification'),
         ];
     }
 

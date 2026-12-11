@@ -2,9 +2,10 @@
 
 declare(strict_types=1);
 
-use LBHurtado\Voucher\Models\Voucher;
+use Illuminate\Support\Facades\Exceptions;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Payment\CreatePaymentAttempt;
 use LBHurtado\XChange\Actions\Payment\RecordObservedPaymentTransaction;
 use LBHurtado\XChange\Actions\Payment\SettleVerifiedPaymentAttempt;
@@ -13,9 +14,9 @@ use LBHurtado\XChange\Enums\PaymentAttemptStatus;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
-use Illuminate\Support\Facades\Exceptions;
 
 beforeEach(function (): void {
     config()->set('x-change.funding.providers.netbank.enabled', true);
@@ -80,6 +81,15 @@ it('checks a same-session POS payment synchronously and settles it once', functi
         'code' => $voucher->code,
         'attempt' => $attempt->reference,
     ]);
+
+    config()->set('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 1);
+    $budget = app(ProviderVerificationBudget::class);
+    expect($budget->acquire($attempt->provider_code)['allowed'])->toBeTrue();
+
+    $this->postJson($checkUrl)->assertStatus(429)->assertHeader('Retry-After');
+    expect($attempt->fresh()->status)->toBe(PaymentAttemptStatus::AwaitingPayment)
+        ->and(VoucherCollection::query()->count())->toBe(0);
+    $this->travel(61)->seconds();
 
     $this->postJson($checkUrl)
         ->assertOk()

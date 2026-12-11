@@ -77,6 +77,11 @@ class MachinePaymentVerifierHealthCommand extends Command
             'queue_size' => $queueSize,
             'oldest_pending_queue_age_seconds' => $queueAge,
             'oldest_due_seconds' => $oldestDue,
+            'last_provider_deferral_at' => Cache::get('x-change:machine-payment-verifier:last-provider-deferral'),
+            'last_provider_deferral_reason' => Cache::get('x-change:machine-payment-verifier:last-provider-deferral-reason'),
+            'provider_deferrals_in_window' => (int) Cache::get('x-change:machine-payment-verifier:provider-deferrals', 0),
+            'last_dispatch_requested_at' => Cache::get('x-change:machine-payment-verifier:last-dispatch-requested'),
+            'last_provider_check_started_at' => Cache::get('x-change:machine-payment-verifier:last-provider-check-started'),
         ];
 
         if ($this->option('json')) {
@@ -84,6 +89,9 @@ class MachinePaymentVerifierHealthCommand extends Command
         } else {
             $this->components->info($enabled ? ($healthy && $workerHealthy ? 'Machine verifier and worker heartbeats are current.' : 'Machine verifier or worker needs attention.') : 'Machine verifier is disabled.');
             $this->line('Queue: '.$queue.'; size: '.($queueSize ?? 'unavailable'));
+            $this->line('Last check requested: '.($data['last_dispatch_requested_at'] ?? 'none'));
+            $this->line('Last provider check started: '.($data['last_provider_check_started_at'] ?? 'none'));
+            $this->line('Provider deferrals in current hour window: '.$data['provider_deferrals_in_window'].'; last reason: '.($data['last_provider_deferral_reason'] ?? 'none'));
         }
 
         return $enabled && (! $healthy || ! $workerHealthy) ? self::FAILURE : self::SUCCESS;
