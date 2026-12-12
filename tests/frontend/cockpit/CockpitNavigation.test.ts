@@ -19,11 +19,12 @@ describe('Cockpit navigation baseline', () => {
             'Account',
             'System Readiness',
             'API Clients',
+            'Machines',
             'Developer Access',
             'Guides',
         ]);
 
-        expect(cockpitNavigationItems).toHaveLength(10);
+        expect(cockpitNavigationItems).toHaveLength(11);
     });
 
     it('marks only implemented Cockpit routes as enabled navigation links', () => {
@@ -43,6 +44,7 @@ describe('Cockpit navigation baseline', () => {
             'accounts',
             'runtime-profile',
             'api-clients',
+            'machines',
             'developer-access',
             'documentation',
         ]);

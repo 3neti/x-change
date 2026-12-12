@@ -58,6 +58,13 @@ export const cockpitNavigationItems: CockpitNavigationItem[] = [
         description: 'Manage your API credentials',
     },
     {
+        key: 'machines',
+        label: 'Machines',
+        href: '/x/cockpit/machines',
+        group: 'secondary',
+        description: 'Manage devices and see QR request status',
+    },
+    {
         key: 'developer-access',
         label: 'Developer Access',
         href: '/x/developers',

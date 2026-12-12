@@ -181,6 +181,7 @@ describe('Cockpit shell layout baseline', () => {
             'Account',
             'System Readiness',
             'API Clients',
+            'Machines',
             'Developer Access',
             'Guides',
         ]);
@@ -193,6 +194,7 @@ describe('Cockpit shell layout baseline', () => {
             '/x/cockpit/accounts',
             '/x/cockpit/diagnostics/runtime-profile',
             '/x/cockpit/api-clients',
+            '/x/cockpit/machines',
             '/x/developers',
             '/x/cockpit/documentation',
         ]);
@@ -205,6 +207,7 @@ describe('Cockpit shell layout baseline', () => {
             'Position and connected services',
             'Deployment and runtime checks',
             'Manage your API credentials',
+            'Manage devices and see QR request status',
             'API and MCP integration',
             'Workflows and terminology',
         ]);
