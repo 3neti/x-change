@@ -9,3 +9,8 @@ Cockpit lists devices for the signed-in account. Its vocabulary is vendor-neutra
 5. Test account isolation, signed-product issuance without a catalog, limits, unknown and disabled devices, callback validation and retry identity. Test replacement and prior-order handling, then verify one unpaid QR from the replacement device.
 
 Release dependency packages before x-change and adopt their exact releases in the host after CI and local verification.
+
+
+## Initial commissioning
+
+An operator establishes the first device on each approved account connection. Cockpit can then reuse that device's merchant, environment and partner client when adding or replacing a device. Replacement creates a new registration so the original can remain enabled until the unpaid check passes. Disabling preserves the original registration and orders. The latest-request panel reports recognized signed requests for registered devices and falls back to existing sale history for older orders.

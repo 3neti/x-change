@@ -292,6 +292,12 @@ it('rejects a machine linked to a client from another environment before issuing
     $payload = QrCodePayload::fromArray(['deviceNo' => 'device', 'merchantNo' => 'merchant', 'productId' => 'latte', 'productName' => 'Latte', 'orderNo' => 'order', 'orderAmount' => '12500', 'notifyUrl' => 'https://jetinno.test/notify']);
     expect(fn () => $adapter->issue($payload))->toThrow(DomainException::class, 'same environment');
     expect(MachineSale::query()->count())->toBe(0);
+    $this->assertDatabaseHas('x_change_machine_request_statuses', [
+        'partner_api_client_id' => $client->getKey(),
+        'device_id' => 'device',
+        'order_reference' => 'order',
+        'outcome' => 'rejected',
+    ]);
 })->with([['test', 'production'], ['production', 'sandbox']]);
 
 it('rejects an overlong display policy before creating a sale', function (): void {

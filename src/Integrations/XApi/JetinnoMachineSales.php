@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Integrations\XApi;
 
 use DomainException;
 use LBHurtado\XApi\Contracts\DeviceRegistry;
+use LBHurtado\XApi\Data\RegisteredDevice;
 use LBHurtado\XApiJetinno\Contracts\MachineSales;
 use LBHurtado\XApiJetinno\QrCodePayload;
 use LBHurtado\XApiJetinno\QrResult;
@@ -16,6 +17,7 @@ use LBHurtado\XChange\Data\MachineSale\CreateMachineSaleData;
 use LBHurtado\XChange\Models\MachineSale;
 use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
+use LBHurtado\XChange\Services\MachineSale\MachineRequestStatus;
 
 final readonly class JetinnoMachineSales implements MachineSales
 {
@@ -34,6 +36,22 @@ final readonly class JetinnoMachineSales implements MachineSales
         if ($device === null || ($payload->merchantNo !== '' && $device->merchantNumber !== $payload->merchantNo)) {
             throw new DomainException('The machine is not available for this merchant.');
         }
+        $receivedAt = now();
+        $status = app(MachineRequestStatus::class);
+        try {
+            $result = $this->issueForDevice($payload, $device, $environment);
+        } catch (DomainException $exception) {
+            $status->record($device->partnerClientId, $environment, $payload->deviceNo, $payload->orderNo, 'rejected', $receivedAt);
+            throw $exception;
+        }
+
+        $status->record($device->partnerClientId, $environment, $payload->deviceNo, $payload->orderNo, 'generated', $receivedAt);
+
+        return $result;
+    }
+
+    private function issueForDevice(QrCodePayload $payload, RegisteredDevice $device, string $environment): QrResult
+    {
         $maximumAmount = (int) config('x-change.machine_sales.jetinno_maximum_amount_minor', 100_000);
         if ($payload->amountCentavos < 1 || $payload->amountCentavos > $maximumAmount) {
             throw new DomainException('The requested amount is outside the machine payment limit.');
