@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use Composer\InstalledVersions;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use LBHurtado\EmiCore\Contracts\FundingQrCodeDecoder;
 use LBHurtado\EmiCore\Data\Funding\FundingInstructionsData;
 use LBHurtado\EmiCore\Data\Funding\FundingQrCodeData;
@@ -17,6 +20,7 @@ use LBHurtado\XApi\Contracts\DeviceRegistry;
 use LBHurtado\XApi\Contracts\Driver;
 use LBHurtado\XApi\Data\RegisteredDevice;
 use LBHurtado\XApi\DriverRegistry;
+use LBHurtado\XApi\Registry\MachineConnections;
 use LBHurtado\XApi\XApiServiceProvider;
 use LBHurtado\XApiJetinno\Contracts\MachineSales;
 use LBHurtado\XApiJetinno\JetinnoServiceProvider;
@@ -192,15 +196,6 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
         app()->instance('fixture.http-machine-qr-decoder', $decoder);
         config()->set('x-change.machine_sales.qr_decoders.netbank', 'fixture.http-machine-qr-decoder');
     }
-    $machineRegistry = new class((string) $client->getKey()) implements DeviceRegistry
-    {
-        public function __construct(private string $clientId) {}
-
-        public function findActive(string $environment, string $deviceNo): ?RegisteredDevice
-        {
-            return new RegisteredDevice('device', 'sandbox', 'merchant', $this->clientId);
-        }
-    };
     config()->set('jetinno.enabled', true);
     config()->set('jetinno.username', 'incoming-user');
     config()->set('jetinno.api_key', 'incoming-key');
@@ -212,7 +207,25 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     ]);
     $this->app->register(XApiServiceProvider::class);
     $this->app->register(JetinnoServiceProvider::class);
-    $this->app->instance(DeviceRegistry::class, $machineRegistry);
+    foreach ([
+        'x_api_machines' => '2026_12_08_000001_create_x_api_registry_tables.php',
+        'x_api_machine_connections' => '2026_12_13_000001_create_x_api_machine_connections.php',
+    ] as $table => $file) {
+        if (! Schema::hasTable($table)) {
+            $migration = require InstalledVersions::getInstallPath('3neti/x-api').'/database/migrations/'.$file;
+            $migration->up();
+        }
+    }
+    $merchant = DB::table('x_api_merchants')->insertGetId([
+        'merchant_number' => 'merchant', 'name' => 'Fixture merchant',
+    ]);
+    $connections = app(MachineConnections::class);
+    $ownerType = $issuer->getMorphClass();
+    $ownerId = (string) $issuer->getKey();
+    $clientId = (string) $client->getKey();
+    $connection = $connections->create($ownerType, $ownerId, 'Fixture connection', 'jetinno', 'sandbox');
+    expect($connections->commission($ownerType, $ownerId, $connection, $clientId, $merchant, 'machine-a'))->toBeTrue()
+        ->and($connections->addDevice($ownerType, $ownerId, $connection, $clientId, 'machine-a', 'device', 'Fixture device'))->toBeTrue();
     $this->app->bind(MachineSales::class, JetinnoMachineSales::class);
     $signature = app(JetinnoSignatureService::class);
     $envelope = function (array $body) use ($signature): array {
@@ -224,6 +237,10 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     };
     $request = $envelope(['deviceNo' => 'device', 'productId' => 'latte', 'productName' => 'Latte', 'orderNo' => 'order', 'orderAmount' => '12500', 'notifyUrl' => 'https://jetinno.test/notify']);
     $first = $this->postJson('/jetinno/getQrCode', $request)->assertOk()->assertJsonPath('returnCode', 'SUCCESS');
+    $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.machines.index'))
+        ->assertOk()
+        ->assertJsonPath('props.devices.0.last_request.status', 'QR generated')
+        ->assertJsonPath('props.devices.0.last_request.order_reference', 'order');
     if ($cloudQr) {
         expect($first->json('data.qrCode'))->toHaveLength(175);
     }

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "b08598dd2ee1a8fda9fde31a00c0712a",
+    "content-hash": "4fd2af1b901592256ba20b80a2b9d0fa",
     "packages": [
         {
             "name": "3neti/cash",
@@ -1666,16 +1666,16 @@
         },
         {
             "name": "3neti/x-api",
-            "version": "v0.1.3",
+            "version": "v0.1.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-api.git",
-                "reference": "9c5c6bd8200ef90233d82e6815ad0b694979ea33"
+                "reference": "c367852fde8855b40433f2c911d9a6e7643b8f26"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-api/zipball/9c5c6bd8200ef90233d82e6815ad0b694979ea33",
-                "reference": "9c5c6bd8200ef90233d82e6815ad0b694979ea33",
+                "url": "https://api.github.com/repos/3neti/x-api/zipball/c367852fde8855b40433f2c911d9a6e7643b8f26",
+                "reference": "c367852fde8855b40433f2c911d9a6e7643b8f26",
                 "shasum": ""
             },
             "require": {
@@ -1708,9 +1708,9 @@
             "description": "Vendor integration gateway contracts and driver registry",
             "support": {
                 "issues": "https://github.com/3neti/x-api/issues",
-                "source": "https://github.com/3neti/x-api/tree/v0.1.3"
+                "source": "https://github.com/3neti/x-api/tree/v0.1.4"
             },
-            "time": "2026-12-12T06:02:03+00:00"
+            "time": "2026-12-12T23:57:49+00:00"
         },
         {
             "name": "3neti/x-campaign",
