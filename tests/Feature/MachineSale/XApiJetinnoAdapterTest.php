@@ -13,9 +13,9 @@ use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\XApi\ConnectionResolver;
 use LBHurtado\XApi\Contracts\AuthorizationDelivery;
+use LBHurtado\XApi\Contracts\DeviceRegistry;
 use LBHurtado\XApi\Contracts\Driver;
-use LBHurtado\XApi\Contracts\MachineRegistry;
-use LBHurtado\XApi\Data\MachineProduct;
+use LBHurtado\XApi\Data\RegisteredDevice;
 use LBHurtado\XApi\DriverRegistry;
 use LBHurtado\XApi\XApiServiceProvider;
 use LBHurtado\XApiJetinno\Contracts\MachineSales;
@@ -76,13 +76,13 @@ it('creates and reuses the same sale with its frozen connection through the adap
         'environment' => 'sandbox', 'status' => PartnerApiClientStatus::Active,
         'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
     ]);
-    $registry = new class((string) $client->getKey()) implements MachineRegistry
+    $registry = new class((string) $client->getKey()) implements DeviceRegistry
     {
         public function __construct(private string $clientId) {}
 
-        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        public function findActive(string $environment, string $deviceNo): ?RegisteredDevice
         {
-            return new MachineProduct('device', 'test', 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+            return new RegisteredDevice('device', 'test', 'merchant', $this->clientId);
         }
     };
     $adapter = new JetinnoMachineSales($registry, app(CreateMachineSale::class), app(RecordMachineSaleDispensingResult::class), app(RequestMachineSaleRefundReview::class), app(MachineDisplayPolicyResolver::class));
@@ -93,6 +93,9 @@ it('creates and reuses the same sale with its frozen connection through the adap
         ->and(MachineSale::query()->count())->toBe(1)
         ->and(data_get(MachineSale::query()->sole()->metadata, 'x_api_connection'))->toBe('machine-a');
     $sale = MachineSale::query()->sole();
+    expect($sale->product_id)->toBe('latte')
+        ->and($sale->product_name)->toBe('Latte')
+        ->and($sale->amount_minor)->toBe(12_500);
     $attempt = $sale->paymentAttempt;
     $provider = app(FakeFundingProviderAdapter::class);
     $provider->fundingVerificationResolver = fn () => throw new ProviderFundingNotObserved;
@@ -189,13 +192,13 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
         app()->instance('fixture.http-machine-qr-decoder', $decoder);
         config()->set('x-change.machine_sales.qr_decoders.netbank', 'fixture.http-machine-qr-decoder');
     }
-    $machineRegistry = new class((string) $client->getKey()) implements MachineRegistry
+    $machineRegistry = new class((string) $client->getKey()) implements DeviceRegistry
     {
         public function __construct(private string $clientId) {}
 
-        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        public function findActive(string $environment, string $deviceNo): ?RegisteredDevice
         {
-            return new MachineProduct('device', 'sandbox', 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+            return new RegisteredDevice('device', 'sandbox', 'merchant', $this->clientId);
         }
     };
     config()->set('jetinno.enabled', true);
@@ -209,7 +212,7 @@ it('handles the signed HTTP journey and retries an unsuccessful payment authoriz
     ]);
     $this->app->register(XApiServiceProvider::class);
     $this->app->register(JetinnoServiceProvider::class);
-    $this->app->instance(MachineRegistry::class, $machineRegistry);
+    $this->app->instance(DeviceRegistry::class, $machineRegistry);
     $this->app->bind(MachineSales::class, JetinnoMachineSales::class);
     $signature = app(JetinnoSignatureService::class);
     $envelope = function (array $body) use ($signature): array {
@@ -276,13 +279,13 @@ it('rejects a machine linked to a client from another environment before issuing
         'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
     ]);
     config()->set('jetinno.environment', $machineEnvironment);
-    $registry = new class((string) $client->getKey()) implements MachineRegistry
+    $registry = new class((string) $client->getKey()) implements DeviceRegistry
     {
         public function __construct(private string $clientId) {}
 
-        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        public function findActive(string $environment, string $deviceNo): ?RegisteredDevice
         {
-            return new MachineProduct('device', $environment, 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+            return new RegisteredDevice('device', $environment, 'merchant', $this->clientId);
         }
     };
     $adapter = new JetinnoMachineSales($registry, app(CreateMachineSale::class), app(RecordMachineSaleDispensingResult::class), app(RequestMachineSaleRefundReview::class), app(MachineDisplayPolicyResolver::class));
@@ -301,13 +304,13 @@ it('rejects an overlong display policy before creating a sale', function (): voi
         'scopes' => ['pay-codes:issue'], 'mandate' => ['machine_display_channel' => 'jetinno-jl500'], 'activated_at' => now(),
     ]);
     config()->set('x-change.machine_sales.display_policies.jetinno-jl500.maximum_content_length', 256);
-    $registry = new class((string) $client->getKey()) implements MachineRegistry
+    $registry = new class((string) $client->getKey()) implements DeviceRegistry
     {
         public function __construct(private string $clientId) {}
 
-        public function findProduct(string $environment, string $deviceNo, string $productId): ?MachineProduct
+        public function findActive(string $environment, string $deviceNo): ?RegisteredDevice
         {
-            return new MachineProduct('device', $environment, 'merchant', 'latte', 'Latte', 12500, $this->clientId);
+            return new RegisteredDevice('device', $environment, 'merchant', $this->clientId);
         }
     };
     $adapter = new JetinnoMachineSales($registry, app(CreateMachineSale::class), app(RecordMachineSaleDispensingResult::class), app(RequestMachineSaleRefundReview::class), app(MachineDisplayPolicyResolver::class));

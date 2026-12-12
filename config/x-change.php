@@ -3197,6 +3197,7 @@ return [
     ],
 
     'machine_sales' => [
+        'jetinno_maximum_amount_minor' => (int) env('XCHANGE_JETINNO_MAXIMUM_AMOUNT_MINOR', 100_000),
         'fast_verification' => [
             'enabled' => (bool) env('XCHANGE_MACHINE_SALES_FAST_VERIFICATION_ENABLED', false),
             'dedicated_enabled' => (bool) env('XCHANGE_MACHINE_SALES_DEDICATED_VERIFIER_ENABLED', false),

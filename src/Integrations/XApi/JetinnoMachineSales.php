@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Integrations\XApi;
 
 use DomainException;
-use LBHurtado\XApi\Contracts\MachineRegistry;
+use LBHurtado\XApi\Contracts\DeviceRegistry;
 use LBHurtado\XApiJetinno\Contracts\MachineSales;
 use LBHurtado\XApiJetinno\QrCodePayload;
 use LBHurtado\XApiJetinno\QrResult;
@@ -20,7 +20,7 @@ use LBHurtado\XChange\Services\MachineSale\MachineDisplayPolicyResolver;
 final readonly class JetinnoMachineSales implements MachineSales
 {
     public function __construct(
-        private MachineRegistry $registry,
+        private DeviceRegistry $registry,
         private CreateMachineSale $create,
         private RecordMachineSaleDispensingResult $record,
         private RequestMachineSaleRefundReview $refund,
@@ -30,15 +30,19 @@ final readonly class JetinnoMachineSales implements MachineSales
     public function issue(QrCodePayload $payload): QrResult
     {
         $environment = (string) config('jetinno.environment');
-        $product = $this->registry->findProduct($environment, $payload->deviceNo, $payload->productId);
-        if ($product === null || ($payload->merchantNo !== '' && $product->merchantNo !== $payload->merchantNo) || $product->productName !== $payload->productName || $product->amountMinor !== $payload->amountCentavos) {
-            throw new DomainException('The machine or product is not available at the requested price.');
+        $device = $this->registry->findActive($environment, $payload->deviceNo);
+        if ($device === null || ($payload->merchantNo !== '' && $device->merchantNumber !== $payload->merchantNo)) {
+            throw new DomainException('The machine is not available for this merchant.');
+        }
+        $maximumAmount = (int) config('x-change.machine_sales.jetinno_maximum_amount_minor', 100_000);
+        if ($payload->amountCentavos < 1 || $payload->amountCentavos > $maximumAmount) {
+            throw new DomainException('The requested amount is outside the machine payment limit.');
         }
         $host = parse_url($payload->notifyUrl, PHP_URL_HOST);
         if (filter_var($payload->notifyUrl, FILTER_VALIDATE_URL) === false || parse_url($payload->notifyUrl, PHP_URL_SCHEME) !== 'https' || ! is_string($host) || ! in_array($host, config('jetinno.allowed_notify_hosts', []), true)) {
             throw new DomainException('The notification address is not configured.');
         }
-        $client = PartnerApiClient::query()->findOrFail($product->partnerClientId);
+        $client = PartnerApiClient::query()->findOrFail($device->partnerClientId);
         $expectedClientEnvironment = match ($environment) {
             'test', 'sandbox' => 'sandbox',
             'production' => 'production',
@@ -60,7 +64,7 @@ final readonly class JetinnoMachineSales implements MachineSales
             environment: $environment,
             deviceNo: $payload->deviceNo,
             orderNo: $payload->orderNo,
-            merchantNo: $product->merchantNo,
+            merchantNo: $device->merchantNumber,
             productId: $payload->productId,
             productName: $payload->productName,
             amountMinor: $payload->amountCentavos,
