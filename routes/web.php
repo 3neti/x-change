@@ -573,6 +573,8 @@ Route::prefix('x')->middleware([
         Route::post('account-lifecycle/{accountId}', [CockpitAccountLifecycleController::class, 'update'])->middleware('throttle:6,1')->name('x-change.cockpit.account-lifecycle.update');
         Route::get('machines', [CockpitMachinesController::class, 'index'])->name('x-change.cockpit.machines.index');
         Route::post('machines', [CockpitMachinesController::class, 'store'])->middleware('throttle:6,1')->name('x-change.cockpit.machines.store');
+        Route::post('machines/connections', [CockpitMachinesController::class, 'storeConnection'])->middleware('throttle:6,1')->name('x-change.cockpit.machines.connections.store');
+        Route::post('machines/connections/{connection}/commission', [CockpitMachinesController::class, 'commissionConnection'])->whereNumber('connection')->middleware('throttle:6,1')->name('x-change.cockpit.machines.connections.commission');
         Route::post('machines/{device}/disable', [CockpitMachinesController::class, 'disable'])->whereNumber('device')->middleware('throttle:6,1')->name('x-change.cockpit.machines.disable');
         Route::get('api-clients', [OwnerPartnerApiClientController::class, 'index'])->name('x-change.cockpit.owner-api-clients.index');
         Route::post('api-clients', [OwnerPartnerApiClientController::class, 'store'])->middleware('throttle:6,1')->name('x-change.cockpit.owner-api-clients.store');
