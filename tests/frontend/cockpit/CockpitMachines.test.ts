@@ -29,9 +29,10 @@ describe('Cockpit Machines', () => {
             },
         });
 
-        expect(wrapper.text()).toContain('Add or replace a device');
-        expect(wrapper.text()).toContain('Disable device');
-        expect(wrapper.text()).toContain('Request rejected · ORDER1');
+        expect(wrapper.get('header button').text()).toBe('Add device');
+        expect(wrapper.get('summary').text()).toBe('Manage');
+        expect(wrapper.get('tbody tr').text()).toContain('Request rejected');
+        expect(wrapper.get('tbody tr').text()).toContain('ORDER1');
         expect(wrapper.text()).not.toContain('Product');
     });
 });

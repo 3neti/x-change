@@ -1388,6 +1388,8 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.integrations.rotate',
         'x-change.cockpit.account-lifecycle.update',
         'x-change.cockpit.machines.store',
+        'x-change.cockpit.machines.connections.store',
+        'x-change.cockpit.machines.connections.commission',
         'x-change.cockpit.machines.disable',
         'x-change.cockpit.owner-api-clients.store',
         'x-change.cockpit.owner-api-clients.suspend',
