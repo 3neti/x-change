@@ -18,7 +18,7 @@ beforeEach(function () {
     config()->set('x-change.settlement.drivers_path', settlementEnvelopeDriversPath());
 });
 
-it('records the hospital supplied claim reference during authorized review', function (): void {
+it('records the hospital supplied claim reference during authorized review', function (?string $suppliedName): void {
     config()->set('settlement-envelope.driver_disk', 'test-envelope-drivers');
     config()->set('filesystems.disks.test-envelope-drivers', [
         'driver' => 'local', 'root' => dirname(__DIR__, 3).'/vendor/3neti/settlement-envelope/resources/stubs/drivers',
@@ -30,15 +30,22 @@ it('records the hospital supplied claim reference during authorized review', fun
     $metadata = $voucher->metadata;
     data_set($metadata, 'instructions.execution', ['schema' => 'voucher.execution.v2', 'settlement' => ['driver' => 'philhealth-bst']]);
     data_set($metadata, 'settlement_envelope.attestation', ['claim_id' => $claim->id, 'evidence_manifest_sha256' => str_repeat('a', 64)]);
-    data_set($metadata, 'settlement_envelope.payload', ['patient_name' => 'Patient', 'patient_mobile' => '09171234567']);
+    data_set($metadata, 'settlement_envelope.payload', array_filter(['patient_name' => $suppliedName === null ? 'Patient' : null, 'patient_mobile' => '09171234567']));
     $voucher->forceFill(['metadata' => $metadata])->save();
     $envelope = app(EnvelopeService::class)->create($voucher->code, 'philhealth.bst.demo', '1.0.0', $voucher);
     app(VerifyPhilhealthSettlementAmount::class)
-        ->handle($voucher->fresh(), $reviewer, 10000, 'review-1', str_repeat('a', 64), 'CLAIM-123');
+        ->handle($voucher->fresh(), $reviewer, 10000, 'review-1', str_repeat('a', 64), 'CLAIM-123', $suppliedName);
     expect($envelope->fresh()->payload['reference'])->toBe('CLAIM-123')
         ->and($envelope->fresh()->getSignalBool('amount_verified'))->toBeTrue()
-        ->and(data_get($voucher->fresh()->metadata, 'settlement_envelope.payload.reference'))->toBe('CLAIM-123');
-});
+        ->and(data_get($voucher->fresh()->metadata, 'settlement_envelope.payload.reference'))->toBe('CLAIM-123')
+        ->and($envelope->fresh()->payload['patient_name'])->toBe($suppliedName ?? 'Patient')
+        ->and(data_get($voucher->fresh()->metadata, 'settlement_envelope.amount_review.reviewer_supplied_patient_name'))->toBe($suppliedName)
+        ->and(data_get($claim->fresh()->meta, 'evidence.manifest_sha256'))->toBe(str_repeat('a', 64));
+
+    expect(fn () => app(VerifyPhilhealthSettlementAmount::class)
+        ->handle($voucher->fresh(), $reviewer, 10000, 'review-1', str_repeat('a', 64), 'CLAIM-123', 'Changed name'))
+        ->toThrow(LogicException::class, 'The reviewed patient name cannot be changed.');
+})->with(['patient supplied name' => [null], 'hospital supplies missing name' => ['Synthetic Patient']]);
 
 it('projects complete patient attestation into the dedicated envelope without changing its reference', function (): void {
     config()->set('settlement-envelope.driver_disk', 'test-envelope-drivers');

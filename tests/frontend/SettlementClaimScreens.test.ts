@@ -44,6 +44,24 @@ describe("settlement claim screens", () => {
     expect(screen.get("button").attributes("disabled")).toBeDefined();
   });
 
+  it("requests the patient name only when the settlement review needs it", async () => {
+    const screen = mount(SettlementReview, {
+      props: {
+        code: "RNDZ",
+        amountMinor: 2000,
+        evidenceManifest: "a".repeat(64),
+        reviewed: false,
+        paid: false,
+        requiresClaimReference: true,
+        requiresReviewerPatientName: true,
+        evidence: [],
+      },
+    });
+    expect(screen.get('input[maxlength="150"]').attributes("required")).toBeDefined();
+    await screen.setProps({ requiresReviewerPatientName: false });
+    expect(screen.find('input[maxlength="150"]').exists()).toBe(false);
+  });
+
   it("loads the hospital review as an actual walkthrough screen", async () => {
     const screen = mount(CockpitClaimLiveScreen, {
       props: {
