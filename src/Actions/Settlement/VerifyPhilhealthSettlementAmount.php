@@ -17,7 +17,7 @@ final class VerifyPhilhealthSettlementAmount
 {
     public function __construct(private readonly V2EvidenceEventJournal $events) {}
 
-    public function handle(Voucher $voucher, Model&Authenticatable $reviewer, int $amountMinor, string $reference, ?string $expectedManifest = null, ?string $claimReference = null): Voucher
+    public function handle(Voucher $voucher, Model&Authenticatable $reviewer, int $amountMinor, string $reference, ?string $expectedManifest = null, ?string $claimReference = null, ?string $reviewerPatientName = null): Voucher
     {
         Gate::forUser($reviewer)->authorize('x-change.settlement.verify-amount', $voucher);
         $reference = trim($reference);
@@ -25,7 +25,7 @@ final class VerifyPhilhealthSettlementAmount
             throw new LogicException('A positive verified amount and review reference are required.');
         }
 
-        return DB::transaction(function () use ($voucher, $reviewer, $amountMinor, $reference, $expectedManifest, $claimReference): Voucher {
+        return DB::transaction(function () use ($voucher, $reviewer, $amountMinor, $reference, $expectedManifest, $claimReference, $reviewerPatientName): Voucher {
             $locked = Voucher::query()->lockForUpdate()->findOrFail($voucher->getKey());
             Gate::forUser($reviewer)->authorize('x-change.settlement.verify-amount', $locked);
             $metadata = (array) $locked->metadata;
@@ -47,6 +47,9 @@ final class VerifyPhilhealthSettlementAmount
             }
             $existing = data_get($metadata, 'settlement_envelope.amount_review');
             if (is_array($existing)) {
+                if ($reviewerPatientName !== null && $reviewerPatientName !== ($existing['reviewer_supplied_patient_name'] ?? null)) {
+                    throw new LogicException('The reviewed patient name cannot be changed.');
+                }
                 if ($claimReference !== null && $claimReference !== data_get($metadata, 'settlement_envelope.payload.reference')) {
                     throw new LogicException('The PhilHealth envelope reference cannot be changed.');
                 }
@@ -63,6 +66,10 @@ final class VerifyPhilhealthSettlementAmount
             }
 
             $envelope = $locked->envelope()->lockForUpdate()->first();
+            if ($reviewerPatientName !== null && ($envelope === null || $claimReference === null)) {
+                throw new LogicException('A settlement envelope and claim reference are required to record the supplied name.');
+            }
+            $suppliedPatientName = null;
             if ($envelope !== null && $claimReference !== null) {
                 if (! preg_match('/^[A-Za-z0-9-]{3,50}$/D', $claimReference)) {
                     throw new LogicException('The claim reference is invalid.');
@@ -72,11 +79,22 @@ final class VerifyPhilhealthSettlementAmount
                     throw new LogicException('The PhilHealth envelope reference cannot be changed.');
                 }
                 $name = data_get($metadata, 'settlement_envelope.payload.patient_name') ?? data_get($envelope->payload, 'patient_name');
+                if ($reviewerPatientName !== null) {
+                    $suppliedPatientName = trim($reviewerPatientName);
+                    if (filled($name) || $suppliedPatientName === '' || mb_strlen($suppliedPatientName) > 150) {
+                        throw new LogicException('Supply a valid patient name only when it is missing from the settlement evidence.');
+                    }
+                    $name = $suppliedPatientName;
+                }
                 $mobile = data_get($metadata, 'settlement_envelope.payload.patient_mobile') ?? data_get($envelope->payload, 'patient_mobile');
                 if (! filled($name) || ! filled($mobile)) {
                     throw new LogicException('Patient name and mobile are required before recording the claim reference.');
                 }
                 app(EnvelopeService::class)->updatePayload($envelope, ['patient_name' => $name, 'patient_mobile' => $mobile, 'reference' => $claimReference], $reviewer);
+                if ($suppliedPatientName !== null) {
+                    data_set($metadata, 'settlement_envelope.payload.patient_name', $suppliedPatientName);
+                    data_set($metadata, 'settlement_payload.patient_name', $suppliedPatientName);
+                }
                 data_set($metadata, 'settlement_envelope.payload.reference', $claimReference);
                 data_set($metadata, 'settlement_payload.reference', $claimReference);
             }
@@ -84,6 +102,7 @@ final class VerifyPhilhealthSettlementAmount
                 'reference' => $reference, 'reviewer_type' => $reviewer->getMorphClass(),
                 'reviewer_id' => (string) $reviewer->getKey(), 'amount_minor' => $amountMinor,
                 'evidence_manifest_sha256' => $manifest, 'reviewed_at' => now()->toISOString(),
+                ...($suppliedPatientName === null ? [] : ['reviewer_supplied_patient_name' => $suppliedPatientName]),
             ]);
             data_set($metadata, 'settlement_envelope.checklist.amount_verified', true);
             data_set($metadata, 'settlement_checklist.amount_verified', true);

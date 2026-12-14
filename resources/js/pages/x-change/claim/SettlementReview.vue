@@ -9,6 +9,7 @@ const props = defineProps<{
   reviewed: boolean;
   paid: boolean;
   requiresClaimReference?: boolean;
+  requiresReviewerPatientName?: boolean;
   preview?: boolean;
   evidence: { requirement: string; summary: string | null; status: string }[];
 }>();
@@ -16,6 +17,7 @@ const form = useForm({
   amount_minor: props.amountMinor,
   evidence_manifest: props.evidenceManifest,
   claim_reference: "",
+  reviewer_patient_name: "",
 });
 const amount = new Intl.NumberFormat("en-PH", {
   style: "currency",
@@ -60,6 +62,12 @@ const amount = new Intl.NumberFormat("en-PH", {
         class="mt-7"
         @submit.prevent="!preview && form.post(store.url(code))"
       >
+        <label v-if="requiresReviewerPatientName" class="mb-4 grid gap-2 text-sm font-medium">
+          Patient name from hospital records
+          <input v-model.trim="form.reviewer_patient_name" required maxlength="150" class="min-h-12 rounded-xl border border-slate-600 bg-slate-950 px-3 text-base text-white" />
+          <span class="text-slate-400">The review records who supplied this name. The patient’s signed evidence is preserved.</span>
+        </label>
+        <p v-if="form.errors.reviewer_patient_name" class="mb-3 text-rose-300">{{ form.errors.reviewer_patient_name }}</p>
         <label v-if="requiresClaimReference" class="mb-4 grid gap-2 text-sm font-medium">Claim reference
           <input v-model="form.claim_reference" required maxlength="50" pattern="[A-Za-z0-9-]{3,50}" class="min-h-12 rounded-xl border border-slate-600 bg-slate-950 px-3 text-base text-white" />
         </label>
