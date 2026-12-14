@@ -186,7 +186,7 @@ class VoucherXRayProjectionBuilder
                 return 'hidden';
             }
 
-            return 'payable';
+            return $this->awaitsPatientAttestation($voucher) ? 'claimable' : 'payable';
         }
 
         if ($status === 'redeemed' || (bool) data_get($voucher, 'fully_claimed', false) === true) {
@@ -298,6 +298,17 @@ class VoucherXRayProjectionBuilder
                 'intent' => 'commissioning_invitation',
                 'source' => 'flow_default',
                 'success' => $this->onboardingSuccessPresentation($voucher, $instructions),
+            ];
+        }
+
+        if ($status === 'claimable' && $sliceVoucher instanceof Voucher && $this->awaitsPatientAttestation($sliceVoucher)) {
+            return [
+                'title' => 'Patient Attestation',
+                'primary_action_label' => 'Start attestation',
+                'eyebrow' => 'Settlement code',
+                'subject_label' => 'Pay Code',
+                'intent' => 'claim',
+                'source' => 'flow_default',
             ];
         }
 
@@ -597,6 +608,7 @@ class VoucherXRayProjectionBuilder
             $voucher instanceof Voucher
             && $this->capabilities->canCollect($voucher)
             && ! $this->awaitsSettlementDisbursement($voucher)
+            && ! $this->awaitsPatientAttestation($voucher)
             && ! $this->progress->compute($voucher)->is_fully_collected
         ) {
             return [[
@@ -617,6 +629,15 @@ class VoucherXRayProjectionBuilder
             'label' => 'Start claim',
             'url' => '/x/claim?code='.rawurlencode($code),
         ]];
+    }
+
+    private function awaitsPatientAttestation(Voucher $voucher): bool
+    {
+        return data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
+            && data_get($voucher->metadata, 'instructions.execution.settlement.driver') === 'philhealth-bst'
+            && is_array(data_get($voucher->metadata, 'instructions.execution.events.attest'))
+            && is_array(data_get($voucher->metadata, 'instructions.execution.events.review'))
+            && ! data_get($voucher->metadata, 'settlement_envelope.attestation.claim_id');
     }
 
     private function awaitsSettlementDisbursement(Voucher $voucher): bool

@@ -305,6 +305,42 @@ it('shows the disbursement claim before a loan repayment and payment after it is
         ->assertRedirect(route('x-change.pay.show', ['code' => $voucher->code]));
 });
 
+it('offers patient attestation before payment on a zero-value PhilHealth settlement claim', function (): void {
+    $user = actingAsTestUser();
+    $voucher = issueVoucher(validVoucherInstructions(
+        amount: 0.00,
+        settlementRail: 'INSTAPAY',
+        overrides: [
+            'voucher_type' => 'settlement',
+            'target_amount' => 20.00,
+            'inputs' => ['fields' => ['signature']],
+            'metadata' => [
+                'flow_type' => 'settlement',
+                'collection_wallet_id' => $user->wallet->id,
+            ],
+        ],
+    ));
+    $metadata = $voucher->metadata;
+    data_set($metadata, 'instructions.execution', [
+        'schema' => 'voucher.execution.v2',
+        'driver' => 'settlement_envelope',
+        'settlement' => ['driver' => 'philhealth-bst'],
+        'events' => [
+            'attest' => ['actor' => 'beneficiary'],
+            'review' => ['actor' => 'hospital_reviewer'],
+        ],
+    ]);
+    $voucher->forceFill(['metadata' => $metadata])->save();
+
+    $this->postJson('/api/x/v1/pay-codes/x-ray', ['code' => $voucher->code, 'channel' => 'claim'])
+        ->assertOk()
+        ->assertJsonPath('data.xray.status', 'claimable')
+        ->assertJsonPath('data.xray.presentation.primary_action_label', 'Start attestation')
+        ->assertJsonPath('data.xray.presentation.intent', 'claim')
+        ->assertJsonCount(1, 'data.xray.next_actions')
+        ->assertJsonPath('data.xray.next_actions.0.key', 'claim');
+});
+
 it('projects payable vouchers with collection progress and pay action', function (): void {
     $user = actingAsTestUser();
     $voucher = issueVoucher(validVoucherInstructions(
