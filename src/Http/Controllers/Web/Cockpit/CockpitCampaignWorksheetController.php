@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -39,6 +40,7 @@ use LBHurtado\XChange\Http\Requests\Web\Cockpit\CreateCampaignWorksheetRowReques
 use LBHurtado\XChange\Models\CampaignDeliveryAttempt;
 use LBHurtado\XChange\Models\CampaignDisplaySession;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
+use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
@@ -301,6 +303,35 @@ class CockpitCampaignWorksheetController extends Controller
     /**
      * @return list<array<string, mixed>>
      */
+    private function collectionPayments(LeadCampaign $campaign, ?CampaignPaymentQrBinding $binding): array
+    {
+        if ($binding === null) {
+            return [];
+        }
+
+        $table = (new CampaignPaymentRecognition)->getTable();
+
+        return DB::table($table.' as payment')
+            ->leftJoin('x_change_campaign_payment_assignments as assignment', 'assignment.recognition_id', '=', 'payment.id')
+            ->where('payment.campaign_payment_qr_binding_id', $binding->getKey())
+            ->orderBy('payment.id')
+            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name'])
+            ->map(fn (object $payment): array => [
+                'reference' => $payment->reference,
+                'amount_minor' => (int) $payment->gross_amount_minor,
+                'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
+                'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
+                'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
+                    'campaign' => $campaign->reference,
+                    'payment' => $payment->reference,
+                ]),
+            ])
+            ->all();
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
     private function endpointCampaignsFor(mixed $owner): array
     {
         $campaigns = $this->endpoints->recentForOwner(
@@ -343,6 +374,9 @@ class CockpitCampaignWorksheetController extends Controller
                     'creator' => $creator,
                     'availability_state' => $this->endpointAvailabilityFor($campaign),
                     'progress' => $progress[$campaign->getKey()] ?? $this->emptyEndpointProgress($campaign),
+                    'collection_payments' => data_get($campaign->settings, 'collection_amount_minor') === null
+                        ? null
+                        : $this->collectionPayments($campaign, $paymentQrBinding),
                     'payment_progress' => $paymentProgress[$campaign->getKey()] ?? null,
                     'payment_attention' => $attention[$campaign->getKey()] ?? null,
                     'entry_mode' => (string) data_get($campaign->settings, 'entry_mode', 'pay_code_on_open'),

@@ -15,12 +15,14 @@ use LBHurtado\XChange\Actions\Campaigns\ProvisionCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Campaigns\SetCampaignPaymentMonitoring;
 use LBHurtado\XChange\Actions\Leads\CreateLeadCampaign;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
+use LBHurtado\XChange\Enums\CampaignEntryMode;
 use LBHurtado\XChange\Enums\CampaignPaymentAmountMode;
 use LBHurtado\XChange\Enums\CampaignPaymentMonitoringMode;
 use LBHurtado\XChange\Http\Requests\Web\Cockpit\StoreCampaignEndpointRequest;
 use LBHurtado\XChange\Http\Requests\Web\Cockpit\UpdateCampaignEndpointTemplateRequest;
 use LBHurtado\XChange\Http\Requests\Web\Cockpit\UpdateCampaignPaymentMonitoringRequest;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
+use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\CampaignWorkflowPublication;
 use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
@@ -47,9 +49,16 @@ final class CockpitCampaignEndpointController extends Controller
         $usageProfiles = (array) config('x-change.campaigns.usage_profiles', []);
         $usageProfile = (array) data_get($usageProfiles, (string) $validated['usage_key'], []);
 
+        $amount = $validated['collection_amount'] ?? null;
+        $collection = $amount === null ? [] : [
+            'entry_mode' => CampaignEntryMode::ReusablePaymentQr->value,
+            'collection_amount_minor' => (int) round((float) $amount * 100),
+        ];
+
         $campaign = $createLeadCampaign->handle($owner, $template, [
             ...$validated,
             'settings' => [
+                ...$collection,
                 'usage_key' => (string) $validated['usage_key'],
                 'usage_label' => (string) data_get($usageProfile, 'label', $validated['usage_key']),
                 'capabilities' => array_values(array_unique((array) ($validated['capabilities'] ?? []))),
@@ -166,7 +175,8 @@ final class CockpitCampaignEndpointController extends Controller
         $premiumMinor = $publication === null
             ? data_get($endpoint->settings, 'scenario_run.product.premium_minor')
             : $publication['plan']['premium_minor'];
-        $fixedAmountMinor = is_numeric($premiumMinor) ? (int) $premiumMinor : null;
+        $amount = data_get($endpoint->settings, 'collection_amount_minor', $premiumMinor);
+        $fixedAmountMinor = is_numeric($amount) ? (int) $amount : null;
 
         $provision->handle(
             owner: $request->user(),
@@ -184,6 +194,26 @@ final class CockpitCampaignEndpointController extends Controller
 
         return to_route('x-change.cockpit.campaigns.index')
             ->with('campaign_notice', sprintf('%s QR Ph is ready to display and print.', $endpoint->title));
+    }
+
+    public function assignPayment(Request $request, string $campaign, string $payment): RedirectResponse
+    {
+        $endpoint = $this->endpointForOwner($request, $campaign);
+        abort_unless(data_get($endpoint->settings, 'collection_amount_minor') !== null, 404);
+
+        $recognition = CampaignPaymentRecognition::query()
+            ->where('reference', $payment)
+            ->whereHas('binding', fn ($binding) => $binding->where('endpoint_campaign_id', $endpoint->getKey()))
+            ->firstOrFail();
+        $data = $request->validate(['participant_name' => ['required', 'string', 'max:120']]);
+
+        DB::table('x_change_campaign_payment_assignments')->upsert([
+            'recognition_id' => $recognition->getKey(),
+            'participant_name' => encrypt($data['participant_name']),
+            'updated_at' => now(),
+        ], ['recognition_id'], ['participant_name', 'updated_at']);
+
+        return back()->with('campaign_notice', 'Payment assigned.');
     }
 
     public function resume(Request $request, string $campaign, AuditLoggerContract $audit): RedirectResponse

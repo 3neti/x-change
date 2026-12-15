@@ -1863,6 +1863,74 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
+it('sends separate SMS claim links for two payments from the same mobile and shows both names in Cockpit', function (): void {
+    Queue::fake();
+    config()->set('x-change.payment_feedback.sms.enabled', true);
+    config()->set('x-change.payment_feedback.sms.flows.campaign_qr_ph', true);
+
+    $owner = campaignPaymentQrOwner();
+    $template = campaignPaymentQrCampaign($owner, CampaignEntryMode::PayCodeOnOpen)->payCodeTemplate;
+    $this->actingAs($owner)->post(route('x-change.cockpit.campaigns.endpoints.store'), [
+        'title' => 'T-shirt collection',
+        'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
+        'pay_code_template_id' => $template->id,
+        'collection_amount' => '10.00',
+    ])->assertRedirect()->assertSessionHasNoErrors();
+    $campaign = LeadCampaign::query()->where('title', 'T-shirt collection')->sole();
+    expect($campaign->settings['collection_amount_minor'])->toBe(1000);
+    [$address, $artifact] = campaignPaymentQrAddress($owner);
+    $binding = app(BindCampaignPaymentQr::class)->handle(
+        owner: $owner,
+        campaign: $campaign,
+        address: $address,
+        artifact: $artifact,
+        amountMode: CampaignPaymentAmountMode::Fixed,
+        fixedAmountMinor: 1000,
+    );
+    Event::fake([CampaignPaymentRecognized::class]);
+    $recognizer = app(RecognizeQualifyingCampaignPayment::class);
+    $payer = [
+        'payer_institution_ciphertext' => 'GXCHPHM2XXX',
+        'payer_account_ciphertext' => '09173011987',
+    ];
+    $first = campaignPaymentObservation($address, 'shirt-payment-one', 'settled', 1000, $payer);
+    $second = campaignPaymentObservation($address, 'shirt-payment-two', 'settled', 1000, $payer);
+    $firstPayment = $recognizer->handle($binding, $first)->recognition;
+    $secondPayment = $recognizer->handle($binding, $second)->recognition;
+    $assignUrl = fn ($payment) => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
+        'campaign' => $campaign->reference,
+        'payment' => $payment->reference,
+    ]);
+    $this->actingAs(campaignPaymentQrOwner())->patch($assignUrl($firstPayment), [
+        'participant_name' => 'Other account',
+    ])->assertNotFound();
+    foreach ([$firstPayment, $secondPayment, $firstPayment] as $payment) {
+        app()->call([new AdvanceCampaignPaymentLifecycleJob($payment->reference), 'handle']);
+    }
+    $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
+    expect($messages)->toHaveCount(2);
+    $links = $messages->map(fn ($sms): string => str($sms->message)->after('Enter the name for this payment: ')->trim()->toString());
+    expect($links[0])->not->toBe($links[1]);
+    $this->get(str_replace($firstPayment->reference, $secondPayment->reference, $links[0]))->assertForbidden();
+    app('auth')->forgetGuards();
+    foreach (['Cousin One', 'Cousin Two'] as $index => $name) {
+        $this->get($links[$index])->assertOk()->assertSee('Who is this payment for?');
+        $this->post($links[$index], ['participant_name' => $name])->assertRedirect($links[$index]);
+        $this->get($links[$index])->assertOk()->assertSee('The name for this payment has been recorded.');
+    }
+    $this->post($links[0], ['participant_name' => 'Overwrite'])->assertRedirect($links[0]);
+    $recognizer->handle($binding, $first);
+    $this->actingAs($owner);
+    $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()->assertJson(fn (AssertableJson $json) => $json
+        ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign): bool {
+            $row = collect($campaigns)->firstWhere('reference', $campaign->reference);
+
+            return array_column($row['collection_payments'], 'participant_name') === ['Cousin One', 'Cousin Two']
+                && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000];
+        })->etc());
+});
+
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {
     $outcome = auiDemoSummaryOutcome();
     $coverage = $outcome->request->projection->issuance->coverage;

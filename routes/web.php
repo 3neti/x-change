@@ -157,6 +157,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitValueFlowPayoutRecover
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitVoucherDetailPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitWebhookConnectionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\OwnerPartnerApiClientController;
+use LBHurtado\XChange\Http\Controllers\Web\CollectionPaymentClaimController;
 use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionContextController;
 use LBHurtado\XChange\Http\Controllers\Web\Contribution\ContributionPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Contribution\UploadInvitedDocumentController;
@@ -781,6 +782,9 @@ Route::prefix('x')->middleware([
         Route::post('campaigns/endpoints/{campaign}/payment-qr', [CockpitCampaignEndpointController::class, 'provisionPaymentQr'])
             ->middleware('throttle:6,1')
             ->name('x-change.cockpit.campaigns.endpoints.payment-qr.store');
+        Route::patch('campaigns/endpoints/{campaign}/payments/{payment}', [CockpitCampaignEndpointController::class, 'assignPayment'])
+            ->middleware('throttle:30,1')
+            ->name('x-change.cockpit.campaigns.endpoints.payments.assign');
         Route::patch('campaigns/endpoints/{campaign}/payment-monitoring', [CockpitCampaignEndpointController::class, 'updatePaymentMonitoring'])
             ->middleware('throttle:6,1')
             ->name('x-change.cockpit.campaigns.endpoints.payment-monitoring.update');
@@ -1211,6 +1215,13 @@ Route::prefix('x')->middleware([
 Route::get('x/demo/policies/{outcome:reference}', DemonstrationPolicySummaryController::class)
     ->middleware(['web', 'signed', 'throttle:30,1'])
     ->name('x-change.demo-policy.show');
+
+Route::prefix('x/collection-payment')->middleware(['web', 'signed', 'throttle:20,1'])->group(function (): void {
+    Route::get('{payment}', [CollectionPaymentClaimController::class, 'show'])
+        ->whereUlid('payment')->name('x-change.collection-payment-claim.show');
+    Route::post('{payment}', [CollectionPaymentClaimController::class, 'store'])
+        ->whereUlid('payment')->name('x-change.collection-payment-claim.store');
+});
 
 // Public claim routes (no auth required)
 Route::prefix('x')->middleware(['web', ShareXChangeBranding::class, GuardPairedCampaignClaim::class])->group(function (): void {
