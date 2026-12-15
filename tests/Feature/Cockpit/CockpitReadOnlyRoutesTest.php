@@ -1439,6 +1439,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.campaigns.workflow-drafts.store',
         'x-change.cockpit.campaigns.workflow-drafts.publish',
         'x-change.cockpit.campaigns.endpoints.payment-qr.store',
+        'x-change.cockpit.campaigns.endpoints.payments.assign',
         'x-change.cockpit.campaigns.endpoints.payment-monitoring.update',
         'x-change.cockpit.campaigns.endpoints.template.update',
         'x-change.cockpit.campaigns.endpoints.pause',
