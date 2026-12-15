@@ -781,6 +781,9 @@ Route::prefix('x')->middleware([
         Route::post('campaigns/endpoints/{campaign}/payment-qr', [CockpitCampaignEndpointController::class, 'provisionPaymentQr'])
             ->middleware('throttle:6,1')
             ->name('x-change.cockpit.campaigns.endpoints.payment-qr.store');
+        Route::patch('campaigns/endpoints/{campaign}/payments/{payment}', [CockpitCampaignEndpointController::class, 'assignPayment'])
+            ->middleware('throttle:30,1')
+            ->name('x-change.cockpit.campaigns.endpoints.payments.assign');
         Route::patch('campaigns/endpoints/{campaign}/payment-monitoring', [CockpitCampaignEndpointController::class, 'updatePaymentMonitoring'])
             ->middleware('throttle:6,1')
             ->name('x-change.cockpit.campaigns.endpoints.payment-monitoring.update');

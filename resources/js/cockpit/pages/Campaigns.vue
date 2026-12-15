@@ -120,6 +120,13 @@ type EndpointCampaign = {
         in_progress: number;
         source: string;
     };
+    collection_payments?: Array<{
+        reference: string;
+        amount_minor: number;
+        recognized_at: string;
+        participant_name: string | null;
+        assign_url: string;
+    }> | null;
     payment_progress?: {
         product_key: 'aui_demo_policy' | 'medicard_demo_benefit';
         summary_label: string;
@@ -361,6 +368,7 @@ const endpointForm = useForm({
     capabilities: initialEndpointUsage?.default_capabilities ?? [],
     pay_code_template_id: payCodeTemplates.value[0]?.id ?? null,
     endpoint_slug: '',
+    collection_amount: '',
     starts_limit: null as number | null,
     budget_cap_minor: null as number | null,
     starts_at: '',
@@ -602,6 +610,7 @@ function createEndpointCampaign(): void {
                 'title',
                 'description',
                 'endpoint_slug',
+                'collection_amount',
                 'starts_limit',
                 'budget_cap_minor',
                 'starts_at',
@@ -611,6 +620,17 @@ function createEndpointCampaign(): void {
             );
         },
     });
+}
+
+const paymentAssignment = useForm({ participant_name: '' });
+
+function assignCollectionPayment(event: SubmitEvent, url: string): void {
+    if (paymentAssignment.processing || !(event.currentTarget instanceof HTMLFormElement)) {
+        return;
+    }
+
+    paymentAssignment.participant_name = String(new FormData(event.currentTarget).get('participant_name') ?? '').trim();
+    paymentAssignment.patch(url, { preserveScroll: true });
 }
 
 function deleteWorksheet(worksheet: CampaignWorksheet): void {
@@ -1716,7 +1736,37 @@ const updatedRelativeTime = (value: string | null): string =>
                                     data-testid="campaign-payment-progress"
                                     class="space-y-1 text-sm"
                                 >
-                                    <template v-if="campaign.payment_progress">
+                                    <details v-if="campaign.collection_payments" class="space-y-2">
+                                        <summary class="cursor-pointer font-semibold">
+                                            {{ campaign.collection_payments.length }} confirmed payments
+                                        </summary>
+                                        <p v-if="!campaign.collection_payments.length">No payments yet.</p>
+                                        <form
+                                            v-for="payment in campaign.collection_payments"
+                                            :key="payment.reference"
+                                            class="flex flex-wrap items-end gap-2"
+                                            @submit.prevent="assignCollectionPayment($event, payment.assign_url)"
+                                        >
+                                            <span>Paid · {{ campaignMoney(payment.amount_minor, 'PHP') }} · {{ updatedRelativeTime(payment.recognized_at) }} · {{ payment.reference }}</span>
+                                            <label class="grid gap-1">
+                                                Name
+                                                <input
+                                                    name="participant_name"
+                                                    :value="payment.participant_name ?? ''"
+                                                    required
+                                                    maxlength="120"
+                                                    class="rounded-lg border px-2 py-1"
+                                                />
+                                            </label>
+                                            <button type="submit" :disabled="paymentAssignment.processing" class="rounded-lg border px-2 py-1">
+                                                Save name
+                                            </button>
+                                        </form>
+                                        <p v-if="paymentAssignment.errors.participant_name" role="alert">
+                                            {{ paymentAssignment.errors.participant_name }}
+                                        </p>
+                                    </details>
+                                    <template v-else-if="campaign.payment_progress">
                                         <p
                                             class="font-semibold text-slate-950 dark:text-slate-50"
                                         >
@@ -2131,6 +2181,19 @@ const updatedRelativeTime = (value: string | null): string =>
                         <label
                             class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200"
                         >
+                            Fixed amount per payment (₱)
+                            <input
+                                v-model="endpointForm.collection_amount"
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                class="rounded-lg border px-3 py-2"
+                            />
+                            <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
+                            <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                        </label>
+
+                        <label class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200">
                             Endpoint slug
                             <input
                                 v-model="endpointForm.endpoint_slug"

@@ -1863,6 +1863,56 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
+it('assigns two payments from the same mobile independently in Cockpit', function (): void {
+    $owner = campaignPaymentQrOwner();
+    $template = campaignPaymentQrCampaign($owner, CampaignEntryMode::PayCodeOnOpen)->payCodeTemplate;
+    $this->actingAs($owner)->post(route('x-change.cockpit.campaigns.endpoints.store'), [
+        'title' => 'T-shirt collection',
+        'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
+        'pay_code_template_id' => $template->id,
+        'collection_amount' => '10.00',
+    ])->assertRedirect()->assertSessionHasNoErrors();
+    $campaign = LeadCampaign::query()->where('title', 'T-shirt collection')->sole();
+    expect($campaign->settings['collection_amount_minor'])->toBe(1000);
+    [$address, $artifact] = campaignPaymentQrAddress($owner);
+    $binding = app(BindCampaignPaymentQr::class)->handle(
+        owner: $owner,
+        campaign: $campaign,
+        address: $address,
+        artifact: $artifact,
+        amountMode: CampaignPaymentAmountMode::Fixed,
+        fixedAmountMinor: 1000,
+    );
+    Event::fake([CampaignPaymentRecognized::class]);
+    $recognizer = app(RecognizeQualifyingCampaignPayment::class);
+    $payer = ['payer_mobile_ciphertext' => '639173011987'];
+    $first = campaignPaymentObservation($address, 'shirt-payment-one', 'settled', 1000, $payer);
+    $second = campaignPaymentObservation($address, 'shirt-payment-two', 'settled', 1000, $payer);
+    $firstPayment = $recognizer->handle($binding, $first)->recognition;
+    $secondPayment = $recognizer->handle($binding, $second)->recognition;
+    $assignUrl = fn ($payment) => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
+        'campaign' => $campaign->reference,
+        'payment' => $payment->reference,
+    ]);
+    $this->actingAs(campaignPaymentQrOwner())->patch($assignUrl($firstPayment), [
+        'participant_name' => 'Other account',
+    ])->assertNotFound();
+    $this->actingAs($owner);
+    foreach ([[$firstPayment, 'Cousin One'], [$secondPayment, 'Cousin Two']] as [$payment, $name]) {
+        $this->patch($assignUrl($payment), ['participant_name' => $name])
+            ->assertRedirect()->assertSessionHasNoErrors();
+    }
+    $recognizer->handle($binding, $first);
+    $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()->assertJson(fn (AssertableJson $json) => $json
+        ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign): bool {
+            $row = collect($campaigns)->firstWhere('reference', $campaign->reference);
+
+            return array_column($row['collection_payments'], 'participant_name') === ['Cousin One', 'Cousin Two']
+                && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000];
+        })->etc());
+});
+
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {
     $outcome = auiDemoSummaryOutcome();
     $coverage = $outcome->request->projection->issuance->coverage;

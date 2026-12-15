@@ -23,6 +23,7 @@ class StoreCampaignEndpointRequest extends FormRequest
         $capabilityKeys = array_keys((array) config('x-change.campaigns.endpoint_capabilities', []));
 
         return [
+            'collection_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999'],
             'title' => ['required', 'string', 'max:120'],
             'description' => ['nullable', 'string', 'max:240'],
             'usage_key' => ['required', 'string', Rule::in($usageKeys)],
