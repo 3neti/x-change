@@ -12,6 +12,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\Log;
 use LBHurtado\XChange\Actions\Campaigns\SendCampaignPaymentCompletionSms;
+use LBHurtado\XChange\Actions\Campaigns\SendCollectionPaymentClaimSms;
 use LBHurtado\XChange\Actions\Settlement\AdvanceSettlementCampaignLifecycle;
 use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
@@ -58,6 +59,12 @@ final class AdvanceCampaignPaymentLifecycleJob implements ShouldBeUnique, Should
             ->where('reference', $this->recognitionReference)
             ->whereNotNull('campaign_payment_qr_binding_id')
             ->firstOrFail();
+
+        if (data_get($recognition->campaignRecord()->settings, 'collection_amount_minor') !== null) {
+            app(SendCollectionPaymentClaimSms::class)->handle($recognition);
+
+            return;
+        }
 
         $coverage = $lifecycle->handle($recognition);
         if ($coverage !== null) {

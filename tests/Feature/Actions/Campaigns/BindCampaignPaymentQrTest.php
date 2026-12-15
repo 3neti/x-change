@@ -1863,7 +1863,11 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('assigns two payments from the same mobile independently in Cockpit', function (): void {
+it('sends separate SMS claim links for two payments from the same mobile and shows both names in Cockpit', function (): void {
+    Queue::fake();
+    config()->set('x-change.payment_feedback.sms.enabled', true);
+    config()->set('x-change.payment_feedback.sms.flows.campaign_qr_ph', true);
+
     $owner = campaignPaymentQrOwner();
     $template = campaignPaymentQrCampaign($owner, CampaignEntryMode::PayCodeOnOpen)->payCodeTemplate;
     $this->actingAs($owner)->post(route('x-change.cockpit.campaigns.endpoints.store'), [
@@ -1885,7 +1889,10 @@ it('assigns two payments from the same mobile independently in Cockpit', functio
     );
     Event::fake([CampaignPaymentRecognized::class]);
     $recognizer = app(RecognizeQualifyingCampaignPayment::class);
-    $payer = ['payer_mobile_ciphertext' => '639173011987'];
+    $payer = [
+        'payer_institution_ciphertext' => 'GXCHPHM2XXX',
+        'payer_account_ciphertext' => '09173011987',
+    ];
     $first = campaignPaymentObservation($address, 'shirt-payment-one', 'settled', 1000, $payer);
     $second = campaignPaymentObservation($address, 'shirt-payment-two', 'settled', 1000, $payer);
     $firstPayment = $recognizer->handle($binding, $first)->recognition;
@@ -1897,12 +1904,23 @@ it('assigns two payments from the same mobile independently in Cockpit', functio
     $this->actingAs(campaignPaymentQrOwner())->patch($assignUrl($firstPayment), [
         'participant_name' => 'Other account',
     ])->assertNotFound();
-    $this->actingAs($owner);
-    foreach ([[$firstPayment, 'Cousin One'], [$secondPayment, 'Cousin Two']] as [$payment, $name]) {
-        $this->patch($assignUrl($payment), ['participant_name' => $name])
-            ->assertRedirect()->assertSessionHasNoErrors();
+    foreach ([$firstPayment, $secondPayment, $firstPayment] as $payment) {
+        app()->call([new AdvanceCampaignPaymentLifecycleJob($payment->reference), 'handle']);
     }
+    $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
+    expect($messages)->toHaveCount(2);
+    $links = $messages->map(fn ($sms): string => str($sms->message)->after('Enter the name for this payment: ')->trim()->toString());
+    expect($links[0])->not->toBe($links[1]);
+    $this->get(str_replace($firstPayment->reference, $secondPayment->reference, $links[0]))->assertForbidden();
+    app('auth')->forgetGuards();
+    foreach (['Cousin One', 'Cousin Two'] as $index => $name) {
+        $this->get($links[$index])->assertOk()->assertSee('Who is this payment for?');
+        $this->post($links[$index], ['participant_name' => $name])->assertRedirect($links[$index]);
+        $this->get($links[$index])->assertOk()->assertSee('The name for this payment has been recorded.');
+    }
+    $this->post($links[0], ['participant_name' => 'Overwrite'])->assertRedirect($links[0]);
     $recognizer->handle($binding, $first);
+    $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
         ->assertOk()->assertJson(fn (AssertableJson $json) => $json
         ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign): bool {
