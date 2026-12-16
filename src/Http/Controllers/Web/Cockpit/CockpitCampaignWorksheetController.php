@@ -16,6 +16,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use InvalidArgumentException;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XCampaign\Contracts\CampaignWorksheetImportRepository;
 use LBHurtado\XCampaign\Contracts\CampaignWorksheetIntakeRepository;
 use LBHurtado\XCampaign\Contracts\CampaignWorksheetRepository;
@@ -50,6 +51,7 @@ use LBHurtado\XChange\Services\Cockpit\CampaignPaymentProgressReadModel;
 use LBHurtado\XChange\Services\Cockpit\CampaignWorkflowDraftEditor;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityRequirementResolver;
+use LBHurtado\XFeedback\Models\FeedbackDeliveryRecord;
 use Throwable;
 
 class CockpitCampaignWorksheetController extends Controller
@@ -311,21 +313,32 @@ class CockpitCampaignWorksheetController extends Controller
 
         $table = (new CampaignPaymentRecognition)->getTable();
 
-        return DB::table($table.' as payment')
+        $payments = DB::table($table.' as payment')
+            ->leftJoin('x_change_collection_payment_pay_codes as completion', 'completion.recognition_id', '=', 'payment.id')
+            ->leftJoin((new Voucher)->getTable().' as voucher', 'voucher.id', '=', 'completion.voucher_id')
             ->leftJoin('x_change_campaign_payment_assignments as assignment', 'assignment.recognition_id', '=', 'payment.id')
             ->where('payment.campaign_payment_qr_binding_id', $binding->getKey())
             ->orderBy('payment.id')
-            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name'])
-            ->map(fn (object $payment): array => [
-                'reference' => $payment->reference,
-                'amount_minor' => (int) $payment->gross_amount_minor,
-                'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
-                'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
-                'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
-                    'campaign' => $campaign->reference,
-                    'payment' => $payment->reference,
-                ]),
-            ])
+            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name', 'completion.claimed_at', 'voucher.code as pay_code']);
+        $smsStatuses = FeedbackDeliveryRecord::query()
+            ->where('channel', 'sms')
+            ->whereIn('correlation_id', $payments->map(fn (object $payment): string => 'collection-payment-claim:'.$payment->reference))
+            ->pluck('status', 'correlation_id');
+
+        return $payments->map(fn (object $payment): array => [
+            'reference' => $payment->reference,
+            'amount_minor' => (int) $payment->gross_amount_minor,
+            'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
+            'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
+            'pay_code' => $payment->pay_code,
+            'pay_code_url' => $payment->pay_code === null ? null : route('x-change.cockpit.pay-codes.show', ['code' => $payment->pay_code]),
+            'claimed' => $payment->claimed_at !== null,
+            'sms_status' => $smsStatuses->get('collection-payment-claim:'.$payment->reference),
+            'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
+                'campaign' => $campaign->reference,
+                'payment' => $payment->reference,
+            ]),
+        ])
             ->all();
     }
 

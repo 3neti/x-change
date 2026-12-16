@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Actions\Campaigns;
 
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\URL;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Feedback\DeliverAndJournalFeedback;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\SettledPaymentProcess;
@@ -28,7 +28,7 @@ final readonly class SendCollectionPaymentClaimSms
         private PaymentSmsContent $content,
     ) {}
 
-    public function handle(CampaignPaymentRecognition $payment): void
+    public function handle(CampaignPaymentRecognition $payment, Voucher $voucher): void
     {
         $process = SettledPaymentProcess::query()
             ->where('payment_type', 'campaign_payment_recognition')
@@ -52,11 +52,7 @@ final readonly class SendCollectionPaymentClaimSms
             throw new RuntimeException('Collection claim SMS requires the queued SMS driver.');
         }
 
-        $url = URL::temporarySignedRoute(
-            'x-change.collection-payment-claim.show',
-            $payment->recognized_at->addDays(30),
-            ['payment' => $payment->reference],
-        );
+        $url = route('x-change.claim.show', ['code' => $voucher->code]);
         $reference = 'collection-payment-claim:'.$payment->reference;
         $result = $this->feedback->handle(
             intent: FeedbackIntentData::forEvent(

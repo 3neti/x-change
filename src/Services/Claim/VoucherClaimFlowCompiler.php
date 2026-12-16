@@ -40,7 +40,7 @@ final class VoucherClaimFlowCompiler
         $experience = $this->experiences->compile($voucher);
         $workflow = $this->workflows->resolve($voucher);
         $payload = ClaimExperiencePayload::putIntoInstructions(
-            ($workflow->key === 'campaign.coverage-completion.v1'
+            (in_array($workflow->key, ['campaign.coverage-completion.v1', 'campaign.collection-payment-completion.v1'], true)
                 ? $this->campaignPaymentDrivers
                 : $this->drivers)->transform($voucher)->toArray(),
             $experience->toArray(),

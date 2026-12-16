@@ -33,7 +33,7 @@ class ClaimExperienceCompiler
         $hasRiderSplash = filled(data_get($rider, 'splash'));
         $hasRiderMessage = filled(data_get($rider, 'message'));
         $redirectUrl = data_get($rider, 'redirect_url') ?? data_get($rider, 'url');
-        $isCampaignCoverageCompletion = app(ClaimWorkflowResolverContract::class)->resolve($voucher)->key === 'campaign.coverage-completion.v1';
+        $isCampaignCoverageCompletion = in_array(app(ClaimWorkflowResolverContract::class)->resolve($voucher)->key, ['campaign.coverage-completion.v1', 'campaign.collection-payment-completion.v1'], true);
         if ($isCampaignCoverageCompletion) {
             $hasRiderMessage = false;
             $redirectUrl = null;

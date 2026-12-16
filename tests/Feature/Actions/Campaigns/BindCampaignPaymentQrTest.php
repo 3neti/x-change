@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 use Illuminate\Testing\Fluent\AssertableJson;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Contact\Models\Contact;
@@ -1911,14 +1912,24 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
     expect($messages)->toHaveCount(2);
     $links = $messages->map(fn ($sms): string => str($sms->message)->after('Enter the name for this payment: ')->trim()->toString());
     expect($links[0])->not->toBe($links[1]);
-    $this->get(str_replace($firstPayment->reference, $secondPayment->reference, $links[0]))->assertForbidden();
-    app('auth')->forgetGuards();
+    $before = campaignPaymentFinancialCounts();
     foreach (['Cousin One', 'Cousin Two'] as $index => $name) {
-        $this->get($links[$index])->assertOk()->assertSee('Who is this payment for?');
-        $this->post($links[$index], ['participant_name' => $name])->assertRedirect($links[$index]);
-        $this->get($links[$index])->assertOk()->assertSee('The name for this payment has been recorded.');
+        expect(parse_url($links[$index], PHP_URL_PATH))->toStartWith('/x/claim/');
+        $voucher = Voucher::query()->where('code', basename($links[$index]))->sole();
+        expect((float) $voucher->instructions->cash->amount)->toBe(0.0);
+        $form = app(VoucherClaimFlowCompiler::class)->compile($voucher)->instructions->toArray();
+        expect($form['metadata']['claim_workflow']['title'])->toBe('₱10.00 payment received');
+        $bio = collect($form['steps'])->first(fn ($step) => data_get($step, 'config.step_name') === 'bio_fields');
+        expect(collect($bio['config']['fields'])->firstWhere('name', 'full_name')['label'])->toBe('Who is this payment for?');
+        $collected = app(FormFlowClaimPayloadNormalizer::class)->normalize([
+            'wallet_info' => ['mobile' => '09173011987'],
+            'bio_fields' => ['full_name' => $name],
+        ]);
+        $preparedClaim = new PreparedCompiledClaimData($voucher->code, $voucher->getKey(), $collected['inputs']);
+        expect(app(SubmitCompiledFormClaim::class)->handle($voucher, $preparedClaim)->claimed)->toBeTrue();
+        expect($voucher->refresh()->redeemed_at)->not->toBeNull();
     }
-    $this->post($links[0], ['participant_name' => 'Overwrite'])->assertRedirect($links[0]);
+    expect(campaignPaymentFinancialCounts())->toBe($before);
     $recognizer->handle($binding, $first);
     $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
@@ -1929,6 +1940,34 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
             return array_column($row['collection_payments'], 'participant_name') === ['Cousin One', 'Cousin Two']
                 && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000];
         })->etc());
+});
+
+it('keeps an in-flight legacy collection link usable during a replay', function (): void {
+    Queue::fake();
+    [$recognition] = auiRecognizedPaymentForContinuation();
+    $campaign = $recognition->campaignRecord();
+    $campaign->update(['settings' => [...$campaign->settings, 'collection_amount_minor' => 5000]]);
+    FeedbackDeliveryRecord::query()->create([
+        'delivery_id' => (string) Str::uuid(),
+        'idempotency_key' => 'legacy-collection-test',
+        'recipient' => ['type' => 'campaign_payer'],
+        'channel' => 'sms',
+        'intent_key' => 'campaign.collection.claim',
+        'correlation_id' => 'collection-payment-claim:'.$recognition->reference,
+        'status' => 'sent',
+    ]);
+    $url = URL::temporarySignedRoute(
+        'x-change.collection-payment-claim.show',
+        now()->addDay(),
+        ['payment' => $recognition->reference],
+    );
+
+    app()->call([new AdvanceCampaignPaymentLifecycleJob($recognition->reference), 'handle']);
+
+    $this->get($url)->assertOk()->assertSee('Who is this payment for?');
+    $this->post($url, ['participant_name' => 'Legacy Cousin'])->assertRedirect($url);
+    expect(DB::table('x_change_collection_payment_pay_codes')->where('recognition_id', $recognition->getKey())->exists())->toBeFalse();
+    Queue::assertNotPushed(DeliverQueuedFeedbackSmsJob::class);
 });
 
 it('counts payment first activity independently of endpoint starts without replay inflation or writes', function (): void {

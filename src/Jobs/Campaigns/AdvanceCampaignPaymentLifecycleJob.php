@@ -11,6 +11,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\Log;
+use LBHurtado\XChange\Actions\Campaigns\IssueCollectionPaymentPayCode;
 use LBHurtado\XChange\Actions\Campaigns\SendCampaignPaymentCompletionSms;
 use LBHurtado\XChange\Actions\Campaigns\SendCollectionPaymentClaimSms;
 use LBHurtado\XChange\Actions\Settlement\AdvanceSettlementCampaignLifecycle;
@@ -61,7 +62,10 @@ final class AdvanceCampaignPaymentLifecycleJob implements ShouldBeUnique, Should
             ->firstOrFail();
 
         if (data_get($recognition->campaignRecord()->settings, 'collection_amount_minor') !== null) {
-            app(SendCollectionPaymentClaimSms::class)->handle($recognition);
+            $voucher = app(IssueCollectionPaymentPayCode::class)->handle($recognition);
+            if ($voucher !== null) {
+                app(SendCollectionPaymentClaimSms::class)->handle($recognition, $voucher);
+            }
 
             return;
         }

@@ -14,6 +14,7 @@ use LBHurtado\XChange\Data\Redemption\RedemptionFlowData;
 use LBHurtado\XChange\Data\Redemption\RedemptionRequirementsData;
 use LBHurtado\XChange\Data\Redemption\VoucherRedemptionProfileData;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use RuntimeException;
 
 class DefaultRedemptionFlowPreparationService implements RedemptionFlowPreparationContract
@@ -69,7 +70,7 @@ class DefaultRedemptionFlowPreparationService implements RedemptionFlowPreparati
             $messages[] = 'This voucher is not yet active.';
         }
 
-        $driverName = data_get($voucher->metadata, 'instructions.execution.driver') === CampaignCoverageCompletionExecutionDriver::Key
+        $driverName = in_array(data_get($voucher->metadata, 'instructions.execution.driver'), [CampaignCoverageCompletionExecutionDriver::Key, CollectionPaymentCompletionExecutionDriver::Key], true)
             ? 'campaign-payment-completion'
             : 'voucher-redemption';
         $instructions = $voucher->instructions;

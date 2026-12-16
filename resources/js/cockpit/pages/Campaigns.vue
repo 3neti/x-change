@@ -125,6 +125,10 @@ type EndpointCampaign = {
         amount_minor: number;
         recognized_at: string;
         participant_name: string | null;
+        pay_code?: string | null;
+        pay_code_url?: string | null;
+        claimed?: boolean;
+        sms_status?: string | null;
         assign_url: string;
     }> | null;
     payment_progress?: {
@@ -1748,6 +1752,12 @@ const updatedRelativeTime = (value: string | null): string =>
                                             @submit.prevent="assignCollectionPayment($event, payment.assign_url)"
                                         >
                                             <span>Paid · {{ campaignMoney(payment.amount_minor, 'PHP') }} · {{ updatedRelativeTime(payment.recognized_at) }} · {{ payment.reference }}</span>
+                                            <Link v-if="payment.pay_code_url" :href="payment.pay_code_url">
+                                                {{ payment.pay_code }} · {{ payment.claimed ? 'Claimed' : 'Name pending' }}
+                                            </Link>
+                                            <span v-if="payment.pay_code">
+                                                SMS {{ payment.sms_status ? display(payment.sms_status).toLowerCase() : 'not sent' }}
+                                            </span>
                                             <label class="grid gap-1">
                                                 Name
                                                 <input

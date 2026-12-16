@@ -288,6 +288,11 @@ final class FormFlowClaimWorkflowMutator
         }
 
         $mobile = $workflow->review['bound_mobile'] ?? null;
+        if ($workflow->key === 'campaign.collection-payment-completion.v1' && ($field['name'] ?? null) === 'full_name') {
+            $field['label'] = 'Who is this payment for?';
+            $field['validation'] = ['required', 'string', 'max:120'];
+        }
+
         if (($field['name'] ?? null) === 'mobile'
             && ($workflow->review['coverage_completion'] ?? false) === true
             && is_string($mobile) && preg_match('/^639[0-9]{9}$/', $mobile) === 1) {

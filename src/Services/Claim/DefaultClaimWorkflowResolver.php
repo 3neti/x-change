@@ -10,6 +10,7 @@ use LBHurtado\XChange\Contracts\ClaimWorkflowResolverContract;
 use LBHurtado\XChange\Data\Claim\ClaimWorkflowDescriptorData;
 use LBHurtado\XChange\Enums\ClaimAuthenticationMode;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use LBHurtado\XChange\Services\OnboardingVoucherInstructionPolicy;
 use LBHurtado\XChange\Services\Settlement\CampaignWalletPayerMobile;
 use LBHurtado\XChange\Services\SettlementRepaymentPolicy;
@@ -20,6 +21,31 @@ final class DefaultClaimWorkflowResolver implements ClaimWorkflowResolverContrac
     {
         $this->assertSupportedIntent($voucher);
         $driver = $this->executionDriver($voucher);
+
+        if ($driver === CollectionPaymentCompletionExecutionDriver::Key) {
+            $amount = (int) data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.amount_minor');
+            $currency = (string) data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.currency', 'PHP');
+            $formatted = ($currency === 'PHP' ? '₱' : $currency.' ').number_format($amount / 100, 2);
+
+            return new ClaimWorkflowDescriptorData(
+                key: 'campaign.collection-payment-completion.v1',
+                requires_mobile: true,
+                requires_destination: false,
+                requires_amount: false,
+                title: $formatted.' payment received',
+                description: 'Tell us who this payment is for.',
+                confirmation_label: 'Save name',
+                confirmation_title: 'Review the name',
+                authentication_mode: ClaimAuthenticationMode::ClaimantHandoff,
+                required_claim_fields: ['mobile', 'name'],
+                skip_form_flow_splash: true,
+                review: [
+                    'coverage_completion' => true,
+                    'bound_mobile' => data_get($voucher->metadata, 'instructions.cash.validation.mobile'),
+                    'completion_destination' => 'claim_success',
+                ],
+            );
+        }
 
         if ($driver === CampaignCoverageCompletionExecutionDriver::Key) {
             return new ClaimWorkflowDescriptorData(
@@ -225,6 +251,7 @@ final class DefaultClaimWorkflowResolver implements ClaimWorkflowResolverContrac
             OnboardingVoucherInstructionPolicy::ExecutionDriver => [null, 'provider_disbursement', 'account_funding'],
             'stored_value' => [null, 'provider_disbursement'],
             'campaign_worksheet_authorization' => [null, 'authorize_campaign'],
+            CollectionPaymentCompletionExecutionDriver::Key => [null],
             CampaignCoverageCompletionExecutionDriver::Key => [null, 'envelope_completion'],
         ];
 

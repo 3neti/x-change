@@ -544,6 +544,7 @@ use LBHurtado\XChange\Services\Disbursement\UnavailableProviderPayoutDestination
 use LBHurtado\XChange\Services\EventLifecycleService;
 use LBHurtado\XChange\Services\Execution\AuthenticatedStoredValueHolderAuthority;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use LBHurtado\XChange\Services\Execution\CollectionStoredValueDestinationAuthority;
 use LBHurtado\XChange\Services\Execution\DeferredLegacyDisbursement;
 use LBHurtado\XChange\Services\Execution\ExecutionAwarePostRedemptionGate;
@@ -1785,6 +1786,8 @@ class XChangeServiceProvider extends ServiceProvider
                 CampaignCoverageCompletionExecutionDriver::Key,
                 CampaignCoverageCompletionExecutionDriver::class,
             );
+        $this->app->make(ExecutionDriverRegistry::class)
+            ->register(CollectionPaymentCompletionExecutionDriver::Key, CollectionPaymentCompletionExecutionDriver::class);
 
         $this->app->singleton(
             AccountProvisioningContract::class,
