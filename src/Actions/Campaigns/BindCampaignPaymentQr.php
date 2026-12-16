@@ -12,6 +12,7 @@ use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\XCampaign\Models\EndpointCampaign;
 use LBHurtado\XChange\Enums\CampaignEntryMode;
 use LBHurtado\XChange\Enums\CampaignPaymentAmountMode;
+use LBHurtado\XChange\Enums\CampaignPaymentMonitoringMode;
 use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
 use LBHurtado\XChange\Models\StandingFundingAddress;
@@ -114,7 +115,7 @@ final readonly class BindCampaignPaymentQr
                 return $existing;
             }
 
-            return CampaignPaymentQrBinding::query()->create([
+            $binding = CampaignPaymentQrBinding::query()->create([
                 'endpoint_campaign_id' => $lockedCampaign->getKey(),
                 'campaign_revision_id' => $revisionId,
                 'standing_funding_address_id' => $lockedAddress->getKey(),
@@ -129,6 +130,16 @@ final readonly class BindCampaignPaymentQr
                 'permitted_payment_rules' => $rules,
                 'configuration_hash' => $configurationHash,
             ]);
+            $binding->monitoringControl()->create([
+                'mode' => CampaignPaymentMonitoringMode::Live,
+                'generation' => 1,
+                'transition_reason' => 'campaign_qr_bound',
+                'actor_type' => $lockedCampaign->owner_type,
+                'actor_id' => $lockedCampaign->owner_id,
+                'transitioned_at' => now(),
+            ]);
+
+            return $binding;
         }, attempts: 3);
     }
 
