@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "059d34e6251496f548bb0c45efd853f6",
+    "content-hash": "8574060fb343f4f0b6954e70ac28b423",
     "packages": [
         {
             "name": "3neti/cash",
