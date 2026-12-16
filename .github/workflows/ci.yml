@@ -135,5 +135,16 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath, fileinfo, gd, imagick, intl, mbstring, pdo_sqlite, pcntl, zip
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-dev --no-interaction --prefer-dist --no-progress
+      - name: Stage the locked Cockpit theme for Vue tests
+        run: |
+          mkdir -p resources/js/vendor/x-cockpit
+          cp vendor/3neti/x-cockpit-default/resources/js/CockpitShell.vue resources/js/vendor/x-cockpit/
       - run: npm ci --no-audit --no-fund
       - run: npm run test:frontend
