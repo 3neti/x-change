@@ -456,7 +456,9 @@ class CockpitCampaignWorksheetController extends Controller
             $controlMode === CampaignPaymentMonitoringMode::Paused => 'paused',
             $eligibilityReason !== null => 'unavailable',
             ! $scheduleEnabled => 'unavailable',
-            $runtimeMode !== StandingFundingRuntimeMode::Scheduled => 'unavailable',
+            ! $runtimeMode->admitsNewWork() => 'unavailable',
+            $runtimeMode === StandingFundingRuntimeMode::Canary
+                && $runtime?->canary_address_id !== $address?->getKey() => 'unavailable',
             default => 'live',
         };
 
