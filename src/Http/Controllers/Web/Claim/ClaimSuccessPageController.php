@@ -18,6 +18,7 @@ use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Services\Claim\ClaimWorkflowReadModelProjector;
 use LBHurtado\XChange\Services\Claim\OnboardingSuccessActionResolver;
 use LBHurtado\XChange\Services\Claim\VoucherRiderFallbackPolicy;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use LBHurtado\XChange\Services\Execution\DurableTreasuryPayout;
 use LBHurtado\XChange\Services\Leads\CampaignDisplaySessions;
 use LBHurtado\XChange\Services\Settlement\DemonstrationPolicySummary;
@@ -344,6 +345,17 @@ class ClaimSuccessPageController
      */
     private function successPresentation(Voucher $voucher, VoucherXRayProjectionBuilder $xray): ?array
     {
+        if ($voucher->redeemed_at !== null
+            && data_get($voucher->metadata, 'instructions.execution.driver') === CollectionPaymentCompletionExecutionDriver::Key) {
+            return [
+                'state' => 'claimed',
+                'suppress_legacy_rider' => true,
+                'intent' => 'campaign.collection-payment-completion.v1',
+                'title' => 'Name recorded',
+                'body' => 'We saved the name for this confirmed payment.',
+            ];
+        }
+
         $projection = $xray->build($voucher);
         $success = data_get($projection, 'presentation.success');
         $intent = data_get($projection, 'presentation.intent');
