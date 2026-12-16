@@ -30,7 +30,7 @@ it('does not bind runtime code to concrete host application models', function ()
     }
 });
 
-it('declares external repositories and permits only reviewed Cockpit prerelease pins', function (): void {
+it('declares only external repositories and tagged package constraints', function (): void {
     $composer = json_decode(
         file_get_contents(dirname(__DIR__, 3).'/composer.json'),
         true,
@@ -43,28 +43,8 @@ it('declares external repositories and permits only reviewed Cockpit prerelease 
             ->not->toHaveKey('options');
     }
 
-    // Remove these review-only pins once both Cockpit packages have approved releases.
-    $cockpitReviewPins = [
-        '3neti/x-cockpit' => 'ef7a17e8a1dc72d91f5b438253c092409696e6be',
-        '3neti/x-cockpit-default' => '72a1f540a289dcadd9f6c27217558ca6cd70f852',
-    ];
-    $locked = array_column(json_decode(
-        file_get_contents(dirname(__DIR__, 3).'/composer.lock'),
-        true,
-        flags: JSON_THROW_ON_ERROR,
-    )['packages'], null, 'name');
-
     foreach ($composer['require'] ?? [] as $package => $constraint) {
         if (! str_starts_with($package, '3neti/')) {
-            continue;
-        }
-
-        if (isset($cockpitReviewPins[$package]) && str_contains($constraint, 'dev-')) {
-            expect($constraint)->toBe('dev-codex/cockpit-scaffold as 0.1.0')
-                ->and($locked[$package]['source']['url'])->toBe("https://github.com/{$package}.git")
-                ->and($locked[$package]['source']['reference'])->toBe($cockpitReviewPins[$package])
-                ->and($locked[$package]['dist']['reference'])->toBe($cockpitReviewPins[$package]);
-
             continue;
         }
 

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8574060fb343f4f0b6954e70ac28b423",
+    "content-hash": "73fbc2c541e8f8af334b234bdb53d482",
     "packages": [
         {
             "name": "3neti/cash",
@@ -1781,17 +1781,11 @@
         },
         {
             "name": "3neti/x-cockpit",
-            "version": "dev-codex/cockpit-scaffold",
+            "version": "v0.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-cockpit.git",
-                "reference": "ef7a17e8a1dc72d91f5b438253c092409696e6be"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-cockpit/zipball/ef7a17e8a1dc72d91f5b438253c092409696e6be",
-                "reference": "ef7a17e8a1dc72d91f5b438253c092409696e6be",
-                "shasum": ""
+                "reference": "f340237ba5a7b93e01b1691fe2d0ab1fa52a5f4e"
             },
             "require": {
                 "illuminate/support": "^12.0 || ^13.0",
@@ -1814,28 +1808,18 @@
                 "proprietary"
             ],
             "description": "Theme registration and publishing for the Cockpit shell.",
-            "support": {
-                "source": "https://github.com/3neti/x-cockpit/tree/codex/cockpit-scaffold",
-                "issues": "https://github.com/3neti/x-cockpit/issues"
-            },
-            "time": "2026-12-16T06:09:34+00:00"
+            "time": "2026-12-16T09:11:06+00:00"
         },
         {
             "name": "3neti/x-cockpit-default",
-            "version": "dev-codex/cockpit-scaffold",
+            "version": "v0.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/x-cockpit-default.git",
-                "reference": "72a1f540a289dcadd9f6c27217558ca6cd70f852"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/3neti/x-cockpit-default/zipball/72a1f540a289dcadd9f6c27217558ca6cd70f852",
-                "reference": "72a1f540a289dcadd9f6c27217558ca6cd70f852",
-                "shasum": ""
+                "reference": "63b7d8514bf667436412289792c7bf351925661c"
             },
             "require": {
-                "3neti/x-cockpit": "^0.1",
+                "3neti/x-cockpit": "0.1.0",
                 "php": "^8.4"
             },
             "type": "library",
@@ -1855,11 +1839,7 @@
                 "proprietary"
             ],
             "description": "The standard Cockpit shell.",
-            "support": {
-                "source": "https://github.com/3neti/x-cockpit-default/tree/codex/cockpit-scaffold",
-                "issues": "https://github.com/3neti/x-cockpit-default/issues"
-            },
-            "time": "2026-12-16T06:09:43+00:00"
+            "time": "2026-12-16T12:10:28+00:00"
         },
         {
             "name": "3neti/x-commerce",
@@ -17462,25 +17442,9 @@
             "time": "2025-12-08T11:19:18+00:00"
         }
     ],
-    "aliases": [
-        {
-            "package": "3neti/x-cockpit",
-            "version": "dev-codex/cockpit-scaffold",
-            "alias": "0.1.0",
-            "alias_normalized": "0.1.0.0"
-        },
-        {
-            "package": "3neti/x-cockpit-default",
-            "version": "dev-codex/cockpit-scaffold",
-            "alias": "0.1.0",
-            "alias_normalized": "0.1.0.0"
-        }
-    ],
+    "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {
-        "3neti/x-cockpit": 20,
-        "3neti/x-cockpit-default": 20
-    },
+    "stability-flags": {},
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
