@@ -92,6 +92,8 @@ it('queues only explicitly live campaign payment addresses and replay is mutatio
         'x-change.campaigns.payment_monitoring.scheduled_batch_size' => 1,
         'x-change.campaigns.payment_monitoring.scheduled_minimum_interval_seconds' => 60,
     ]);
+    [, , $futureBinding, $futureAddress] = monitoredCampaignFixture(startsInFuture: true);
+    $futureBinding->monitoringControl()->create(['mode' => CampaignPaymentMonitoringMode::Live]);
     [$owner, , $liveBinding, $liveAddress] = monitoredCampaignFixture();
     [, , , $pausedAddress] = monitoredCampaignFixture();
     monitoredAccountFundingAddress();
@@ -124,6 +126,10 @@ it('queues only explicitly live campaign payment addresses and replay is mutatio
         fn (SyncStandingFundingAddressJob $job): bool => $job->standingFundingAddressId === $liveAddress->getKey()
             && $job->trigger === 'campaign_schedule'
             && $job->runtimeGeneration === 9,
+    );
+    Bus::assertNotDispatched(
+        SyncStandingFundingAddressJob::class,
+        fn (SyncStandingFundingAddressJob $job): bool => $job->standingFundingAddressId === $futureAddress->getKey(),
     );
     Bus::assertNotDispatched(
         SyncStandingFundingAddressJob::class,
@@ -259,7 +265,7 @@ it('atomically pauses live payment monitoring when its campaign is paused', func
 /**
  * @return array{mixed, LeadCampaign, CampaignPaymentQrBinding, StandingFundingAddress}
  */
-function monitoredCampaignFixture(): array
+function monitoredCampaignFixture(bool $startsInFuture = false): array
 {
     $owner = actingAsTestUser();
     $template = PayCodeTemplate::query()->create([
@@ -308,7 +314,7 @@ function monitoredCampaignFixture(): array
         'currency' => 'PHP',
         'amount_mode' => CampaignPaymentAmountMode::Fixed,
         'fixed_amount_minor' => 5_000,
-        'available_from' => now()->subMinute(),
+        'available_from' => $startsInFuture ? now()->addHour() : now()->subMinute(),
         'available_until' => now()->addDay(),
         'permitted_payment_rules' => ['allowed_rails' => ['INSTAPAY']],
         'configuration_hash' => hash('sha256', 'binding-'.$campaign->reference),

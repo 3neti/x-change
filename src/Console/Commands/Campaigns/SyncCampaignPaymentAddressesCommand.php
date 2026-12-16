@@ -20,7 +20,7 @@ final class SyncCampaignPaymentAddressesCommand extends Command
         {--provider=netbank : Funding provider code}
         {--limit= : Maximum campaign payment addresses to inspect}';
 
-    protected $description = 'Queue synchronization only for explicitly monitored reusable campaign payment addresses';
+    protected $description = 'Queue synchronization for live reusable campaign payment addresses';
 
     public function handle(
         StandingFundingSyncAdmission $admission,
@@ -70,18 +70,18 @@ final class SyncCampaignPaymentAddressesCommand extends Command
             })
             ->oldest('last_checked_at')
             ->oldest('id')
-            ->limit($limit)
-            ->each(function (StandingFundingAddress $address) use ($admission, $eligibility, $provider, &$queued): void {
+            ->lazy()
+            ->each(function (StandingFundingAddress $address) use ($admission, $eligibility, $provider, $limit, &$queued): bool {
                 $binding = $address->campaignPaymentQrBinding;
 
                 if ($binding === null || ! $eligibility->isEligible($binding)) {
-                    return;
+                    return true;
                 }
 
                 $decision = $admission->admit($address, 'campaign_schedule');
 
                 if (! $decision->admitted) {
-                    return;
+                    return ! in_array($decision->reason, ['runtime_disabled', 'backlog_ceiling'], true);
                 }
 
                 SyncStandingFundingAddressJob::dispatch(
@@ -93,6 +93,8 @@ final class SyncCampaignPaymentAddressesCommand extends Command
                     leaseToken: $decision->leaseToken,
                 );
                 $queued++;
+
+                return $queued < $limit;
             });
 
         $this->components->info("Queued {$queued} campaign payment synchronization check(s).");

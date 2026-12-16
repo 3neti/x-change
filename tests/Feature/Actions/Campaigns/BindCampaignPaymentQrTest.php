@@ -70,6 +70,7 @@ use LBHurtado\XChange\Data\Settlement\PolicyCompletionOutcomeData;
 use LBHurtado\XChange\Data\Settlement\ProvisionalCoverageTermsData;
 use LBHurtado\XChange\Enums\CampaignEntryMode;
 use LBHurtado\XChange\Enums\CampaignPaymentAmountMode;
+use LBHurtado\XChange\Enums\CampaignPaymentMonitoringMode;
 use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Enums\FundingRecognitionMode;
 use LBHurtado\XChange\Enums\PolicyCompletionOutcomeStatus;
@@ -315,6 +316,9 @@ it('immutably binds one reusable payment QR to one campaign revision', function 
             'allowed_rails' => ['INSTAPAY'],
         ],
     );
+    expect($binding->monitoringControl()->sole()->mode)->toBe(CampaignPaymentMonitoringMode::Live);
+    $binding->monitoringControl()->update(['mode' => CampaignPaymentMonitoringMode::Paused]);
+
     $replayed = app(BindCampaignPaymentQr::class)->handle(
         owner: $owner,
         campaign: $campaign,
@@ -338,6 +342,7 @@ it('immutably binds one reusable payment QR to one campaign revision', function 
         ->and($binding->standingFundingAddress->is($address))->toBeTrue()
         ->and($binding->qrArtifact->is($artifact))->toBeTrue()
         ->and($replayed->is($binding))->toBeTrue()
+        ->and($replayed->monitoringControl()->sole()->mode)->toBe(CampaignPaymentMonitoringMode::Paused)
         ->and(CampaignPaymentQrBinding::query()->count())->toBe(1);
 
     expect(fn () => $binding->forceFill(['fixed_amount_minor' => 1])->save())
