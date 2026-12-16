@@ -9,6 +9,7 @@ use LBHurtado\XChange\Data\Publication\PublicationDefinitionData;
 use LBHurtado\XChange\Enums\PublicationInvocation;
 use LBHurtado\XChange\Enums\PublicationOverwritePolicy;
 use LBHurtado\XChange\Enums\PublicationScope;
+use LBHurtado\XCockpit\CockpitServiceProvider;
 
 final class CorePublicationContributor implements XChangePublicationContributor
 {
@@ -30,6 +31,9 @@ final class CorePublicationContributor implements XChangePublicationContributor
             resource_path('js/experience/themes.css'),
             resource_path('js/experience/claim-midnight.css'),
         ]);
+        yield $this->build('x-cockpit.ui', '3neti/x-cockpit', 'x-cockpit-assets', 'Selected Cockpit theme shell.', [
+            resource_path('js/vendor/x-cockpit/CockpitShell.vue'),
+        ], CockpitServiceProvider::class);
         yield $this->build('x-stamp.assets', '3neti/x-stamp-designs', 'x-stamp-assets', 'Versioned Stamp collection assets.', [
             public_path('vendor/x-stamp/collection.json'),
             public_path('vendor/x-stamp/assets/fonts/NotoSans.ttf'),

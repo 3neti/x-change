@@ -15,6 +15,14 @@
     "repositories": [
         {
             "type": "git",
+            "url": "https://github.com/3neti/x-cockpit.git"
+        },
+        {
+            "type": "git",
+            "url": "https://github.com/3neti/x-cockpit-default.git"
+        },
+        {
+            "type": "git",
             "url": "https://github.com/3neti/onboarding.git"
         },
         {
@@ -79,6 +87,8 @@
         "3neti/x-affiliation": "^0.1.1",
         "3neti/x-api": "0.1.4",
         "3neti/x-campaign": "^1.1.4",
+        "3neti/x-cockpit": "0.1.0",
+        "3neti/x-cockpit-default": "0.1.0",
         "3neti/x-commerce": "^1.5",
         "3neti/x-feedback": "^1.1.4",
         "3neti/x-journal": "^1.1",

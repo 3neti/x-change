@@ -19,6 +19,7 @@ it('classifies the complete package publication inventory by ownership boundary'
     expect(array_column($build, 'id'))
         ->toContain(
             'x-change.ui',
+            'x-cockpit.ui',
             'x-change.assets',
             'x-change.form-flow-driver',
             'x-change.form-flow-presentation',

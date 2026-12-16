@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4fd2af1b901592256ba20b80a2b9d0fa",
+    "content-hash": "73fbc2c541e8f8af334b234bdb53d482",
     "packages": [
         {
             "name": "3neti/cash",
@@ -1778,6 +1778,68 @@
             ],
             "description": "Beneficiary distribution and campaign orchestration package for the x-change Settlement Operating System",
             "time": "2026-10-24T07:20:23+00:00"
+        },
+        {
+            "name": "3neti/x-cockpit",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/3neti/x-cockpit.git",
+                "reference": "f340237ba5a7b93e01b1691fe2d0ab1fa52a5f4e"
+            },
+            "require": {
+                "illuminate/support": "^12.0 || ^13.0",
+                "php": "^8.4"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "LBHurtado\\XCockpit\\CockpitServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "LBHurtado\\XCockpit\\": "src/"
+                }
+            },
+            "license": [
+                "proprietary"
+            ],
+            "description": "Theme registration and publishing for the Cockpit shell.",
+            "time": "2026-12-16T09:11:06+00:00"
+        },
+        {
+            "name": "3neti/x-cockpit-default",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/3neti/x-cockpit-default.git",
+                "reference": "63b7d8514bf667436412289792c7bf351925661c"
+            },
+            "require": {
+                "3neti/x-cockpit": "0.1.0",
+                "php": "^8.4"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "LBHurtado\\XCockpitDefault\\DefaultCockpitThemeServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "LBHurtado\\XCockpitDefault\\": "src/"
+                }
+            },
+            "license": [
+                "proprietary"
+            ],
+            "description": "The standard Cockpit shell.",
+            "time": "2026-12-16T12:10:28+00:00"
         },
         {
             "name": "3neti/x-commerce",

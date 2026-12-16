@@ -49,6 +49,8 @@ use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Tests\Fakes\FakeAuditLogger;
 use LBHurtado\XChange\Tests\Fakes\FakePayoutProvider;
 use LBHurtado\XChange\Tests\Fakes\User;
+use LBHurtado\XCockpit\CockpitServiceProvider;
+use LBHurtado\XCockpitDefault\DefaultCockpitThemeServiceProvider;
 use LBHurtado\XCommerce\XCommerceServiceProvider;
 use LBHurtado\XProvisioning\XProvisioningServiceProvider;
 use LBHurtado\XRay\XRayServiceProvider;
@@ -175,6 +177,8 @@ abstract class TestCase extends Orchestra
             XCommerceServiceProvider::class,
             XProvisioningServiceProvider::class,
             XAffiliationServiceProvider::class,
+            CockpitServiceProvider::class,
+            DefaultCockpitThemeServiceProvider::class,
             XChangeServiceProvider::class,
             PurifierServiceProvider::class,
             XRiderServiceProvider::class,
