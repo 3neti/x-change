@@ -68,6 +68,10 @@ final class FormFlowClaimWorkflowMutator
         $step['config']['claim_workflow'] = $this->workflowPayload($workflow);
         $step['config'] = $this->applyClaimUiContract($step['config']);
 
+        if ($workflow->key === 'campaign.collection-payment-completion.v1' && ($step['handler'] ?? null) === 'form') {
+            $step['config']['claim_workflow']['confirmation_label'] = 'Continue';
+        }
+
         if ($workflow->key === 'campaign.coverage-completion.v1' && ($step['handler'] ?? null) === 'form') {
             $step['config']['claim_workflow']['title'] = 'Payment received';
             $step['config']['claim_workflow']['description'] = 'Complete the required personal details to continue.';

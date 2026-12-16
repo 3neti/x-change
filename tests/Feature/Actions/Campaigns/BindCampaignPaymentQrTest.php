@@ -1918,7 +1918,12 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
         $voucher = Voucher::query()->where('code', basename($links[$index]))->sole();
         expect((float) $voucher->instructions->cash->amount)->toBe(0.0);
         $form = app(VoucherClaimFlowCompiler::class)->compile($voucher)->instructions->toArray();
-        expect($form['metadata']['claim_workflow']['title'])->toBe('₱10.00 payment received');
+        expect($form['metadata']['claim_workflow']['title'])->toBe('₱10.00 payment received')
+            ->and($form['metadata']['claim_workflow']['confirmation_label'])->toBe('Save name');
+        $forms = collect($form['steps'])->where('handler', 'form')->keyBy('config.step_name');
+        foreach (['wallet_info', 'bio_fields'] as $stepName) {
+            expect(data_get($forms[$stepName], 'config.claim_workflow.confirmation_label'))->toBe('Continue');
+        }
         $bio = collect($form['steps'])->first(fn ($step) => data_get($step, 'config.step_name') === 'bio_fields');
         expect(collect($bio['config']['fields'])->firstWhere('name', 'full_name')['label'])->toBe('Who is this payment for?');
         $collected = app(FormFlowClaimPayloadNormalizer::class)->normalize([
