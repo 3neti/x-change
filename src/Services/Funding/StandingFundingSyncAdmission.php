@@ -30,6 +30,8 @@ final class StandingFundingSyncAdmission
                 return new StandingFundingAdmissionData(false, 'not_canary_address');
             }
 
+            $this->expireQueuedRuns($address->provider_code);
+
             $backlog = StandingFundingSyncRun::query()->where('provider_code', $address->provider_code)->whereIn('status', [StandingFundingSyncRunStatus::Queued, StandingFundingSyncRunStatus::Running])->count();
             if ($backlog >= min($control->batch_limit, $control->backlog_ceiling)) {
                 return new StandingFundingAdmissionData(false, 'backlog_ceiling');
@@ -77,6 +79,34 @@ final class StandingFundingSyncAdmission
             ]);
 
             return new StandingFundingAdmissionData(true, 'admitted', $runReference, $leaseToken, $control->generation);
-        });
+        }, attempts: 3);
+    }
+
+    private function expireQueuedRuns(string $provider): void
+    {
+        $now = now();
+        $expiredStates = StandingFundingAddressState::query()
+            ->where('provider_code', $provider)
+            ->where('status', StandingFundingAddressSyncStatus::Queued)
+            ->where('lease_expires_at', '<=', $now);
+
+        StandingFundingSyncRun::query()
+            ->where('provider_code', $provider)
+            ->where('status', StandingFundingSyncRunStatus::Queued)
+            ->whereIn('lease_token', (clone $expiredStates)->select('lease_token'))
+            ->update([
+                'status' => StandingFundingSyncRunStatus::Stale,
+                'finished_at' => $now,
+            ]);
+
+        $expiredStates->update([
+            'status' => StandingFundingAddressSyncStatus::Cooldown,
+            'lease_token' => null,
+            'lease_expires_at' => null,
+            'next_eligible_at' => $now->copy()->addSeconds(max(1, (int) config(
+                'x-change.funding.standing_addresses.scheduled_minimum_interval_seconds',
+                60,
+            ))),
+        ]);
     }
 }
