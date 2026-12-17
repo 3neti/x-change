@@ -153,6 +153,19 @@ export function useFormFlowSummary() {
             })
         }
         
+        // The shirt claim stores the selected options in the same review data as the name.
+        if (typeof data.color === 'string' && data.color.trim() &&
+            typeof data.size === 'string' && data.size.trim()) {
+            const shirtFields = [
+                { key: 'color', label: 'Color', value: data.color },
+                { key: 'size', label: 'Size', value: data.size },
+            ]
+            if (typeof data.remarks === 'string' && data.remarks.trim()) {
+                shirtFields.push({ key: 'remarks', label: 'Remarks', value: data.remarks })
+            }
+            sections.push({ title: 'Shirt Details', icon: User, fields: shirtFields })
+        }
+
         // Location section
         const locationKeys = ['latitude', 'longitude', 'address']
         const locationFields = locationKeys
