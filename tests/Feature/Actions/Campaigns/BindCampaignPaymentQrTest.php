@@ -1810,6 +1810,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
     );
     $adapter = Mockery::mock(FundingProviderAdapter::class, StandingFundingAddressProvider::class);
     $adapter->shouldReceive('providerCode')->andReturn('netbank');
+    $settlementAt = now()->toImmutable()->addSeconds(2);
     $fixture = fn (string $id, bool $alternate = false) => new ProviderFundingObservationData(
         provider: 'netbank',
         providerTransactionId: $id,
@@ -1821,8 +1822,8 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         verificationSource: 'netbank-vca-transaction-history',
         payloadHash: hash('sha256', $id.($alternate ? '-alternate' : '')),
         fundingAddress: 'sha256:'.$address->funding_address_hash,
-        occurredAt: $alternate ? now()->addSeconds(2)->toImmutable() : ($timestampSkew ? now()->addSeconds(2)->subDay()->toImmutable() : now()->addSecond()->toImmutable()),
-        settledAt: $alternate ? now()->addSeconds(14)->subDay()->toImmutable() : now()->addSeconds(2)->toImmutable(),
+        occurredAt: $alternate ? $settlementAt : ($timestampSkew ? $settlementAt->subSeconds(86_400) : $settlementAt->subSecond()),
+        settledAt: $alternate ? $settlementAt->subSeconds(86_400)->addSeconds(12) : $settlementAt,
         metadata: ['destination_verified' => true, 'settlement_rail' => 'INSTAPAY'],
     );
     $first = $fixture('campaign-two-payment-first');
