@@ -26,6 +26,7 @@ use LBHurtado\XCommerce\Data\CommercialComponentEconomicsData;
 use LBHurtado\XCommerce\Data\CommercialComponentEconomicsSetData;
 use LBHurtado\XCommerce\Data\CommercialLegalTraceData;
 use LBHurtado\XCommerce\Data\CommercialOfferingData;
+use LBHurtado\XCommerce\Enums\CommercialAllocationDestinationKind;
 
 final readonly class CommissionDocumentPricing
 {
@@ -60,9 +61,6 @@ final readonly class CommissionDocumentPricing
     private function commission(Model $operator, string $authorizationReference, CommercialOperatorCapability $capability, array $prices, ?string $designationReference = null): CommercialOfferingActivation
     {
         $authorizationReference = trim($authorizationReference);
-        if ($designationReference === '') {
-            throw new \DomainException('An approved shirt tariff recipient designation is required.');
-        }
         $authorized = CommercialOperatorAuthorization::query()
             ->where('operator_type', $operator->getMorphClass())
             ->where('operator_id', $operator->getKey())
@@ -128,7 +126,7 @@ final readonly class CommissionDocumentPricing
                 $original->reference, $original->version, $catalog, $original->waterfallPolicy,
                 $original->attributionPolicy, $original->legalTrace, now()->toIso8601String(),
             );
-            $designations = $designationReference === null ? [] : array_fill_keys(array_keys($prices), $designationReference);
+            $designations = filled($designationReference) ? array_fill_keys(array_keys($prices), $designationReference) : [];
             $bootstrap = collect($this->bootstrapEconomics->make('pay_code', $candidate, $designations)->components);
             $baseEconomics = collect($currentSet->components)->firstWhere('componentReference', 'cash.amount');
             $bootstrapBase = $bootstrap->firstWhere('componentReference', 'cash.amount');
@@ -145,6 +143,11 @@ final readonly class CommissionDocumentPricing
                 throw new \DomainException($documentPricing
                     ? 'Document component economics could not be prepared.'
                     : 'Shirt claim component economics could not be prepared.');
+            }
+            if (! $documentPricing && blank($designationReference)
+                && collect($newEconomics)->contains(fn (CommercialComponentEconomicsData $component): bool => collect($component->allocationSchedule?->rules)
+                    ->contains(fn ($rule): bool => $rule->destinationKind === CommercialAllocationDestinationKind::ExternalRecipient))) {
+                throw new \DomainException('External shirt tariff allocations require an approved recipient designation.');
             }
             $economics = new CommercialComponentEconomicsSetData(
                 $currentSet->reference, $currentSet->version + 1, $catalog->reference, $catalog->version, $catalog->currency,

@@ -14,7 +14,7 @@ final class CommissionCampaignShirtPricingCommand extends Command
     protected $signature = 'x-change:commercial:commission-campaign-shirt-pricing
         {operator : Authenticated operator model key}
         {--authorization-reference= : Reference on the operator authorization}
-        {--designation= : Approved recipient designation covering all three tariff keys}
+        {--designation= : Approved recipient designation for external allocations}
         {--json : Output JSON}';
 
     protected $description = 'Commission the Color, Size and Remarks tariffs using a designated single operator.';

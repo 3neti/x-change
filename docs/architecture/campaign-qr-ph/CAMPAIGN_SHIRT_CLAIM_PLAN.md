@@ -51,11 +51,13 @@ The shirt price and the issuer's completion costs are separate.
    three input items and their component economics and allocations. Confirm
    the approved unit prices, who pays the fee, the billing mode, and the
    associated offering, waterfall and pricing approval state before activation.
-   Establish an approved recipient designation scoped to all three new items.
+   Preserve payout’s internal Pay Code product allocation. For environments
+   using an external allocation, obtain an approved recipient designation
+   scoped to all three new items.
    The operator needs the `commercial.campaign_shirts.commission_pricing`
    capability. Run `x-change:commercial:commission-campaign-shirt-pricing`
-   with the designated operator, authorization reference and designation
-   reference. The command rolls back if either quote or its allocation fails.
+   with the designated operator and authorization reference. For an external
+   allocation, also pass the approved designation reference. The command rolls back if either quote or its allocation fails.
 3. Preview the effective offering and pricing configuration with the campaign
    option off. Current quote construction filters out absent ordinary input
    keys. Require the campaign readiness check to block enabling a field unless
