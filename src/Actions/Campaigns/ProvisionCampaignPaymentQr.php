@@ -66,7 +66,10 @@ final readonly class ProvisionCampaignPaymentQr
             $revisionId,
         ]);
         $destination = $this->destinations->resolve($owner, $accountReference);
-        $merchant = $this->merchantProfiles->resolve($owner);
+        $merchant = $this->merchantProfiles->resolve(
+            $owner,
+            data_get($campaign->settings, 'qr_merchant_name'),
+        );
         $provisioned = $this->provision->handle(
             owner: $owner,
             accountReference: $accountReference,

@@ -71,7 +71,7 @@ final readonly class CreateLeadCampaign
             'owner_id' => (string) $owner->getKey(),
             'pay_code_template_id' => $template->getKey(),
             'active_template_version_id' => $this->templateVersions->forTemplate($template),
-            'merchant_display_name' => $merchant->displayName,
+            'merchant_display_name' => $settings['qr_merchant_name'] ?? $merchant->displayName,
             'merchant_slug' => $merchantSlug,
             'endpoint_slug' => $endpointSlug,
             'title' => $title,
