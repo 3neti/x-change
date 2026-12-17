@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Enums\FundingRecognitionMode;
@@ -150,6 +151,53 @@ it('the scheduler cannot redispatch an address with a current lease', function (
 
     Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 1);
     expect(StandingFundingSyncRun::query()->count())->toBe(1);
+});
+
+it('preserves one bounded provider slot under simultaneous campaign and funding admissions', function (): void {
+    if (! in_array(DB::connection()->getDriverName(), ['mysql', 'pgsql'], true) || ! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires a dedicated MySQL or PostgreSQL database and pcntl.');
+    }
+
+    runtimeControl(StandingFundingRuntimeMode::Bounded)->forceFill(['batch_limit' => 1])->save();
+    $addresses = ['campaign_schedule' => runtimeStandingAddress(), 'schedule' => runtimeStandingAddress()];
+    $workers = [];
+
+    foreach ($addresses as $trigger => $address) {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        expect($pair)->not->toBeFalse();
+        [$parent, $child] = $pair;
+        $pid = pcntl_fork();
+        expect($pid)->not->toBe(-1);
+        if ($pid === 0) {
+            fclose($parent);
+            DB::purge();
+            fread($child, 1);
+            fwrite($child, app(StandingFundingSyncAdmission::class)->admit($address, $trigger)->reason);
+            fclose($child);
+            exit(0);
+        }
+
+        fclose($child);
+        $workers[$pid] = $parent;
+    }
+
+    foreach ($workers as $socket) {
+        fwrite($socket, '1');
+    }
+
+    $outcomes = [];
+    foreach ($workers as $pid => $socket) {
+        stream_set_timeout($socket, 10);
+        $outcomes[] = stream_get_contents($socket);
+        fclose($socket);
+        pcntl_waitpid($pid, $status);
+        expect(pcntl_wexitstatus($status))->toBe(0);
+    }
+
+    DB::purge();
+    sort($outcomes);
+    expect($outcomes)->toBe(['admitted', 'backlog_ceiling'])
+        ->and(StandingFundingSyncRun::query()->count())->toBe(1);
 });
 
 function runtimeControl(StandingFundingRuntimeMode $mode): StandingFundingRuntimeControl

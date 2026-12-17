@@ -2550,9 +2550,12 @@ class XChangeServiceProvider extends ServiceProvider
                 (int) config('x-change.funding.standing_addresses.scheduled_batch_size', 100),
             );
 
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize): void {
+            $campaignFirst = (bool) config('x-change.campaigns.payment_monitoring.scheduled_sync_enabled', false)
+                ? ' --campaign-first'
+                : '';
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($batchSize, $campaignFirst): void {
                 $schedule
-                    ->command("xchange:funding:sync-standing --provider=netbank --limit={$batchSize}")
+                    ->command("xchange:funding:sync-standing --provider=netbank --limit={$batchSize}{$campaignFirst}")
                     ->name('xchange:funding:sync-standing:netbank')
                     ->everyMinute()
                     ->onOneServer()
@@ -2561,6 +2564,7 @@ class XChangeServiceProvider extends ServiceProvider
         }
 
         if ((bool) config('x-change.funding.standing_addresses.enabled', false)
+            && ! (bool) config('x-change.funding.standing_addresses.scheduled_sync_enabled', true)
             && (bool) config('x-change.campaigns.payment_monitoring.scheduled_sync_enabled', false)) {
             $batchSize = max(
                 1,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Funding;
 
+use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LBHurtado\XChange\Data\Funding\StandingFundingAdmissionData;
@@ -17,9 +18,13 @@ use LBHurtado\XChange\Models\StandingFundingSyncRun;
 
 final class StandingFundingSyncAdmission
 {
-    public function admit(StandingFundingAddress $address, string $trigger, ?int $webhookReceiptId = null): StandingFundingAdmissionData
-    {
-        return DB::transaction(function () use ($address, $trigger, $webhookReceiptId): StandingFundingAdmissionData {
+    public function admit(
+        StandingFundingAddress $address,
+        string $trigger,
+        ?int $webhookReceiptId = null,
+        ?DateTimeInterface $dueBefore = null,
+    ): StandingFundingAdmissionData {
+        return DB::transaction(function () use ($address, $trigger, $webhookReceiptId, $dueBefore): StandingFundingAdmissionData {
             $control = StandingFundingRuntimeControl::query()->where('provider_code', $address->provider_code)->lockForUpdate()->first();
 
             if (! $control instanceof StandingFundingRuntimeControl || ! $control->mode->admitsNewWork()) {
@@ -28,6 +33,11 @@ final class StandingFundingSyncAdmission
 
             if ($control->mode === StandingFundingRuntimeMode::Canary && $control->canary_address_id !== $address->getKey()) {
                 return new StandingFundingAdmissionData(false, 'not_canary_address');
+            }
+
+            if ($dueBefore !== null && StandingFundingAddress::query()->whereKey($address->getKey())
+                ->where('last_checked_at', '>', $dueBefore)->exists()) {
+                return new StandingFundingAdmissionData(false, 'not_due');
             }
 
             $this->expireQueuedRuns($address->provider_code);

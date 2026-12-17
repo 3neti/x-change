@@ -11,6 +11,9 @@ use LBHurtado\XChange\Enums\StandingFundingRuntimeMode;
 use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
+use LBHurtado\XChange\Models\StandingFundingSyncRun;
+use LBHurtado\XChange\Services\Funding\StandingFundingAddressRecovery;
+use LBHurtado\XChange\Services\Funding\StandingFundingSyncRuntime;
 
 it('queues only active provider addresses within the configured batch', function () {
     Bus::fake();
@@ -112,6 +115,34 @@ it('registers the package-owned standing address schedule', function () {
         ->and($event->command)->toContain(
             'xchange:funding:sync-standing --provider=netbank --limit=100',
         );
+});
+
+it('keeps an uncertain queue submission on the original lease', function () {
+    Bus::shouldReceive('dispatch')->once()->andThrow(new RuntimeException('private transport detail'));
+    config([
+        'x-change.funding.standing_addresses.enabled' => true,
+        'x-change.funding.providers.netbank.enabled' => true,
+    ]);
+    $address = standingAddressForCommand();
+    enableStandingFundingRuntimeForCommand(1);
+
+    $this->artisan('xchange:funding:sync-standing')->assertSuccessful();
+    $this->artisan('xchange:funding:sync-standing')->assertSuccessful();
+
+    $run = StandingFundingSyncRun::query()->sole();
+    expect($run->status->value)->toBe('queued')
+        ->and($run->getRawOriginal('queue_submission_uncertain_at'))->not->toBeNull()
+        ->and($run->getRawOriginal('queue_acknowledged_at'))->toBeNull()
+        ->and($run->getRawOriginal('worker_picked_up_at'))->toBeNull();
+
+    $this->travel(181)->seconds();
+    app(StandingFundingAddressRecovery::class)->apply((int) $address->getKey(), 'release-stale-lease', 1, 'test-operator', 'test expired queue lease');
+
+    expect($run->refresh()->status->value)->toBe('stale')
+        ->and(app(StandingFundingSyncRuntime::class)->start($run->reference, $run->lease_token, $run->generation))->toBeFalse();
+    Bus::fake();
+    $this->artisan('xchange:funding:sync-standing')->assertSuccessful();
+    Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 1);
 });
 
 function standingAddressForCommand(array $overrides = []): StandingFundingAddress

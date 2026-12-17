@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\XChange\Actions\Campaigns\SetCampaignPaymentMonitoring;
@@ -20,7 +21,9 @@ use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
+use LBHurtado\XChange\Models\StandingFundingSyncRun;
 use LBHurtado\XChange\Providers\XChangeServiceProvider;
+use LBHurtado\XChange\Services\Funding\StandingFundingSyncRuntime;
 
 it('fails closed when monitoring control is absent and generation-fences explicit transitions', function (): void {
     [$owner, $campaign, $binding] = monitoredCampaignFixture();
@@ -142,6 +145,68 @@ it('queues only explicitly live campaign payment addresses and replay is mutatio
     ])->assertSuccessful()->expectsOutputToContain('Queued 0 campaign payment synchronization check(s).');
 
     Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 1);
+});
+
+it('gives the campaign the shared slot and records why general funding waited', function (): void {
+    Bus::fake();
+    Log::spy();
+    config([
+        'x-change.funding.standing_addresses.enabled' => true,
+        'x-change.funding.standing_addresses.scheduled_sync_enabled' => true,
+        'x-change.funding.providers.netbank.enabled' => true,
+        'x-change.campaigns.payment_monitoring.scheduled_sync_enabled' => true,
+    ]);
+    [, , $binding, $campaignAddress] = monitoredCampaignFixture();
+    $binding->monitoringControl()->create(['mode' => CampaignPaymentMonitoringMode::Live]);
+    StandingFundingRuntimeControl::query()->create([
+        'provider_code' => 'netbank',
+        'mode' => StandingFundingRuntimeMode::Bounded,
+        'generation' => 1,
+        'batch_limit' => 1,
+        'backlog_ceiling' => 25,
+        'last_transition' => 'test_fixture',
+        'transitioned_at' => now(),
+    ]);
+    monitoredAccountFundingAddress();
+    (new XChangeServiceProvider($this->app))->boot();
+    $events = collect(app(Schedule::class)->events());
+    expect($events->contains(fn ($event): bool => $event->description === 'xchange:campaigns:sync-payment-addresses:netbank'))->toBeFalse()
+        ->and($events->contains(fn ($event): bool => str_contains($event->command ?? '', '--campaign-first')))->toBeTrue();
+
+    $this->artisan('xchange:funding:sync-standing', ['--campaign-first' => true])->assertSuccessful();
+    $this->artisan('xchange:funding:sync-standing', ['--campaign-first' => true])->assertSuccessful();
+
+    $run = StandingFundingSyncRun::query()->sole();
+    expect($run->standing_funding_address_id)->toBe($campaignAddress->getKey())
+        ->and($run->trigger)->toBe('campaign_schedule')
+        ->and($run->getRawOriginal('queue_acknowledged_at'))->not->toBeNull()
+        ->and($run->getRawOriginal('worker_picked_up_at'))->toBeNull();
+    Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 1);
+    Log::shouldHaveReceived('info')->withArgs(fn ($event, $context) => $event === 'standing_funding.scheduler_tick'
+        && $context['trigger'] === 'schedule'
+        && ($context['skips']['backlog_ceiling'] ?? 0) === 1
+        && $context['admitted'] === 0);
+
+    $runtime = app(StandingFundingSyncRuntime::class);
+    expect($runtime->start($run->reference, $run->lease_token, $run->generation))->toBeTrue();
+    $runtime->succeed($run->reference);
+    StandingFundingAddress::query()->whereKey($campaignAddress->getKey())->update(['last_checked_at' => now()]);
+
+    $this->artisan('xchange:funding:sync-standing', ['--campaign-first' => true])->assertSuccessful();
+
+    $generalRun = StandingFundingSyncRun::query()->latest('id')->firstOrFail();
+    expect($generalRun->trigger)->toBe('schedule');
+    Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 2);
+
+    $this->travel(61)->seconds();
+    $this->artisan('xchange:funding:sync-standing', ['--campaign-first' => true])->assertSuccessful();
+    Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 2);
+    expect($runtime->start($generalRun->reference, $generalRun->lease_token, $generalRun->generation))->toBeTrue();
+    $runtime->succeed($generalRun->reference);
+
+    $this->artisan('xchange:funding:sync-standing', ['--campaign-first' => true])->assertSuccessful();
+    expect(StandingFundingSyncRun::query()->latest('id')->firstOrFail()->trigger)->toBe('campaign_schedule');
+    Bus::assertDispatchedTimes(SyncStandingFundingAddressJob::class, 3);
 });
 
 it('registers only the separately enabled campaign payment schedule', function (): void {

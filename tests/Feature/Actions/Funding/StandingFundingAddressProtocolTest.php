@@ -26,8 +26,8 @@ use LBHurtado\XChange\Actions\Funding\ApproveStandingFundingAddressBindingMigrat
 use LBHurtado\XChange\Actions\Funding\InspectStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\ProvisionStandingFundingAddress;
-use LBHurtado\XChange\Actions\Funding\RepairStandingFundingAddressBindingEffectiveAt;
 use LBHurtado\XChange\Actions\Funding\ReconcileDedicatedNetbankFundingReceipt;
+use LBHurtado\XChange\Actions\Funding\RepairStandingFundingAddressBindingEffectiveAt;
 use LBHurtado\XChange\Actions\Funding\RequestStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\SyncStandingFundingAddress;
 use LBHurtado\XChange\Actions\Leads\CreateLeadCampaign;
@@ -62,7 +62,10 @@ beforeEach(function () {
     config()->set('x-change.legal.eula.enabled', false);
 });
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\EmiCore\Contracts\StandingFundingAddressProfileInspector;
 use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
@@ -70,9 +73,12 @@ use LBHurtado\EmiCore\Data\Funding\StandingFundingAddressProfileData;
 use LBHurtado\EmiCore\Data\Funding\StandingFundingAddressProfileRequestData;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
 use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
+use LBHurtado\XChange\Enums\StandingFundingRuntimeMode;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
 use LBHurtado\XChange\Exceptions\StandingFundingAddressBindingTimeUnavailable;
 use LBHurtado\XChange\Exceptions\StandingFundingAddressConflict;
+use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
+use LBHurtado\XChange\Models\StandingFundingSyncRun;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
@@ -95,6 +101,79 @@ beforeEach(function () {
         'x-change.funding.standing_addresses.enforce_configured_recognition_mode',
         false,
     );
+});
+
+it('records the queue wait separately from a fixture-backed worker check', function (): void {
+    $provider = new StandingFundingAddressProviderFake;
+    bindStandingFundingProvider($provider);
+    $owner = actingAsTestUser(0);
+    $wallet = $owner->wallet()->where('slug', 'platform')->firstOrFail();
+    $address = provisionStandingAddress($owner, 'wallet:'.$wallet->uuid, FundingAddressPurpose::AccountFunding, FundingRecognitionMode::ObserveOnly);
+    StandingFundingRuntimeControl::query()->create([
+        'provider_code' => 'netbank',
+        'mode' => StandingFundingRuntimeMode::Bounded,
+        'generation' => 1,
+        'batch_limit' => 1,
+        'backlog_ceiling' => 25,
+        'last_transition' => 'test_fixture',
+        'transitioned_at' => now(),
+    ]);
+    Schema::create('standing_funding_test_jobs', function (Blueprint $table): void {
+        $table->id();
+        $table->string('queue')->index();
+        $table->longText('payload');
+        $table->unsignedTinyInteger('attempts');
+        $table->unsignedInteger('reserved_at')->nullable();
+        $table->unsignedInteger('available_at');
+        $table->unsignedInteger('created_at');
+    });
+    config([
+        'x-change.funding.standing_addresses.enabled' => true,
+        'x-change.funding.providers.netbank.enabled' => true,
+        'queue.default' => 'standing-funding-test',
+        'queue.connections.standing-funding-test' => [
+            'driver' => 'database',
+            'table' => 'standing_funding_test_jobs',
+            'queue' => 'x-change-funding',
+            'retry_after' => 90,
+            'after_commit' => false,
+        ],
+    ]);
+
+    $this->artisan('xchange:funding:sync-standing')->assertSuccessful();
+    $run = StandingFundingSyncRun::query()->sole();
+    expect($run->standing_funding_address_id)->toBe($address->getKey())
+        ->and($run->getRawOriginal('queue_acknowledged_at'))->not->toBeNull()
+        ->and($run->getRawOriginal('worker_picked_up_at'))->toBeNull();
+
+    $this->travel(60)->seconds();
+    config(['x-change.funding.verification_provider_rate_limit_per_minute' => 1]);
+    RateLimiter::hit(md5('x-change-provider-verificationnetbank'), 60);
+    $workerOptions = [
+        'connection' => 'standing-funding-test',
+        '--queue' => 'x-change-funding',
+        '--once' => true,
+    ];
+    $this->artisan('queue:work', $workerOptions)->assertSuccessful();
+
+    $run->refresh();
+    $firstPickup = $run->getRawOriginal('worker_picked_up_at');
+    expect($firstPickup)->not->toBeNull()
+        ->and($run->started_at)->toBeNull()
+        ->and($provider->observationRequests)->toBeEmpty();
+
+    $this->travel(62)->seconds();
+    $this->artisan('queue:work', $workerOptions)->assertSuccessful();
+
+    $run->refresh();
+    expect($run->getRawOriginal('worker_picked_up_at'))->toBe($firstPickup);
+    $pickedUp = CarbonImmutable::parse($firstPickup);
+    $acknowledged = CarbonImmutable::parse($run->getRawOriginal('queue_acknowledged_at'));
+    expect($run->status->value)->toBe('succeeded')
+        ->and($provider->observationRequests)->toHaveCount(1)
+        ->and($acknowledged->diffInSeconds($pickedUp))->toBeGreaterThanOrEqual(59)
+        ->and($run->started_at)->not->toBeNull()
+        ->and($run->finished_at)->not->toBeNull();
 });
 
 it('persists an immutable purpose-bound address without storing plaintext', function () {
