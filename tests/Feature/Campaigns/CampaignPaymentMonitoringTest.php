@@ -213,7 +213,7 @@ it('exposes owner-scoped monitoring controls and never reports live without the 
             route('x-change.cockpit.campaigns.endpoints.payment-monitoring.update', $campaign->reference),
         );
 
-    StandingFundingRuntimeControl::query()->create([
+    $runtime = StandingFundingRuntimeControl::query()->create([
         'provider_code' => 'netbank',
         'mode' => StandingFundingRuntimeMode::Scheduled,
         'generation' => 10,
@@ -225,6 +225,22 @@ it('exposes owner-scoped monitoring controls and never reports live without the 
 
     $this->withHeader('X-Inertia', 'true')
         ->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()
+        ->assertJsonPath('props.endpoint_campaigns.0.payment_monitoring.status', 'live');
+
+    $runtime->update(['mode' => StandingFundingRuntimeMode::Bounded]);
+    $this->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()
+        ->assertJsonPath('props.endpoint_campaigns.0.payment_monitoring.runtime_mode', 'bounded')
+        ->assertJsonPath('props.endpoint_campaigns.0.payment_monitoring.status', 'live');
+
+    $runtime->update(['mode' => StandingFundingRuntimeMode::Canary]);
+    $this->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()
+        ->assertJsonPath('props.endpoint_campaigns.0.payment_monitoring.status', 'unavailable');
+
+    $runtime->update(['canary_address_id' => $binding->standing_funding_address_id]);
+    $this->get(route('x-change.cockpit.campaigns.index'))
         ->assertOk()
         ->assertJsonPath('props.endpoint_campaigns.0.payment_monitoring.status', 'live');
 
