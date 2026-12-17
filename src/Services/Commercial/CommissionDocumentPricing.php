@@ -19,12 +19,14 @@ use LBHurtado\XChange\Models\CommercialComponentEconomicsHead;
 use LBHurtado\XChange\Models\CommercialOffering;
 use LBHurtado\XChange\Models\CommercialOfferingActivation;
 use LBHurtado\XChange\Models\CommercialOperatorAuthorization;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
 use LBHurtado\XCommerce\Data\CommercialCatalogData;
 use LBHurtado\XCommerce\Data\CommercialCatalogItemData;
 use LBHurtado\XCommerce\Data\CommercialComponentEconomicsData;
 use LBHurtado\XCommerce\Data\CommercialComponentEconomicsSetData;
 use LBHurtado\XCommerce\Data\CommercialLegalTraceData;
 use LBHurtado\XCommerce\Data\CommercialOfferingData;
+use LBHurtado\XCommerce\Enums\CommercialAllocationDestinationKind;
 
 final readonly class CommissionDocumentPricing
 {
@@ -40,23 +42,37 @@ final readonly class CommissionDocumentPricing
         private CommercialGovernanceJournal $journal,
         private CommercialOfferingResolverContract $offeringResolver,
         private CommercialComponentEconomicsResolverContract $economicsResolver,
+        private PayCodeCommercialQuoteService $quotes,
     ) {}
 
     public function execute(Model $operator, string $authorizationReference): CommercialOfferingActivation
+    {
+        return $this->commission($operator, $authorizationReference, CommercialOperatorCapability::CommissionDocumentPricing, [
+            'inputs.fields.documents' => 200,
+        ]);
+    }
+
+    public function executeShirtClaim(Model $operator, string $authorizationReference, string $designationReference): CommercialOfferingActivation
+    {
+        return $this->commission($operator, $authorizationReference, CommercialOperatorCapability::CommissionCampaignShirtPricing, CollectionShirtClaim::TARIFFS, trim($designationReference));
+    }
+
+    /** @param array<string, int> $prices */
+    private function commission(Model $operator, string $authorizationReference, CommercialOperatorCapability $capability, array $prices, ?string $designationReference = null): CommercialOfferingActivation
     {
         $authorizationReference = trim($authorizationReference);
         $authorized = CommercialOperatorAuthorization::query()
             ->where('operator_type', $operator->getMorphClass())
             ->where('operator_id', $operator->getKey())
-            ->where('capability', CommercialOperatorCapability::CommissionDocumentPricing->value)
+            ->where('capability', $capability->value)
             ->where('authorization_reference', $authorizationReference)
             ->currentlyValid()->exists();
         if ($authorizationReference === '' || ! $authorized
-            || ! $this->authority->allows($operator, CommercialOperatorCapability::CommissionDocumentPricing)) {
+            || ! $this->authority->allows($operator, $capability)) {
             throw new \DomainException('A designated operator and authorization reference are required.');
         }
 
-        return DB::transaction(function () use ($operator, $authorizationReference): CommercialOfferingActivation {
+        return DB::transaction(function () use ($operator, $authorizationReference, $prices, $capability, $designationReference): CommercialOfferingActivation {
             $head = CommercialComponentEconomicsHead::query()->with('currentActivation.economics')
                 ->whereKey('pay_code')->lockForUpdate()->firstOrFail();
             $active = CommercialOfferingActivation::query()->where('profile', 'pay_code')->whereNull('deactivated_at')
@@ -67,8 +83,11 @@ final readonly class CommissionDocumentPricing
             }
             $previous = $active->offering()->firstOrFail();
             $original = $this->offeringResolver->resolve('pay_code');
-            if (collect($original->catalog->items)->contains(fn ($item): bool => $item->reference === 'inputs.fields.documents')) {
-                throw new \DomainException('The active offering already contains document pricing.');
+            $documentPricing = $capability === CommercialOperatorCapability::CommissionDocumentPricing;
+            if (collect($original->catalog->items)->contains(fn ($item): bool => array_key_exists($item->reference, $prices))) {
+                throw new \DomainException($documentPricing
+                    ? 'The active offering already contains document pricing.'
+                    : 'The active offering already contains shirt claim pricing.');
             }
             $current = $head->currentActivation?->economics;
             if ($current === null || $current->commercial_offering_id !== $previous->getKey()) {
@@ -76,27 +95,39 @@ final readonly class CommissionDocumentPricing
             }
             $currentSet = $this->economicsResolver->resolve('pay_code');
             if ($original->catalog->currency !== 'PHP' || $currentSet->currency !== 'PHP') {
-                throw new \DomainException('The document fee requires a PHP offering.');
+                throw new \DomainException($documentPricing ? 'The document fee requires a PHP offering.' : 'Shirt claim fees require a PHP offering.');
             }
             $configuredItems = (array) config('x-commerce.catalogs.pay_code.items', []);
-            $documentItem = CommercialCatalogItemData::fromArray(
-                (array) ($configuredItems['inputs.fields.documents'] ?? []),
-                'inputs.fields.documents',
-                'PHP',
-            );
-            if ($documentItem->unitPriceMinor !== 200 || $documentItem->deprecated) {
-                throw new \DomainException('The commissioned document fee must be the approved PHP 2.00.');
+            $newItems = [];
+            foreach ($prices as $key => $price) {
+                $item = CommercialCatalogItemData::fromArray(
+                    $documentPricing ? (array) ($configuredItems[$key] ?? []) : [
+                        'unit_price_minor' => $price,
+                        'label' => ucfirst(str($key)->afterLast('.')->toString()),
+                        'category' => 'input_fields',
+                        'expected_provider_cost_basis' => 'local:capture-and-persistence',
+                    ],
+                    $key,
+                    'PHP',
+                );
+                if ($item->unitPriceMinor !== $price || $item->deprecated) {
+                    throw new \DomainException($documentPricing
+                        ? 'The commissioned document fee must be the approved PHP 2.00.'
+                        : 'The commissioned shirt claim fees must be the approved PHP 0.30 each.');
+                }
+                $newItems[] = $item;
             }
             $catalogVersion = max($original->catalog->version, (int) config('x-commerce.catalogs.pay_code.version', 0)) + 1;
             $catalog = new CommercialCatalogData(
                 $original->catalog->reference, $catalogVersion, $original->catalog->currency,
-                [...$original->catalog->items, $documentItem],
+                [...$original->catalog->items, ...$newItems],
             );
             $candidate = new CommercialOfferingData(
                 $original->reference, $original->version, $catalog, $original->waterfallPolicy,
                 $original->attributionPolicy, $original->legalTrace, now()->toIso8601String(),
             );
-            $bootstrap = collect($this->bootstrapEconomics->make('pay_code', $candidate)->components);
+            $designations = filled($designationReference) ? array_fill_keys(array_keys($prices), $designationReference) : [];
+            $bootstrap = collect($this->bootstrapEconomics->make('pay_code', $candidate, $designations)->components);
             $baseEconomics = collect($currentSet->components)->firstWhere('componentReference', 'cash.amount');
             $bootstrapBase = $bootstrap->firstWhere('componentReference', 'cash.amount');
             if (! $baseEconomics instanceof CommercialComponentEconomicsData
@@ -104,13 +135,23 @@ final readonly class CommissionDocumentPricing
                 || $baseEconomics->toArray() !== $bootstrapBase->toArray()) {
                 throw new \DomainException('Existing component economics differ from the configured commissioning policy.');
             }
-            $documentEconomics = $bootstrap->firstWhere('componentReference', 'inputs.fields.documents');
-            if (! $documentEconomics instanceof CommercialComponentEconomicsData) {
-                throw new \DomainException('Document component economics could not be prepared.');
+            $newEconomics = $bootstrap
+                ->filter(fn (CommercialComponentEconomicsData $component): bool => array_key_exists($component->componentReference, $prices))
+                ->values()
+                ->all();
+            if (count($newEconomics) !== count($prices)) {
+                throw new \DomainException($documentPricing
+                    ? 'Document component economics could not be prepared.'
+                    : 'Shirt claim component economics could not be prepared.');
+            }
+            if (! $documentPricing && blank($designationReference)
+                && collect($newEconomics)->contains(fn (CommercialComponentEconomicsData $component): bool => collect($component->allocationSchedule?->rules)
+                    ->contains(fn ($rule): bool => $rule->destinationKind === CommercialAllocationDestinationKind::ExternalRecipient))) {
+                throw new \DomainException('External shirt tariff allocations require an approved recipient designation.');
             }
             $economics = new CommercialComponentEconomicsSetData(
                 $currentSet->reference, $currentSet->version + 1, $catalog->reference, $catalog->version, $catalog->currency,
-                [...$currentSet->components, $documentEconomics],
+                [...$currentSet->components, ...$newEconomics],
             );
             $version = (int) CommercialOffering::query()->where('reference', $original->reference)->max('version') + 1;
             $priorTrace = $original->legalTrace;
@@ -146,7 +187,13 @@ final readonly class CommissionDocumentPricing
                 CommercialOfferingOrigin::SingleOperator, CommercialActivationAuthority::SingleOperator,
             );
             $this->activateEconomics->execute($saved, CommercialActivationAuthority::SingleOperator,
-                'document-economics:'.$economicsManifest->hash, actor: $operator, authorizationReference: $authorizationReference);
+                ($documentPricing ? 'document-economics:' : 'campaign-shirt-economics:').$economicsManifest->hash, actor: $operator, authorizationReference: $authorizationReference);
+
+            if (! $documentPricing) {
+                $sample = ['shirt_claim' => CollectionShirtClaim::choices('Blue', 'XL', 'Blue', 'XL')];
+                CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', '09170000000', $sample), $this->quotes);
+                CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', null, $sample), $this->quotes);
+            }
 
             return $activation;
         }, attempts: 5);

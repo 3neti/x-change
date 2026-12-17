@@ -10,7 +10,9 @@ use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\XChange\Contracts\CommercialComponentEconomicsResolverContract;
 use LBHurtado\XChange\Contracts\CommercialOfferingResolverContract;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
 use LBHurtado\XChange\Services\Claim\VoucherClaimPolicyResolver;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use LBHurtado\XCommerce\Data\CommercialAttributionSnapshotData;
 use LBHurtado\XCommerce\Data\CommercialCatalogData;
 use LBHurtado\XCommerce\Data\CommercialComponentEconomicsSetData;
@@ -289,6 +291,12 @@ final class PayCodeCommercialQuoteService
             }
         }
 
+        $shirtClaim = $instructions->execution?->driver === CollectionPaymentCompletionExecutionDriver::Key
+            && is_array(data_get($instructions, 'metadata.custom.collection_payment.shirt_claim'));
+        if ($shirtClaim) {
+            $selected = [...$selected, ...array_keys(CollectionShirtClaim::TARIFFS)];
+        }
+
         $available = collect($catalog->items)
             ->reject(static fn ($item): bool => $item->deprecated)
             ->pluck('reference')
@@ -302,6 +310,10 @@ final class PayCodeCommercialQuoteService
 
         if (in_array('documents', $fields, true) && ! in_array('inputs.fields.documents', $available, true)) {
             throw new PayCodeIssuanceFailed('The active commercial catalog does not price document collection.');
+        }
+
+        if ($shirtClaim && array_diff(array_keys(CollectionShirtClaim::TARIFFS), $available) !== []) {
+            throw new PayCodeIssuanceFailed('The active commercial catalog does not price all shirt claim fields.');
         }
 
         return collect($selected)

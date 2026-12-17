@@ -53,6 +53,9 @@ final readonly class SendCollectionPaymentClaimSms
         }
 
         $url = route('x-change.claim.show', ['code' => $voucher->code]);
+        $prompt = data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.shirt_claim') === null
+            ? 'Enter the name for this payment: '
+            : 'Enter the name and shirt details for this payment: ';
         $reference = 'collection-payment-claim:'.$payment->reference;
         $result = $this->feedback->handle(
             intent: FeedbackIntentData::forEvent(
@@ -60,7 +63,7 @@ final readonly class SendCollectionPaymentClaimSms
                 eventType: 'campaign.collection.claim.ready',
                 message: new FeedbackMessageData(
                     title: 'Payment confirmed',
-                    body: $this->content->campaign($payment->gross_amount_minor, 'Enter the name for this payment: '.$url),
+                    body: $this->content->campaign($payment->gross_amount_minor, $prompt.$url),
                 ),
                 recipients: [new FeedbackRecipientData(
                     type: 'campaign_payer',

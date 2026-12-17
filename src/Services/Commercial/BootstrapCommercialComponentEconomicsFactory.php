@@ -14,7 +14,7 @@ use LBHurtado\XCommerce\Enums\CommercialWaterfallLineType;
 
 final readonly class BootstrapCommercialComponentEconomicsFactory
 {
-    public function make(string $profile, CommercialOfferingData $offering): CommercialComponentEconomicsSetData
+    public function make(string $profile, CommercialOfferingData $offering, array $componentDesignations = []): CommercialComponentEconomicsSetData
     {
         $policy = (array) config('x-change.commercial.component_economics.bootstrap', []);
         $destinationKind = CommercialAllocationDestinationKind::tryFrom(
@@ -68,7 +68,7 @@ final readonly class BootstrapCommercialComponentEconomicsFactory
                                 ? (string) ($policy['agreement_reference'] ?? 'agreement:commissioning:institution-3neti:v1')
                                 : null,
                             designationReference: $destinationKind === CommercialAllocationDestinationKind::ExternalRecipient
-                                ? (string) ($policy['designation_reference'] ?? 'designation:commissioning:3neti:v1')
+                                ? (string) ($componentDesignations[$item->reference] ?? $policy['designation_reference'] ?? 'designation:commissioning:3neti:v1')
                                 : null,
                             taxPolicyReference: filled($policy['tax_policy_reference'] ?? null)
                                 ? (string) $policy['tax_policy_reference']

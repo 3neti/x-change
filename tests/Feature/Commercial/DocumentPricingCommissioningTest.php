@@ -3,14 +3,20 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\XChange\Contracts\CommercialComponentEconomicsResolverContract;
 use LBHurtado\XChange\Contracts\CommercialOfferingResolverContract;
 use LBHurtado\XChange\Enums\CommercialOperatorCapability;
 use LBHurtado\XChange\Models\CommercialOfferingActivation;
 use LBHurtado\XChange\Models\CommercialOperatorAuthorization;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
+use LBHurtado\XChange\Services\Commercial\ActivateCommercialRecipientDesignation;
 use LBHurtado\XChange\Services\Commercial\CommissionDocumentPricing;
+use LBHurtado\XChange\Services\Commercial\PayCodeCommercialQuoteService;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
+use LBHurtado\XProvisioning\Data\CommercialRecipientDesignationData;
 
 beforeEach(function (): void {
     config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
@@ -105,6 +111,67 @@ it('commissions the fee once while preserving existing prices and economics', fu
     $event = ExecutionJournalEntry::query()->where('event_type', 'commercial.offering.single_operator_authorized')->sole();
     expect(data_get($event->actor, 'id'))->toBe((string) $operator->getKey())
         ->and(data_get($event->references, 'external_reference'))->toBe('owner-request:test');
+});
+
+it('commissions the three shirt tariffs and quotes both completion variants', function (): void {
+    $operator = actingAsTestUser();
+    $quotes = app(PayCodeCommercialQuoteService::class);
+    $shirt = CollectionShirtClaim::choices('Red, Blue', 'M, XL', 'Blue', 'XL');
+    expect($shirt)->toMatchArray(['default_color' => 'Blue', 'default_size' => 'XL']);
+    expect(fn () => CollectionShirtClaim::choices('Red', 'M, XL', 'Blue', 'XL'))->toThrow(ValidationException::class);
+    expect(fn () => CollectionShirtClaim::choices('Blue', 'M', 'Blue', 'XL'))->toThrow(ValidationException::class);
+
+    $raw = CollectionShirtClaim::instructions('PHP', '09170000000', ['shirt_claim' => $shirt]);
+    expect(fn () => CollectionShirtClaim::quote($raw, $quotes))->toThrow(ValidationException::class);
+    $this->artisan('x-change:commercial:commission-campaign-shirt-pricing', [
+        'operator' => $operator->getKey(), '--authorization-reference' => 'owner-request:shirt',
+    ])->assertFailed();
+    CommercialOperatorAuthorization::query()->create([
+        'operator_type' => $operator->getMorphClass(), 'operator_id' => $operator->getKey(),
+        'capability' => CommercialOperatorCapability::CommissionCampaignShirtPricing->value,
+        'authorization_reference' => 'owner-request:shirt', 'valid_from' => now()->subMinute(),
+    ]);
+    $before = CommercialOfferingActivation::query()->where('profile', 'pay_code')->whereNull('deactivated_at')->sole();
+    $this->artisan('x-change:commercial:commission-campaign-shirt-pricing', [
+        'operator' => $operator->getKey(), '--authorization-reference' => 'owner-request:shirt',
+        '--designation' => 'designation:missing',
+    ])->assertFailed();
+    expect(CommercialOfferingActivation::query()->where('profile', 'pay_code')->whereNull('deactivated_at')->sole()->id)
+        ->toBe($before->id);
+
+    $designation = new CommercialRecipientDesignationData(
+        counterpartyReference: 'counterparty:3neti',
+        commercialRole: 'service_aggregator',
+        componentScope: array_keys(CollectionShirtClaim::TARIFFS),
+        agreementReference: 'agreement:commissioning:institution-3neti:v1',
+        settlementDesignationReference: 'designation:shirt-test',
+        taxProfileReference: null,
+        effectiveFrom: '1970-01-01T00:00:00+00:00',
+    );
+    app(ActivateCommercialRecipientDesignation::class)->execute(
+        designation: $designation,
+        origin: 'commissioning_manifest',
+        authorityReference: 'authority:shirt-test',
+        sourceReference: 'manifest:shirt-test',
+        acceptedSnapshotHash: hash('sha256', json_encode($designation->toArray(), JSON_THROW_ON_ERROR)),
+    );
+    $this->artisan('x-change:commercial:commission-campaign-shirt-pricing', [
+        'operator' => $operator->getKey(), '--authorization-reference' => 'owner-request:shirt',
+        '--designation' => 'designation:shirt-test',
+    ])->assertSuccessful();
+
+    foreach (['09170000000', null] as $mobile) {
+        $withShirt = CollectionShirtClaim::quote(
+            CollectionShirtClaim::instructions('PHP', $mobile, ['shirt_claim' => $shirt]),
+            $quotes,
+        );
+        $base = $quotes->estimate(VoucherInstructionsData::from(
+            CollectionShirtClaim::instructions('PHP', $mobile, []),
+        ));
+        expect($withShirt['total_minor'])->toBe($base['total_minor'] + 90)
+            ->and(array_column($withShirt['charges'], 'price_minor', 'catalog_item_reference'))
+            ->toMatchArray(CollectionShirtClaim::TARIFFS);
+    }
 });
 
 it('serializes concurrent commissioning requests on a row-locking database', function (): void {

@@ -25,6 +25,7 @@ final class DefaultClaimWorkflowResolver implements ClaimWorkflowResolverContrac
         if ($driver === CollectionPaymentCompletionExecutionDriver::Key) {
             $amount = (int) data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.amount_minor');
             $currency = (string) data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.currency', 'PHP');
+            $shirt = is_array(data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.shirt_claim'));
             $formatted = ($currency === 'PHP' ? '₱' : $currency.' ').number_format($amount / 100, 2);
 
             return new ClaimWorkflowDescriptorData(
@@ -33,9 +34,9 @@ final class DefaultClaimWorkflowResolver implements ClaimWorkflowResolverContrac
                 requires_destination: false,
                 requires_amount: false,
                 title: $formatted.' payment received',
-                description: 'Tell us who this payment is for.',
-                confirmation_label: 'Save name',
-                confirmation_title: 'Review the name',
+                description: $shirt ? 'Tell us who this payment is for and choose their shirt.' : 'Tell us who this payment is for.',
+                confirmation_label: $shirt ? 'Save shirt details' : 'Save name',
+                confirmation_title: $shirt ? 'Review shirt details' : 'Review the name',
                 authentication_mode: ClaimAuthenticationMode::ClaimantHandoff,
                 required_claim_fields: ['mobile', 'name'],
                 skip_form_flow_splash: true,

@@ -26,6 +26,8 @@ use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\CampaignWorkflowPublication;
 use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
+use LBHurtado\XChange\Services\Commercial\PayCodeCommercialQuoteService;
 use LBHurtado\XChange\Services\Leads\LeadCampaignTemplateVersionId;
 use LBHurtado\XChange\Services\Settlement\CampaignWorkflowPublicationResolver;
 
@@ -36,6 +38,7 @@ final class CockpitCampaignEndpointController extends Controller
     public function store(
         StoreCampaignEndpointRequest $request,
         CreateLeadCampaign $createLeadCampaign,
+        PayCodeCommercialQuoteService $quotes,
     ): RedirectResponse {
         $owner = $request->user();
         $validated = $request->validated();
@@ -54,6 +57,19 @@ final class CockpitCampaignEndpointController extends Controller
             'entry_mode' => CampaignEntryMode::ReusablePaymentQr->value,
             'collection_amount_minor' => (int) round((float) $amount * 100),
         ];
+
+        if ($request->filled('shirt_colors')) {
+            if ($amount === null || ! config('x-change.campaigns.shirt_claim.enabled', false)) {
+                throw ValidationException::withMessages([
+                    'shirt_colors' => 'Shirt details require an enabled fixed-amount collection campaign.',
+                ]);
+            }
+
+            $shirt = CollectionShirtClaim::choices($validated['shirt_colors'], $validated['shirt_sizes'], $validated['shirt_default_color'] ?? null, $validated['shirt_default_size'] ?? null);
+            CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', '09170000000', ['shirt_claim' => $shirt]), $quotes);
+            CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', null, ['shirt_claim' => $shirt]), $quotes);
+            $collection['shirt_claim'] = $shirt;
+        }
 
         $campaign = $createLeadCampaign->handle($owner, $template, [
             ...$validated,
@@ -205,6 +221,8 @@ final class CockpitCampaignEndpointController extends Controller
             ->where('reference', $payment)
             ->whereHas('binding', fn ($binding) => $binding->where('endpoint_campaign_id', $endpoint->getKey()))
             ->firstOrFail();
+        abort_if(data_get($recognition->binding?->permitted_payment_rules, 'shirt_claim') !== null, 404);
+
         $data = $request->validate(['participant_name' => ['required', 'string', 'max:120']]);
 
         DB::table('x_change_campaign_payment_assignments')->upsert([
