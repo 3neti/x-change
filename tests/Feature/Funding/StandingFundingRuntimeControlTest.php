@@ -43,6 +43,48 @@ it('admits only one lease and makes an immediate rerun mutation free', function 
         ->and([StandingFundingSyncRun::query()->count(), StandingFundingAddressState::query()->count()])->toBe($counts);
 });
 
+it('reclaims an expired queued slot without letting the old job start', function () {
+    $account = runtimeStandingAddress();
+    $campaign = runtimeStandingAddress();
+    runtimeControl(StandingFundingRuntimeMode::Bounded)->update(['batch_limit' => 1]);
+    $admission = app(StandingFundingSyncAdmission::class);
+
+    $queued = $admission->admit($account, 'schedule');
+    expect($admission->admit($campaign, 'campaign_schedule')->reason)->toBe('backlog_ceiling');
+
+    $account->syncState()->sole()->update(['lease_expires_at' => now()->subSecond()]);
+
+    expect($admission->admit($account, 'schedule')->reason)->toBe('cooldown');
+    $replacement = $admission->admit($campaign, 'campaign_schedule');
+
+    expect($replacement->admitted)->toBeTrue()
+        ->and(StandingFundingSyncRun::query()->where('reference', $queued->runReference)->sole()->status->value)->toBe('stale')
+        ->and(app(StandingFundingSyncRuntime::class)->start(
+            $queued->runReference,
+            $queued->leaseToken,
+            $queued->generation,
+        ))->toBeFalse()
+        ->and(StandingFundingSyncRun::query()->where('status', 'queued')->count())->toBe(1);
+});
+
+it('keeps an expired running lease in the one-slot limit', function () {
+    $address = runtimeStandingAddress();
+    runtimeControl(StandingFundingRuntimeMode::Bounded)->update(['batch_limit' => 1]);
+    $admission = app(StandingFundingSyncAdmission::class);
+    $decision = $admission->admit($address, 'schedule');
+
+    expect(app(StandingFundingSyncRuntime::class)->start(
+        $decision->runReference,
+        $decision->leaseToken,
+        $decision->generation,
+    ))->toBeTrue();
+
+    $address->syncState()->sole()->update(['lease_expires_at' => now()->subSecond()]);
+
+    expect($admission->admit(runtimeStandingAddress(), 'campaign_schedule')->reason)->toBe('backlog_ceiling')
+        ->and(StandingFundingSyncRun::query()->sole()->status->value)->toBe('running');
+});
+
 it('rejects a duplicate delivery after the run has started', function () {
     $address = runtimeStandingAddress();
     runtimeControl(StandingFundingRuntimeMode::Scheduled);
