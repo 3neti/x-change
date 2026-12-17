@@ -11,6 +11,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Claim\ClaimSuccessPageController;
 use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use LBHurtado\XChange\Support\Claim\ClaimDestinationReceipt;
 use LBHurtado\XChange\Support\Claim\ClaimExperiencePayload;
 use LBHurtado\XChange\Support\Claim\CompiledClaimResultSession;
@@ -172,6 +173,28 @@ it('reveals the submitted destination only in the matching unexpired claim sessi
 
     expect($claim->refresh()->account_number_masked)->toBe('*******1987');
 });
+
+it('shows success copy for the details collected by a campaign claim', function (bool $shirtClaim, string $title, string $body): void {
+    $voucher = issueVoucher();
+    $metadata = $voucher->metadata;
+    data_set($metadata, 'instructions.execution.driver', CollectionPaymentCompletionExecutionDriver::Key);
+    if ($shirtClaim) {
+        data_set($metadata, 'instructions.metadata.custom.collection_payment.shirt_claim', [
+            'colors' => ['Blue'],
+            'sizes' => ['XL'],
+        ]);
+    }
+    $voucher->forceFill(['metadata' => $metadata, 'redeemed_at' => now()])->save();
+
+    $this->withoutMiddleware()->getJson(route('x-change.claim.success', ['code' => $voucher->code]))
+        ->assertOk()
+        ->assertJsonPath('success_presentation.state', 'claimed')
+        ->assertJsonPath('success_presentation.title', $title)
+        ->assertJsonPath('success_presentation.body', $body);
+})->with([
+    'shirt preferences' => [true, 'Details recorded', 'We saved the name and shirt preferences for this confirmed payment.'],
+    'name only' => [false, 'Name recorded', 'We saved the name for this confirmed payment.'],
+]);
 
 it('suppresses legacy rider payment instructions for an unlinked completion claim without asserting payment', function (): void {
     $voucher = issueVoucher(validVoucherInstructions(overrides: [

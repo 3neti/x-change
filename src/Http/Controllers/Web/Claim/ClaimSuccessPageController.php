@@ -347,12 +347,16 @@ class ClaimSuccessPageController
     {
         if ($voucher->redeemed_at !== null
             && data_get($voucher->metadata, 'instructions.execution.driver') === CollectionPaymentCompletionExecutionDriver::Key) {
+            $hasShirtPreferences = data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.shirt_claim') !== null;
+
             return [
                 'state' => 'claimed',
                 'suppress_legacy_rider' => true,
                 'intent' => 'campaign.collection-payment-completion.v1',
-                'title' => 'Name recorded',
-                'body' => 'We saved the name for this confirmed payment.',
+                'title' => $hasShirtPreferences ? 'Details recorded' : 'Name recorded',
+                'body' => $hasShirtPreferences
+                    ? 'We saved the name and shirt preferences for this confirmed payment.'
+                    : 'We saved the name for this confirmed payment.',
             ];
         }
 
