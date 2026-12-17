@@ -19,7 +19,7 @@ final class FundingQrMerchantProfileResolver
         private readonly MerchantDisplayNameRenderer $displayNames,
     ) {}
 
-    public function resolve(Model $owner): FundingQrMerchantData
+    public function resolve(Model $owner, ?string $qrDisplayName = null): FundingQrMerchantData
     {
         $merchant = $this->profiles->findOrCreateForUser($owner);
 
@@ -33,7 +33,7 @@ final class FundingQrMerchantProfileResolver
             $merchant,
             (string) config('x-change.product.name', 'X-Change'),
         );
-        $displayName = $this->boundedDisplayName(
+        $displayName = $qrDisplayName ?? $this->boundedDisplayName(
             $displayName,
             trim((string) $merchant->name),
         );

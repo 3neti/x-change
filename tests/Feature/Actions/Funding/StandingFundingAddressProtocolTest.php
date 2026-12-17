@@ -46,6 +46,7 @@ use LBHurtado\XChange\Models\CampaignPaymentEvidenceQuarantine;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\FundingSuspenseCase;
+use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingAddressBindingEffectiveTimeCorrection;
@@ -80,6 +81,7 @@ use LBHurtado\XChange\Exceptions\StandingFundingAddressConflict;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
 use LBHurtado\XChange\Models\StandingFundingSyncRun;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
+use LBHurtado\XChange\Services\Funding\FundingQrMerchantProfileResolver;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
@@ -238,10 +240,17 @@ it('provisions and binds one reusable campaign payment QR idempotently', functio
         'include_purpose' => true,
         'status' => 'active',
     ]);
-    $campaign = app(CreateLeadCampaign::class)->handle($owner, $template, [
+    $campaignInput = [
         'title' => 'Cubao to Lucena Personal Accident Plan',
-        'settings' => ['entry_mode' => CampaignEntryMode::ReusablePaymentQr->value],
-    ]);
+        'usage_key' => 'collection',
+        'pay_code_template_id' => $template->id,
+        'qr_merchant_name' => 'Hurtado Cousins',
+    ];
+    $route = route('x-change.cockpit.campaigns.endpoints.store');
+    $this->post($route, $campaignInput)->assertSessionHasErrors('qr_merchant_name');
+    $this->post($route, [...$campaignInput, 'collection_amount' => '50.00'])
+        ->assertRedirect()->assertSessionHasNoErrors();
+    $campaign = LeadCampaign::query()->where('title', $campaignInput['title'])->sole();
     $action = app(ProvisionCampaignPaymentQr::class);
     $rules = [
         'allowed_rails' => ['INSTAPAY'],
@@ -278,6 +287,9 @@ it('provisions and binds one reusable campaign payment QR idempotently', functio
         ->and($first->qrArtifact->embedded_amount)->toBeTrue()
         ->and(data_get($first->qrArtifact->display_snapshot_ciphertext, 'amount_minor'))->toBe(5_000)
         ->and($provider->requests)->toHaveCount(1)
+        ->and($campaign->merchant_display_name)->toBe('Hurtado Cousins')
+        ->and($provider->requests[0]->qrMerchant?->displayName)->toBe('Hurtado Cousins')
+        ->and(app(FundingQrMerchantProfileResolver::class)->resolve($owner)->displayName)->not->toBe('Hurtado Cousins')
         ->and($provider->requests[0]->accountReference)->toBe($expectedAccountReference)
         ->and($provider->requests[0]->purpose)->toBe(FundingAddressPurpose::Payment)
         ->and($provider->requests[0]->qrAmountMinor)->toBe(5_000)

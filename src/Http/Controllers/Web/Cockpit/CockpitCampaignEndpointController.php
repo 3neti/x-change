@@ -58,6 +58,10 @@ final class CockpitCampaignEndpointController extends Controller
             'collection_amount_minor' => (int) round((float) $amount * 100),
         ];
 
+        if ($request->filled('qr_merchant_name')) {
+            $collection['qr_merchant_name'] = $validated['qr_merchant_name'];
+        }
+
         if ($request->filled('shirt_colors')) {
             if ($amount === null || ! config('x-change.campaigns.shirt_claim.enabled', false)) {
                 throw ValidationException::withMessages([

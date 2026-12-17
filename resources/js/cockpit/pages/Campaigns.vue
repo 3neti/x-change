@@ -376,6 +376,7 @@ const endpointForm = useForm({
     pay_code_template_id: payCodeTemplates.value[0]?.id ?? null,
     endpoint_slug: '',
     collection_amount: '',
+    qr_merchant_name: '',
     shirt_colors: '',
     shirt_sizes: '',
     shirt_default_color: '',
@@ -622,6 +623,7 @@ function createEndpointCampaign(): void {
                 'description',
                 'endpoint_slug',
                 'collection_amount',
+                'qr_merchant_name',
                 'shirt_colors',
                 'shirt_sizes',
                 'shirt_default_color',
@@ -2207,19 +2209,27 @@ const updatedRelativeTime = (value: string | null): string =>
                             </span>
                         </label>
 
-                        <label
-                            class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200"
-                        >
-                            Fixed amount per payment (₱)
-                            <input
-                                v-model="endpointForm.collection_amount"
-                                type="number"
-                                min="0.01"
-                                step="0.01"
-                                class="rounded-lg border px-3 py-2"
-                            />
-                            <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
-                            <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                        <div class="grid gap-2">
+                            <label
+                                class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200"
+                            >
+                                Fixed amount per payment (₱)
+                                <input
+                                    v-model="endpointForm.collection_amount"
+                                    type="number"
+                                    min="0.01"
+                                    step="0.01"
+                                    class="rounded-lg border px-3 py-2"
+                                />
+                                <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
+                                <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                            </label>
+                            <label v-if="Number(endpointForm.collection_amount) > 0" class="grid gap-1">
+                                QR Ph merchant name (optional)
+                                <input v-model="endpointForm.qr_merchant_name" class="rounded-lg border px-2 py-1" />
+                                <span class="text-xs font-normal">Leave blank to use your account’s QR Ph name.</span>
+                                <span v-if="endpointForm.errors.qr_merchant_name" role="alert" class="text-xs text-red-600">{{ endpointForm.errors.qr_merchant_name }}</span>
+                            </label>
                             <template v-if="endpoint_campaign_form?.shirt_claim_enabled">
                                 <label class="grid gap-1">
                                     Shirt colors
@@ -2242,7 +2252,7 @@ const updatedRelativeTime = (value: string | null): string =>
                                     {{ endpointForm.errors.shirt_colors || endpointForm.errors.shirt_sizes || endpointForm.errors.shirt_default_color || endpointForm.errors.shirt_default_size }}
                                 </span>
                             </template>
-                        </label>
+                        </div>
 
                         <label class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200">
                             Endpoint slug
