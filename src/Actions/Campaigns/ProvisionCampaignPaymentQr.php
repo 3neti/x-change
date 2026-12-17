@@ -14,6 +14,8 @@ use LBHurtado\XChange\Enums\CampaignEntryMode;
 use LBHurtado\XChange\Enums\CampaignPaymentAmountMode;
 use LBHurtado\XChange\Enums\FundingRecognitionMode;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
+use LBHurtado\XChange\Services\Commercial\PayCodeCommercialQuoteService;
 use LBHurtado\XChange\Services\Funding\FundingQrMerchantProfileResolver;
 use LBHurtado\XChange\Services\Funding\StandingFundingDestinationResolver;
 use LBHurtado\XChange\Services\Funding\StandingFundingProfileResolver;
@@ -28,6 +30,7 @@ final readonly class ProvisionCampaignPaymentQr
         private FundingQrMerchantProfileResolver $merchantProfiles,
         private StandingFundingQrArtifactStore $qrArtifacts,
         private StandingFundingProfileResolver $profile,
+        private PayCodeCommercialQuoteService $quotes,
     ) {}
 
     /**
@@ -49,6 +52,13 @@ final readonly class ProvisionCampaignPaymentQr
             $availableFrom,
             $availableUntil,
         );
+        $shirt = data_get($campaign->settings, 'shirt_claim');
+        if ($shirt !== null) {
+            CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', '09170000000', ['shirt_claim' => $shirt]), $this->quotes);
+            CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', null, ['shirt_claim' => $shirt]), $this->quotes);
+            $permittedPaymentRules['shirt_claim'] = $shirt;
+        }
+
         $accountReference = implode(':', [
             'campaign',
             $campaign->reference,

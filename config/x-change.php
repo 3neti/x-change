@@ -743,6 +743,7 @@ return [
     ],
 
     'campaigns' => [
+        'shirt_claim' => ['enabled' => (bool) env('XCHANGE_CAMPAIGN_SHIRT_CLAIM_ENABLED', false)],
         'payment_monitoring' => [
             'scheduled_sync_enabled' => (bool) env(
                 'XCHANGE_CAMPAIGN_PAYMENT_SCHEDULED_SYNC_ENABLED',

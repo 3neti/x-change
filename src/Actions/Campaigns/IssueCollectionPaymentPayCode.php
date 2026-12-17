@@ -8,7 +8,8 @@ use Illuminate\Support\Facades\DB;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
-use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
+use LBHurtado\XChange\Services\Commercial\PayCodeCommercialQuoteService;
 use LBHurtado\XChange\Services\Settlement\CampaignWalletPayerMobile;
 use LBHurtado\XFeedback\Models\FeedbackDeliveryRecord;
 
@@ -17,6 +18,7 @@ final readonly class IssueCollectionPaymentPayCode
     public function __construct(
         private PayCodeIssuanceContract $issuance,
         private CampaignWalletPayerMobile $payerMobiles,
+        private PayCodeCommercialQuoteService $quotes,
     ) {}
 
     public function handle(CampaignPaymentRecognition $payment): ?Voucher
@@ -35,31 +37,18 @@ final readonly class IssueCollectionPaymentPayCode
             }
 
             $mobile = $this->payerMobiles->resolve($payment);
-            $validation = ['country' => 'PH'];
-            if ($mobile !== null) {
-                $validation['mobile'] = $mobile;
+            $shirt = data_get($payment->binding?->permitted_payment_rules, 'shirt_claim');
+            $instructions = CollectionShirtClaim::instructions($payment->currency, $mobile, [
+                'reference' => $payment->reference,
+                'amount_minor' => $payment->gross_amount_minor,
+                'currency' => $payment->currency,
+                ...($shirt === null ? [] : ['shirt_claim' => $shirt]),
+            ]);
+            if ($shirt !== null) {
+                CollectionShirtClaim::quote($instructions, $this->quotes);
             }
 
-            $issued = $this->issuance->issue($payment->ownerRecord(), [
-                'cash' => ['amount' => 0, 'currency' => $payment->currency, 'validation' => $validation],
-                'inputs' => ['fields' => $mobile === null ? ['name', 'otp'] : ['name']],
-                'count' => 1,
-                'prefix' => 'COLL',
-                'mask' => '********',
-                'voucher_type' => 'redeemable',
-                'execution' => [
-                    'schema' => 'voucher.execution.v1',
-                    'driver' => CollectionPaymentCompletionExecutionDriver::Key,
-                    'metadata' => ['post_redemption' => ['mode' => 'execution_only']],
-                ],
-                'metadata' => ['flow_type' => 'disbursable', 'custom' => [
-                    'collection_payment' => [
-                        'reference' => $payment->reference,
-                        'amount_minor' => $payment->gross_amount_minor,
-                        'currency' => $payment->currency,
-                    ],
-                ]],
-            ]);
+            $issued = $this->issuance->issue($payment->ownerRecord(), $instructions);
 
             $voucher = Voucher::query()->findOrFail($issued['voucher_id']);
             $link->insert(['recognition_id' => $payment->getKey(), 'voucher_id' => $voucher->getKey()]);

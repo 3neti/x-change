@@ -12,6 +12,7 @@ final class CampaignPaymentRuleKeys
         'maximum_amount_minor',
         'maximum_payments',
         'minimum_amount_minor',
+        'shirt_claim',
     ];
 
     /**

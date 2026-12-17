@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Claim;
 
+use Illuminate\Validation\Rule;
 use LBHurtado\Contact\Models\Contact;
 use LBHurtado\FormFlowManager\Data\FormFlowInstructionsData;
 use LBHurtado\FormFlowManager\Services\DriverService;
@@ -58,6 +59,7 @@ final class VoucherClaimFlowCompiler
         $instructionPayload = $this->prefillCampaignPayerName($voucher, $instructions->toArray());
         $instructionPayload = $this->prefillContactProfile($voucher, $authenticatedMobile, $instructionPayload);
         $instructionPayload = $this->prepareSettlementAttestation($voucher, $instructionPayload);
+        $instructionPayload = $this->prepareShirtDetails($voucher, $instructionPayload);
         $instructionPayload = $this->prepareDocuments($voucher, $instructionPayload);
 
         return new CompiledVoucherClaimFlowData(
@@ -89,6 +91,43 @@ final class VoucherClaimFlowCompiler
             'required' => true,
             'priority' => 100,
         ];
+
+        return $payload;
+    }
+
+    private function prepareShirtDetails(Voucher $voucher, array $payload): array
+    {
+        $shirt = data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.shirt_claim');
+        if (! is_array($shirt)) {
+            return $payload;
+        }
+
+        foreach ($payload['steps'] as &$step) {
+            if (data_get($step, 'config.step_name') !== 'bio_fields') {
+                continue;
+            }
+
+            $step['config']['title'] = 'Shirt details';
+            $step['config']['description'] = 'Choose the color and size for this payment.';
+            foreach (['Color' => $shirt['colors'], 'Size' => $shirt['sizes']] as $label => $options) {
+                $step['config']['fields'][] = [
+                    'name' => strtolower($label),
+                    'label' => $label,
+                    'type' => 'select',
+                    'required' => true,
+                    'options' => $options,
+                    'validation' => [(string) Rule::in($options)],
+                    'default' => $shirt['default_'.strtolower($label)] ?? '',
+                ];
+            }
+            $step['config']['fields'][] = [
+                'name' => 'remarks',
+                'label' => 'Remarks (optional)',
+                'type' => 'textarea',
+                'required' => false,
+                'validation' => ['nullable', 'string', 'max:500'],
+            ];
+        }
 
         return $payload;
     }

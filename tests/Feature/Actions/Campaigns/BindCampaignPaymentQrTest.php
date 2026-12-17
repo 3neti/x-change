@@ -105,6 +105,7 @@ use LBHurtado\XChange\Models\ProvisionalCoverage;
 use LBHurtado\XChange\Models\SettledPaymentProcess;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingQrArtifact;
+use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
 use LBHurtado\XChange\Services\Claim\ClaimExperienceCompiler;
 use LBHurtado\XChange\Services\Claim\CoverageCompletionSuccessPresentation;
 use LBHurtado\XChange\Services\Claim\VoucherClaimFlowCompiler;
@@ -112,6 +113,7 @@ use LBHurtado\XChange\Services\Cockpit\CampaignPaymentEvidenceAttentionReadModel
 use LBHurtado\XChange\Services\Cockpit\CampaignPaymentProgressReadModel;
 use LBHurtado\XChange\Services\Cockpit\CampaignPolicyLifecycleReadModel;
 use LBHurtado\XChange\Services\Cockpit\CampaignPolicyLifecycleStageResolver;
+use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\DefaultRedemptionFlowPreparationService;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
@@ -1869,10 +1871,22 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('sends separate SMS claim links for two payments from the same mobile and shows both names in Cockpit', function (): void {
+it('sends separate SMS claim links for two payments from the same mobile and shows both names in Cockpit', function (bool $shirtClaims): void {
     Queue::fake();
     config()->set('x-change.payment_feedback.sms.enabled', true);
     config()->set('x-change.payment_feedback.sms.flows.campaign_qr_ph', true);
+
+    if ($shirtClaims) {
+        config()->set('x-change.campaigns.shirt_claim.enabled', true);
+        foreach (CollectionShirtClaim::TARIFFS as $key => $price) {
+            $catalog = config('x-commerce.catalogs.pay_code');
+            $catalog['items'][$key] = ['label' => $key, 'unit_price_minor' => $price, 'category' => 'input_fields'];
+            config()->set('x-commerce.catalogs.pay_code', $catalog);
+        }
+        config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
+        config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
+        app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:shirt-test');
+    }
 
     $owner = campaignPaymentQrOwner();
     $template = campaignPaymentQrCampaign($owner, CampaignEntryMode::PayCodeOnOpen)->payCodeTemplate;
@@ -1881,6 +1895,12 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
         'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
         'pay_code_template_id' => $template->id,
         'collection_amount' => '10.00',
+        ...($shirtClaims ? [
+            'shirt_colors' => 'Red, Blue',
+            'shirt_sizes' => 'M, XL',
+            'shirt_default_color' => 'Blue',
+            'shirt_default_size' => 'XL',
+        ] : []),
     ])->assertRedirect()->assertSessionHasNoErrors();
     $campaign = LeadCampaign::query()->where('title', 'T-shirt collection')->sole();
     expect($campaign->settings['collection_amount_minor'])->toBe(1000);
@@ -1892,6 +1912,7 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
         artifact: $artifact,
         amountMode: CampaignPaymentAmountMode::Fixed,
         fixedAmountMinor: 1000,
+        permittedPaymentRules: $shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : [],
     );
     Event::fake([CampaignPaymentRecognized::class]);
     $recognizer = app(RecognizeQualifyingCampaignPayment::class);
@@ -1915,7 +1936,8 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
     }
     $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
     expect($messages)->toHaveCount(2);
-    $links = $messages->map(fn ($sms): string => str($sms->message)->after('Enter the name for this payment: ')->trim()->toString());
+    $prompt = $shirtClaims ? 'Enter the name and shirt details for this payment: ' : 'Enter the name for this payment: ';
+    $links = $messages->map(fn ($sms): string => str($sms->message)->after($prompt)->trim()->toString());
     expect($links[0])->not->toBe($links[1]);
     $before = campaignPaymentFinancialCounts();
     foreach (['Cousin One', 'Cousin Two'] as $index => $name) {
@@ -1924,33 +1946,58 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
         expect((float) $voucher->instructions->cash->amount)->toBe(0.0);
         $form = app(VoucherClaimFlowCompiler::class)->compile($voucher)->instructions->toArray();
         expect($form['metadata']['claim_workflow']['title'])->toBe('₱10.00 payment received')
-            ->and($form['metadata']['claim_workflow']['confirmation_label'])->toBe('Save name');
+            ->and($form['metadata']['claim_workflow']['confirmation_label'])->toBe($shirtClaims ? 'Save shirt details' : 'Save name');
         $forms = collect($form['steps'])->where('handler', 'form')->keyBy('config.step_name');
         foreach (['wallet_info', 'bio_fields'] as $stepName) {
             expect(data_get($forms[$stepName], 'config.claim_workflow.confirmation_label'))->toBe('Continue');
         }
         $bio = collect($form['steps'])->first(fn ($step) => data_get($step, 'config.step_name') === 'bio_fields');
         expect(collect($bio['config']['fields'])->firstWhere('name', 'full_name')['label'])->toBe('Who is this payment for?');
+        $choices = [];
+        if ($shirtClaims) {
+            $fields = collect($bio['config']['fields'])->keyBy('name');
+            expect($fields['color'])->toMatchArray(['default' => 'Blue', 'options' => ['Red', 'Blue'], 'required' => true])
+                ->and($fields['size'])->toMatchArray(['default' => 'XL', 'options' => ['M', 'XL'], 'required' => true])
+                ->and($fields['remarks'])->toMatchArray(['required' => false]);
+            $step = FormFlowStepData::from($bio);
+            $handler = app(FormHandler::class);
+            expect(fn () => $handler->validateStep($step, ['full_name' => $name, 'color' => 'Green', 'size' => 'XL']))
+                ->toThrow(ValidationException::class);
+            expect(fn () => $handler->validateStep($step, ['full_name' => $name, 'color' => 'Blue']))
+                ->toThrow(ValidationException::class);
+            $choices = $index === 0
+                ? ['color' => 'Blue', 'size' => 'XL', 'remarks' => 'Please fold']
+                : ['color' => 'Red', 'size' => 'M'];
+        }
         $collected = app(FormFlowClaimPayloadNormalizer::class)->normalize([
             'wallet_info' => ['mobile' => '09173011987'],
-            'bio_fields' => ['full_name' => $name],
+            'bio_fields' => ['full_name' => $name, ...$choices],
         ]);
         $preparedClaim = new PreparedCompiledClaimData($voucher->code, $voucher->getKey(), $collected['inputs']);
         expect(app(SubmitCompiledFormClaim::class)->handle($voucher, $preparedClaim)->claimed)->toBeTrue();
         expect($voucher->refresh()->redeemed_at)->not->toBeNull();
     }
     expect(campaignPaymentFinancialCounts())->toBe($before);
+    if ($shirtClaims) {
+        $answers = DB::table('x_change_campaign_payment_assignments')->orderBy('recognition_id')->pluck('shirt_answers')
+            ->map(fn (string $ciphertext): array => decrypt($ciphertext))->all();
+        expect($answers)->toBe([
+            ['color' => 'Blue', 'size' => 'XL', 'remarks' => 'Please fold'],
+            ['color' => 'Red', 'size' => 'M', 'remarks' => ''],
+        ]);
+    }
     $recognizer->handle($binding, $first);
     $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
         ->assertOk()->assertJson(fn (AssertableJson $json) => $json
-        ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign): bool {
+        ->where('props.endpoint_campaigns', function ($campaigns) use ($campaign, $shirtClaims): bool {
             $row = collect($campaigns)->firstWhere('reference', $campaign->reference);
 
             return array_column($row['collection_payments'], 'participant_name') === ['Cousin One', 'Cousin Two']
-                && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000];
+                && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000]
+                && (! $shirtClaims || array_column(array_column($row['collection_payments'], 'shirt_answers'), 'size') === ['XL', 'M']);
         })->etc());
-});
+})->with(['name only' => false, 'shirt choices' => true]);
 
 it('keeps an in-flight legacy collection link usable during a replay', function (): void {
     Queue::fake();

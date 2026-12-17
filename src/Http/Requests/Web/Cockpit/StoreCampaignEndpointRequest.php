@@ -24,6 +24,10 @@ class StoreCampaignEndpointRequest extends FormRequest
 
         return [
             'collection_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999'],
+            'shirt_colors' => ['nullable', 'required_with:shirt_sizes,shirt_default_color,shirt_default_size', 'string', 'max:480'],
+            'shirt_default_color' => ['nullable', 'string', 'max:40'],
+            'shirt_default_size' => ['nullable', 'string', 'max:40'],
+            'shirt_sizes' => ['nullable', 'required_with:shirt_colors', 'string', 'max:480'],
             'title' => ['required', 'string', 'max:120'],
             'description' => ['nullable', 'string', 'max:240'],
             'usage_key' => ['required', 'string', Rule::in($usageKeys)],

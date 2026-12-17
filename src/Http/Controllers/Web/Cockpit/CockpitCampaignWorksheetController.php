@@ -88,6 +88,7 @@ class CockpitCampaignWorksheetController extends Controller
             'endpoint_campaign_form' => [
                 'action_url' => route('x-change.cockpit.campaigns.endpoints.store'),
                 'default_timezone' => config('app.timezone', 'UTC'),
+                'shirt_claim_enabled' => (bool) config('x-change.campaigns.shirt_claim.enabled', false),
             ],
         ]);
     }
@@ -319,7 +320,7 @@ class CockpitCampaignWorksheetController extends Controller
             ->leftJoin('x_change_campaign_payment_assignments as assignment', 'assignment.recognition_id', '=', 'payment.id')
             ->where('payment.campaign_payment_qr_binding_id', $binding->getKey())
             ->orderBy('payment.id')
-            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name', 'completion.claimed_at', 'voucher.code as pay_code']);
+            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name', 'assignment.shirt_answers', 'completion.claimed_at', 'voucher.code as pay_code']);
         $smsStatuses = FeedbackDeliveryRecord::query()
             ->where('channel', 'sms')
             ->whereIn('correlation_id', $payments->map(fn (object $payment): string => 'collection-payment-claim:'.$payment->reference))
@@ -329,6 +330,8 @@ class CockpitCampaignWorksheetController extends Controller
             'reference' => $payment->reference,
             'amount_minor' => (int) $payment->gross_amount_minor,
             'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
+            'shirt_claim' => is_array(data_get($binding->permitted_payment_rules, 'shirt_claim')),
+            'shirt_answers' => $payment->shirt_answers === null ? null : decrypt($payment->shirt_answers),
             'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
             'pay_code' => $payment->pay_code,
             'pay_code_url' => $payment->pay_code === null ? null : route('x-change.cockpit.pay-codes.show', ['code' => $payment->pay_code]),

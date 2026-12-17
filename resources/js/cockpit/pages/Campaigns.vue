@@ -125,6 +125,8 @@ type EndpointCampaign = {
         amount_minor: number;
         recognized_at: string;
         participant_name: string | null;
+        shirt_claim?: boolean;
+        shirt_answers?: { color: string; size: string; remarks: string } | null;
         pay_code?: string | null;
         pay_code_url?: string | null;
         claimed?: boolean;
@@ -196,6 +198,7 @@ type CampaignsPageProps = CockpitHeaderPageProps & {
     endpoint_campaign_form?: {
         action_url: string;
         default_timezone: string;
+        shirt_claim_enabled?: boolean;
     };
 };
 
@@ -373,6 +376,10 @@ const endpointForm = useForm({
     pay_code_template_id: payCodeTemplates.value[0]?.id ?? null,
     endpoint_slug: '',
     collection_amount: '',
+    shirt_colors: '',
+    shirt_sizes: '',
+    shirt_default_color: '',
+    shirt_default_size: '',
     starts_limit: null as number | null,
     budget_cap_minor: null as number | null,
     starts_at: '',
@@ -615,6 +622,10 @@ function createEndpointCampaign(): void {
                 'description',
                 'endpoint_slug',
                 'collection_amount',
+                'shirt_colors',
+                'shirt_sizes',
+                'shirt_default_color',
+                'shirt_default_size',
                 'starts_limit',
                 'budget_cap_minor',
                 'starts_at',
@@ -1753,12 +1764,20 @@ const updatedRelativeTime = (value: string | null): string =>
                                         >
                                             <span>Paid · {{ campaignMoney(payment.amount_minor, 'PHP') }} · {{ updatedRelativeTime(payment.recognized_at) }} · {{ payment.reference }}</span>
                                             <Link v-if="payment.pay_code_url" :href="payment.pay_code_url">
-                                                {{ payment.pay_code }} · {{ payment.claimed ? 'Claimed' : 'Name pending' }}
+                                                {{ payment.pay_code }} · {{ payment.claimed ? 'Claimed' : payment.shirt_claim ? 'Shirt details pending' : 'Name pending' }}
                                             </Link>
                                             <span v-if="payment.pay_code">
                                                 SMS {{ payment.sms_status ? display(payment.sms_status).toLowerCase() : 'not sent' }}
                                             </span>
-                                            <label class="grid gap-1">
+                                            <dl v-if="payment.shirt_claim && payment.shirt_answers" class="flex flex-wrap gap-3">
+                                                <div><dt>Name</dt><dd>{{ payment.participant_name }}</dd></div>
+                                                <div><dt>Color</dt><dd>{{ payment.shirt_answers.color }}</dd></div>
+                                                <div><dt>Size</dt><dd>{{ payment.shirt_answers.size }}</dd></div>
+                                                <div v-if="payment.shirt_answers.remarks">
+                                                    <dt>Remarks</dt><dd>{{ payment.shirt_answers.remarks }}</dd>
+                                                </div>
+                                            </dl>
+                                            <label v-if="!payment.shirt_claim" class="grid gap-1">
                                                 Name
                                                 <input
                                                     name="participant_name"
@@ -1768,7 +1787,7 @@ const updatedRelativeTime = (value: string | null): string =>
                                                     class="rounded-lg border px-2 py-1"
                                                 />
                                             </label>
-                                            <button type="submit" :disabled="paymentAssignment.processing" class="rounded-lg border px-2 py-1">
+                                            <button v-if="!payment.shirt_claim" type="submit" :disabled="paymentAssignment.processing" class="rounded-lg border px-2 py-1">
                                                 Save name
                                             </button>
                                         </form>
@@ -2201,6 +2220,28 @@ const updatedRelativeTime = (value: string | null): string =>
                             />
                             <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
                             <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                            <template v-if="endpoint_campaign_form?.shirt_claim_enabled">
+                                <label class="grid gap-1">
+                                    Shirt colors
+                                    <input v-model="endpointForm.shirt_colors" placeholder="White, Navy" class="rounded-lg border px-2 py-1" />
+                                </label>
+                                <label class="grid gap-1">
+                                    Shirt sizes
+                                    <input v-model="endpointForm.shirt_sizes" placeholder="S, M, L, XL" class="rounded-lg border px-2 py-1" />
+                                </label>
+                                <label class="grid gap-1">
+                                    Default shirt color (optional)
+                                    <input v-model="endpointForm.shirt_default_color" placeholder="Blue" class="rounded-lg border px-2 py-1" />
+                                </label>
+                                <label class="grid gap-1">
+                                    Default shirt size (optional)
+                                    <input v-model="endpointForm.shirt_default_size" placeholder="XL" class="rounded-lg border px-2 py-1" />
+                                </label>
+                                <p>Use comma-separated choices. Defaults must be in the matching list. Leave all preferences blank for a name-only claim.</p>
+                                <span v-if="endpointForm.errors.shirt_colors || endpointForm.errors.shirt_sizes || endpointForm.errors.shirt_default_color || endpointForm.errors.shirt_default_size" role="alert" class="text-xs text-red-600">
+                                    {{ endpointForm.errors.shirt_colors || endpointForm.errors.shirt_sizes || endpointForm.errors.shirt_default_color || endpointForm.errors.shirt_default_size }}
+                                </span>
+                            </template>
                         </label>
 
                         <label class="grid gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200">
