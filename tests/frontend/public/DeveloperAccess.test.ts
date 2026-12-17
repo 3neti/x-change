@@ -40,3 +40,21 @@ it('copies an issuance example with the required business reference', async () =
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('external_reference'));
   expect(wrapper.text()).toContain('Copied');
 });
+
+
+it('lists payment attempts and future operations from the specification and presents the POS guide', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ paths: {
+    '/pay-codes/{code}/payment-attempts': { post: { summary: 'Create payment QR', security: [{ partnerOAuth: ['pay-codes:pay'] }] }, parameters: [] },
+    '/pay-codes/{code}/payment-attempts/{reference}': { get: { summary: 'Read attempt status', security: [{ partnerOAuth: ['pay-codes:read'] }] } },
+    '/future-operation': { get: { summary: 'Future operation' } },
+  } }) }));
+  const wrapper = mount(DeveloperAccess, { props: { access_contact: null, spec_url: '/api/partner/openapi.json', partner_enabled: true, mcp_enabled: false, public_mcp_enabled: false }, global: { stubs: { Head: true } } });
+  await flushPromises();
+  expect(wrapper.text()).toContain('Create payment QR');
+  expect(wrapper.text()).toContain('Read attempt status');
+  expect(wrapper.text()).toContain('Future operation');
+  expect(wrapper.text()).not.toContain('PARAMETERS');
+  expect(wrapper.text()).toContain('payment.collected');
+  expect(wrapper.text()).toContain('do not force a bank check');
+  expect(wrapper.find('a[href*="GETTING_STARTED.md"]').exists()).toBe(true);
+});
