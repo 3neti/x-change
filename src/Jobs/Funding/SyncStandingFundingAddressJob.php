@@ -15,6 +15,7 @@ use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Queue\Concerns\ProviderVerificationRetryPolicy;
+use LBHurtado\XChange\Queue\Middleware\ObserveStandingFundingPickup;
 use LBHurtado\XChange\Queue\Middleware\ProviderVerificationRateLimit;
 use LBHurtado\XChange\Services\Funding\StandingFundingSyncRuntime;
 use Throwable;
@@ -57,6 +58,7 @@ final class SyncStandingFundingAddressJob implements ShouldQueue
     public function middleware(): array
     {
         return [
+            new ObserveStandingFundingPickup,
             new ProviderVerificationRateLimit('x-change-provider-verification'),
         ];
     }

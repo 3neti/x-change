@@ -12,7 +12,9 @@ use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Services\Campaigns\CampaignPaymentMonitoringEligibility;
+use LBHurtado\XChange\Services\Funding\StandingFundingScheduleReport;
 use LBHurtado\XChange\Services\Funding\StandingFundingSyncAdmission;
+use LBHurtado\XChange\Services\Funding\StandingFundingSyncDispatch;
 
 final class SyncCampaignPaymentAddressesCommand extends Command
 {
@@ -25,6 +27,7 @@ final class SyncCampaignPaymentAddressesCommand extends Command
     public function handle(
         StandingFundingSyncAdmission $admission,
         CampaignPaymentMonitoringEligibility $eligibility,
+        StandingFundingSyncDispatch $dispatch,
     ): int {
         $provider = strtolower(trim((string) $this->option('provider')));
 
@@ -34,9 +37,12 @@ final class SyncCampaignPaymentAddressesCommand extends Command
             return self::INVALID;
         }
 
+        $report = new StandingFundingScheduleReport($provider, 'campaign_schedule');
         if (! (bool) config('x-change.campaigns.payment_monitoring.scheduled_sync_enabled', false)
             || ! (bool) config('x-change.funding.standing_addresses.enabled', false)
             || ! (bool) config("x-change.funding.providers.{$provider}.enabled", false)) {
+            $report->skip('runtime_disabled');
+            $report->record();
             $this->components->info("Campaign payment synchronization for [{$provider}] is disabled.");
 
             return self::SUCCESS;
@@ -52,52 +58,76 @@ final class SyncCampaignPaymentAddressesCommand extends Command
             (int) config('x-change.campaigns.payment_monitoring.scheduled_minimum_interval_seconds', 60),
         );
         $dueBefore = now()->subSeconds($minimumIntervalSeconds);
-        $queued = 0;
-
-        StandingFundingAddress::query()
+        $candidates = StandingFundingAddress::query()
             ->with(['campaignPaymentQrBinding.campaign', 'campaignPaymentQrBinding.monitoringControl'])
             ->where('provider_code', $provider)
             ->where('purpose', FundingAddressPurpose::Payment)
             ->where('status', FundingAddressStatus::Active)
-            ->where(function (Builder $query) use ($dueBefore): void {
-                $query->whereNull('last_checked_at')->orWhere('last_checked_at', '<=', $dueBefore);
-            })
-            ->whereHas('campaignPaymentQrBinding.monitoringControl', function (Builder $query): void {
-                $query->where('mode', CampaignPaymentMonitoringMode::Live);
-            })
-            ->whereHas('campaignPaymentQrBinding.campaign', function (Builder $query): void {
-                $query->where('status', 'active');
-            })
+            ->whereHas('campaignPaymentQrBinding');
+        $live = (clone $candidates)->whereHas('campaignPaymentQrBinding.monitoringControl', function (Builder $query): void {
+            $query->where('mode', CampaignPaymentMonitoringMode::Live);
+        });
+        $due = (clone $live)->where(function (Builder $query) use ($dueBefore): void {
+            $query->whereNull('last_checked_at')->orWhere('last_checked_at', '<=', $dueBefore);
+        });
+        $report->observeDue($due, $minimumIntervalSeconds);
+        $report->skip('campaign_not_live', (clone $candidates)->count() - (clone $live)->count());
+        $report->skip('not_due', (clone $live)->count() - $report->due);
+        $examinedSkips = 0;
+        $due->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END')
             ->oldest('last_checked_at')
+            ->orderByRaw('COALESCE(activated_at, created_at)')
             ->oldest('id')
             ->lazy()
-            ->each(function (StandingFundingAddress $address) use ($admission, $eligibility, $provider, $limit, &$queued): bool {
+            ->each(function (StandingFundingAddress $address) use ($admission, $eligibility, $dispatch, $provider, $limit, $report, &$examinedSkips, $dueBefore): bool {
                 $binding = $address->campaignPaymentQrBinding;
 
-                if ($binding === null || ! $eligibility->isEligible($binding)) {
+                $reason = $binding === null ? 'binding_missing' : $eligibility->reason($binding);
+                if ($reason !== null) {
+                    $examinedSkips++;
+                    $report->skip($reason, addressId: (int) $address->getKey());
+
                     return true;
                 }
 
-                $decision = $admission->admit($address, 'campaign_schedule');
+                $decision = $admission->admit($address, 'campaign_schedule', dueBefore: $dueBefore);
 
                 if (! $decision->admitted) {
-                    return ! in_array($decision->reason, ['runtime_disabled', 'backlog_ceiling'], true);
+                    $examinedSkips++;
+                    $report->skip($decision->reason, addressId: (int) $address->getKey());
+
+                    if (in_array($decision->reason, ['runtime_disabled', 'backlog_ceiling'], true)) {
+                        $report->skip('not_examined', max(0, $report->due - $report->admitted - $examinedSkips));
+
+                        return false;
+                    }
+
+                    return true;
                 }
 
-                SyncStandingFundingAddressJob::dispatch(
+                $report->admitted++;
+                if ($dispatch->handle(new SyncStandingFundingAddressJob(
                     standingFundingAddressId: (int) $address->getKey(),
                     providerCode: $provider,
                     trigger: 'campaign_schedule',
                     runtimeGeneration: $decision->generation,
                     runReference: $decision->runReference,
                     leaseToken: $decision->leaseToken,
-                );
-                $queued++;
+                ))) {
+                    $report->queued++;
+                } else {
+                    $report->skip('queue_submission_uncertain', addressId: (int) $address->getKey());
+                }
 
-                return $queued < $limit;
+                if ($report->admitted >= $limit) {
+                    $report->skip('batch_limit', max(0, $report->due - $report->admitted - $examinedSkips));
+                }
+
+                return $report->admitted < $limit;
             });
 
-        $this->components->info("Queued {$queued} campaign payment synchronization check(s).");
+        $report->record();
+        $this->components->info("Queued {$report->queued} campaign payment synchronization check(s).");
 
         return self::SUCCESS;
     }

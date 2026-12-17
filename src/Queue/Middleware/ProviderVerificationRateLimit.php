@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Queue\Middleware;
 
 use Illuminate\Queue\Middleware\RateLimited;
+use Illuminate\Support\Facades\Log;
 use LBHurtado\XChange\Enums\PaymentVerificationTrigger;
 use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
+use LBHurtado\XChange\Jobs\Funding\SyncStandingFundingAddressJob;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 
 class ProviderVerificationRateLimit extends RateLimited
@@ -27,6 +29,14 @@ class ProviderVerificationRateLimit extends RateLimited
         $result = app(ProviderVerificationBudget::class)->acquire($provider, $priority);
         if (! $result['allowed']) {
             $this->deferredReason = $result['reason'];
+            if ($job instanceof SyncStandingFundingAddressJob && $job->runReference !== null) {
+                Log::info('standing_funding.worker_deferred', [
+                    'run_reference' => $job->runReference,
+                    'attempt' => $job->attempts(),
+                    'reason' => $result['reason'],
+                    'retry_after_seconds' => $result['retry_after'],
+                ]);
+            }
 
             return $job->release($result['retry_after']);
         }

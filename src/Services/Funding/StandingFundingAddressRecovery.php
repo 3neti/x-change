@@ -6,8 +6,10 @@ namespace LBHurtado\XChange\Services\Funding;
 
 use Illuminate\Support\Facades\DB;
 use LBHurtado\XChange\Enums\StandingFundingAddressSyncStatus;
+use LBHurtado\XChange\Enums\StandingFundingSyncRunStatus;
 use LBHurtado\XChange\Models\StandingFundingAddressState;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
+use LBHurtado\XChange\Models\StandingFundingSyncRun;
 
 final readonly class StandingFundingAddressRecovery
 {
@@ -35,6 +37,17 @@ final readonly class StandingFundingAddressRecovery
             if ($action === 'reconcile-ambiguous' && $state->status !== StandingFundingAddressSyncStatus::Ambiguous) {
                 throw new \LogicException('The address is not awaiting ambiguous-outcome reconciliation.');
             }
+            if ($action === 'release-stale-lease' && $state->lease_token !== null) {
+                StandingFundingSyncRun::query()
+                    ->where('standing_funding_address_id', $addressId)
+                    ->where('lease_token', $state->lease_token)
+                    ->where('status', StandingFundingSyncRunStatus::Queued)
+                    ->update([
+                        'status' => StandingFundingSyncRunStatus::Stale,
+                        'finished_at' => now()->utc()->format('Y-m-d H:i:s.u'),
+                    ]);
+            }
+
             $state->forceFill(match ($action) {
                 'quarantine' => ['status' => StandingFundingAddressSyncStatus::Quarantined, 'quarantined_at' => now(), 'quarantine_reason' => $reason, 'lease_token' => null, 'lease_expires_at' => null],
                 default => ['status' => StandingFundingAddressSyncStatus::Idle, 'lease_token' => null, 'lease_expires_at' => null, 'next_eligible_at' => null, 'ambiguous_at' => null, 'quarantined_at' => null, 'quarantine_reason' => null],
@@ -49,6 +62,6 @@ final readonly class StandingFundingAddressRecovery
             ]);
 
             return $state->refresh();
-        });
+        }, 3);
     }
 }
