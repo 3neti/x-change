@@ -255,10 +255,13 @@ final readonly class DeliverAndJournalFeedback
             return;
         }
 
+        $useTxtcmdr = data_get($record->meta, 'receipt_meta.delivery_result.transport') === 'txtcmdr';
+
         DeliverQueuedFeedbackSmsJob::dispatch(
             deliveryId: $record->delivery_id,
             message: $this->content->text($intent, 'sms'),
-            sender: (string) config('x-feedback.transports.sms.sender', 'XCHANGE'),
+            sender: $useTxtcmdr ? 'cashless' : (string) config('x-feedback.transports.sms.sender', 'XCHANGE'),
+            transport: $useTxtcmdr ? 'txtcmdr' : 'engagespark',
         )->afterCommit();
     }
 

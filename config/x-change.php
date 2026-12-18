@@ -210,6 +210,12 @@ return [
         'database' => env('XCHANGE_RECOVERY_SIMULATION_DATABASE'),
     ],
     'payment_feedback' => [
+        'campaign_claim_txtcmdr' => [
+            'enabled' => env('XCHANGE_CAMPAIGN_CLAIM_TXTCMDR_ENABLED', false),
+            'base_url' => env('TXTCMDR_API_URL'),
+            'client_id' => env('TXTCMDR_PARTNER_CLIENT_ID'),
+            'client_secret' => env('TXTCMDR_PARTNER_CLIENT_SECRET'),
+        ],
         'pipes' => [
             AssociateSettledPayerContact::class,
             QueueSettledPaymentSms::class,

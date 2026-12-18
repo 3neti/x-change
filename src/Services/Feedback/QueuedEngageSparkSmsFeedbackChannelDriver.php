@@ -21,19 +21,22 @@ final class QueuedEngageSparkSmsFeedbackChannelDriver implements FeedbackChannel
         FeedbackRecipientData $recipient,
         FeedbackChannelData $channel,
     ): FeedbackDeliveryData {
+        $useTxtcmdr = $intent->key === 'campaign.collection.claim'
+            && config('x-change.payment_feedback.campaign_claim_txtcmdr.enabled', false);
+
         return $this->queuedBaselineDelivery(
             driver: 'sms',
             intent: $intent,
             recipient: $recipient,
             channel: $channel,
             result: [
-                'transport' => 'engagespark',
+                'transport' => $useTxtcmdr ? 'txtcmdr' : 'engagespark',
                 'provider_status' => 'QUEUED',
                 'queue' => (string) config(
                     'x-change.redemption.feedback.queue',
                     'x-change-feedback',
                 ),
-                'sender' => (string) (
+                'sender' => $useTxtcmdr ? 'cashless' : (string) (
                     $channel->options['sender']
                     ?? config('x-feedback.transports.sms.sender', 'XCHANGE')
                 ),
