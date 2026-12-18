@@ -33,11 +33,15 @@ final class DeliverQueuedFeedbackSmsJob implements ShouldBeEncrypted, ShouldBeUn
     /** @var list<int> */
     public array $backoff = [10, 60];
 
+    public string $transport = 'engagespark';
+
     public function __construct(
         public readonly string $deliveryId,
         public readonly string $message,
         public readonly string $sender,
+        string $transport = 'engagespark',
     ) {
+        $this->transport = $transport;
         $this->onQueue((string) config(
             'x-change.redemption.feedback.queue',
             'x-change-feedback',
@@ -55,6 +59,7 @@ final class DeliverQueuedFeedbackSmsJob implements ShouldBeEncrypted, ShouldBeUn
             deliveryId: $this->deliveryId,
             message: $this->message,
             sender: $this->sender,
+            transport: $this->transport,
         );
     }
 
@@ -64,6 +69,7 @@ final class DeliverQueuedFeedbackSmsJob implements ShouldBeEncrypted, ShouldBeUn
             app(CompleteQueuedFeedbackSmsDelivery::class)->fail(
                 deliveryId: $this->deliveryId,
                 exception: $exception,
+                transport: $this->transport,
             );
         } catch (Throwable $recordingException) {
             report($recordingException);

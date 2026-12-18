@@ -9,6 +9,7 @@ use LBHurtado\EngageSpark\Classes\SendHttpApiParams;
 use LBHurtado\EngageSpark\Classes\ServiceMode;
 use LBHurtado\EngageSpark\EngageSpark;
 use LBHurtado\XChange\Contracts\FeedbackDeliveryJournalWriterContract;
+use LBHurtado\XChange\Services\Feedback\TxtcmdrCampaignClaimSms;
 use LBHurtado\XFeedback\Contracts\FeedbackDeliveryAttemptRecorderContract;
 use LBHurtado\XFeedback\Data\FeedbackDeliveryAttemptData;
 use LBHurtado\XFeedback\Data\FeedbackDeliveryData;
@@ -27,12 +28,14 @@ final readonly class CompleteQueuedFeedbackSmsDelivery
         private FeedbackDeliveryAttemptRecorderContract $recorder,
         private FeedbackDeliveryJournalWriterContract $journal,
         private PaymentSmsDailyBudget $paymentSmsBudget,
+        private TxtcmdrCampaignClaimSms $txtcmdr,
     ) {}
 
     public function handle(
         string $deliveryId,
         string $message,
         string $sender,
+        string $transport = 'engagespark',
     ): FeedbackDeliveryRecordData {
         $record = $this->record($deliveryId);
 
@@ -51,6 +54,20 @@ final readonly class CompleteQueuedFeedbackSmsDelivery
                 providerStatus: 'DAILY_CAP_REACHED',
                 providerPayload: ['accepted' => false],
                 meta: ['reason' => 'payment_sms_daily_cap'],
+            );
+        }
+
+        if ($transport === 'txtcmdr') {
+            $reference = $this->txtcmdr->send($deliveryId, (string) $recipient->phone, $message, $sender);
+
+            return $this->recordOutcome(
+                record: $record,
+                recipient: $recipient,
+                status: FeedbackDeliveryData::StatusSent,
+                providerMessageId: $reference,
+                providerStatus: 'ACCEPTED',
+                providerPayload: ['accepted' => true],
+                meta: ['provider' => 'txtcmdr'],
             );
         }
 
@@ -87,7 +104,7 @@ final readonly class CompleteQueuedFeedbackSmsDelivery
         );
     }
 
-    public function fail(string $deliveryId, Throwable $exception): ?FeedbackDeliveryRecordData
+    public function fail(string $deliveryId, Throwable $exception, string $transport = 'engagespark'): ?FeedbackDeliveryRecordData
     {
         $record = FeedbackDeliveryRecord::query()
             ->where('delivery_id', $deliveryId)
@@ -109,6 +126,7 @@ final readonly class CompleteQueuedFeedbackSmsDelivery
             providerStatus: 'FAILED',
             providerPayload: ['accepted' => false],
             meta: [
+                'provider' => $transport,
                 'failure_class' => $exception::class,
                 'retryable' => false,
             ],

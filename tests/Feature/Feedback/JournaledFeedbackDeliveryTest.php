@@ -3,16 +3,20 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use LBHurtado\EngageSpark\Classes\ServiceMode;
 use LBHurtado\EngageSpark\EngageSpark;
 use LBHurtado\XChange\Actions\Feedback\CompleteQueuedFeedbackSmsDelivery;
+use LBHurtado\XChange\Actions\Feedback\DeliverAndJournalFeedback;
 use LBHurtado\XChange\Actions\Feedback\SendTestFeedback;
 use LBHurtado\XChange\Contracts\FeedbackDeliveryJournalWriterContract;
 use LBHurtado\XChange\Jobs\Feedback\DeliverQueuedFeedbackSmsJob;
 use LBHurtado\XChange\Services\Feedback\XJournalFeedbackDeliveryWriter;
+use LBHurtado\XFeedback\Data\FeedbackChannelData;
 use LBHurtado\XFeedback\Data\FeedbackDeliveryRecordData;
 use LBHurtado\XFeedback\Data\FeedbackIntentData;
+use LBHurtado\XFeedback\Data\FeedbackMessageData;
 use LBHurtado\XFeedback\Data\FeedbackRecipientData;
 use LBHurtado\XFeedback\Mail\FeedbackEmailMessage;
 use LBHurtado\XFeedback\Models\FeedbackDeliveryRecord;
@@ -320,4 +324,47 @@ it('records a final sms failure when the dedicated job exhausts retries', functi
             'feedback.failed',
         ])
         ->and($entries->toJson())->not->toContain('Synthetic provider failure.');
+});
+
+it('routes only campaign claim SMS to txtcmdr and preserves the route on replay', function (): void {
+    Bus::fake([DeliverQueuedFeedbackSmsJob::class]);
+    config()->set('x-change.payment_feedback.campaign_claim_txtcmdr', [
+        'enabled' => true,
+        'base_url' => 'https://txtcmdr.example.test',
+        'client_id' => 'fixture-client',
+        'client_secret' => 'fixture-secret',
+    ]);
+    $reference = '69778a05-b5f3-4205-93aa-a40add4b0efe';
+    Http::preventStrayRequests();
+    Http::fake([
+        'txtcmdr.example.test/oauth/token' => Http::response(['access_token' => 'fixture-token']),
+        'txtcmdr.example.test/api/partner/v1/messages' => Http::response(['reference' => $reference, 'status' => 'pending'], 202),
+    ]);
+
+    $intent = FeedbackIntentData::forEvent(
+        key: 'campaign.collection.claim',
+        eventType: 'campaign.collection.claim.ready',
+        message: new FeedbackMessageData(title: 'Payment confirmed', body: 'Open your claim'),
+        recipients: [new FeedbackRecipientData(type: 'campaign_payer', id: 'fixture-payer', phone: '09170000000')],
+        channels: [new FeedbackChannelData(key: 'sms')],
+        source: 'x-change.campaign.payment',
+        correlationId: 'txtcmdr-campaign-claim',
+    );
+    $feedback = app(DeliverAndJournalFeedback::class);
+    $queued = $feedback->handle($intent, 'sms', 'txtcmdr-campaign-claim', true);
+    config()->set('x-change.payment_feedback.campaign_claim_txtcmdr.enabled', false);
+    $feedback->handle($intent, 'sms', 'txtcmdr-campaign-claim', true);
+    $job = Bus::dispatched(DeliverQueuedFeedbackSmsJob::class)->first();
+    expect($job->transport)->toBe('txtcmdr')->and($job->sender)->toBe('cashless');
+    foreach (Bus::dispatched(DeliverQueuedFeedbackSmsJob::class) as $attempt) {
+        expect($attempt->transport)->toBe('txtcmdr');
+        $attempt->handle(app(CompleteQueuedFeedbackSmsDelivery::class));
+    }
+    Http::assertSentCount(2);
+    Http::assertSent(fn ($request) => str_ends_with($request->url(), '/messages')
+        && $request->hasHeader('Idempotency-Key', 'campaign-claim:'.$queued->deliveryId)
+        && $request['sender_id'] === 'cashless'
+        && $request['recipients'] === ['09170000000']);
+    expect(FeedbackDeliveryRecord::query()->where('delivery_id', $queued->deliveryId)->sole())
+        ->status->toBe('sent')->provider_message_id->toBe($reference);
 });
