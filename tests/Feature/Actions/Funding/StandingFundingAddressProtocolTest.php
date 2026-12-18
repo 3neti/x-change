@@ -23,6 +23,7 @@ use LBHurtado\XChange\Actions\Campaigns\BindCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Campaigns\ProvisionCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Funding\ActivateStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\ApproveStandingFundingAddressBindingMigration;
+use LBHurtado\XChange\Actions\Funding\CreditCampaignProceeds;
 use LBHurtado\XChange\Actions\Funding\InspectStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\ProvisionStandingFundingAddress;
@@ -54,6 +55,7 @@ use LBHurtado\XChange\Models\StandingFundingAddressBindingHead;
 use LBHurtado\XChange\Models\StandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Models\StandingFundingAddressBindingRevision;
 use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
+use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Funding\StandingFundingAccountReferenceResolver;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressBindingResolver;
 use LBHurtado\XChange\Support\Logging\CacheAuditLogger;
@@ -76,6 +78,7 @@ use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
 use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Enums\StandingFundingRuntimeMode;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
+use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Exceptions\StandingFundingAddressBindingTimeUnavailable;
 use LBHurtado\XChange\Exceptions\StandingFundingAddressConflict;
 use LBHurtado\XChange\Models\StandingFundingRuntimeControl;
@@ -2023,6 +2026,55 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($user, 'netbank', 'personal', 'PHP'))->toBe(24_950)
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($user, 'netbank', 'netbank-primary', 'PHP'))->toBeNull()
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->exists())->toBeFalse();
+
+    $template = PayCodeTemplate::query()->create([
+        'owner_type' => $user->getMorphClass(),
+        'owner_id' => (string) $user->getKey(),
+        'name' => 'Campaign proceeds test',
+        'base_template_key' => 'blank-pay-code',
+        'instructions_ciphertext' => ['cash' => ['amount' => 0, 'currency' => 'PHP'], 'count' => 1, 'prefix' => 'TEST', 'mask' => '****'],
+        'status' => 'active',
+    ]);
+    $campaign = app(CreateLeadCampaign::class)->handle($user, $template, [
+        'title' => 'Campaign proceeds test',
+        'settings' => ['entry_mode' => CampaignEntryMode::ReusablePaymentQr->value],
+    ]);
+    $provider->counterZeroAddress = '5432112345678902';
+    $campaignQr = $action->handle($user, 'campaign:'.$campaign->reference.':revision:'.$campaign->active_template_version_id,
+        'netbank', FundingAddressPurpose::Payment, FundingRecognitionMode::ObserveOnly, destination: $destination);
+    $binding = app(BindCampaignPaymentQr::class)->handle(
+        $user, $campaign, $campaignQr->address, $campaignQr->address->qrArtifacts()->sole(), CampaignPaymentAmountMode::Open,
+    );
+    $provider->observations = [standingFundingObservation(
+        '5432112345678902', 'campaign-proceeds-fixture',
+        occurredAt: $campaignQr->address->activated_at->addSecond()->toDateTimeImmutable(),
+    )];
+    expect(app(SyncStandingFundingAddress::class)->handle($campaignQr->address)->recognized)->toBe(1);
+    $payment = CampaignPaymentRecognition::query()->where('campaign_payment_qr_binding_id', $binding->id)->sole();
+    $before = $payment->getRawOriginal();
+
+    $balance = Mockery::mock(CheckProviderSourceAccountReadiness::class);
+    $balance->shouldReceive('handle')->twice()->with(49_900, 'netbank', '991100001234')
+        ->andReturn(
+            ['ready' => true, 'checked' => true, 'currency' => 'PHP', 'available_balance_minor' => 49_899],
+            ['ready' => true, 'checked' => true, 'currency' => 'PHP', 'available_balance_minor' => 49_900],
+        );
+    app()->instance(CheckProviderSourceAccountReadiness::class, $balance);
+    $credit = app(CreditCampaignProceeds::class);
+    expect(fn () => $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950))
+        ->toThrow(FundingSettlementDenied::class, 'bank balance');
+    expect(AccountFundingReceipt::query()->count())->toBe(1);
+    $receipt = $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950);
+    $retry = $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950);
+
+    expect($retry->is($receipt))->toBeTrue()
+        ->and($receipt->wallet_transaction_id)->not->toBeNull()
+        ->and($payment->fresh()->getRawOriginal())->toBe($before)
+        ->and(AccountFundingReceipt::query()->count())->toBe(2)
+        ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:personal')->sole()->balance_minor)->toBe(49_900)
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($user, 'netbank', 'personal', 'PHP'))->toBe(49_900)
+        ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->exists())->toBeFalse();
+
 });
 
 it('reconciles the scoped dedicated NetBank receipt once despite a provider timestamp anomaly', function (): void {

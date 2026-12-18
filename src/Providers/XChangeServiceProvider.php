@@ -150,6 +150,7 @@ use LBHurtado\XChange\Console\Commands\Funding\ApproveFundingRequestCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ApproveStandingFundingAddressBindingMigrationCommand;
 use LBHurtado\XChange\Console\Commands\Funding\AttestAccountFundingPayCodeJournalIntegrityCommand;
 use LBHurtado\XChange\Console\Commands\Funding\BackfillAccountFundingPayCodeJournalCommand;
+use LBHurtado\XChange\Console\Commands\Funding\CreditCampaignProceedsCommand;
 use LBHurtado\XChange\Console\Commands\Funding\DispatchPendingOnDemandIssuanceRetriesCommand;
 use LBHurtado\XChange\Console\Commands\Funding\DrainStandingFundingRuntimeCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ExpireOnDemandIssuanceFundingOrdersCommand;
@@ -1991,6 +1992,7 @@ class XChangeServiceProvider extends ServiceProvider
                 QuarantineStandingFundingAddressCommand::class,
                 ReleaseStandingFundingStaleLeaseCommand::class,
                 ReconcileAmbiguousStandingFundingCommand::class,
+                CreditCampaignProceedsCommand::class,
                 ReconcileDedicatedNetbankFundingReceiptCommand::class,
                 RetryStandingFundingAddressCommand::class,
                 ReplaySettledPaymentPipelineCommand::class,
