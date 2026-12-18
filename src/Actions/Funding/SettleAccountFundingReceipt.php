@@ -20,11 +20,12 @@ use LBHurtado\XChange\Enums\FundingAddressStatus;
 use LBHurtado\XChange\Events\FundingProjectionChanged;
 use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Models\AccountFundingReceipt;
+use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Models\StandingFundingAddressBindingRevision;
 use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
-use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use LBHurtado\XChange\Services\Funding\StandingFundingLedgerWatermark;
+use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 use Throwable;
 
@@ -40,9 +41,9 @@ final class SettleAccountFundingReceipt
         private readonly StandingFundingLedgerWatermark $watermark,
     ) {}
 
-    public function handle(AccountFundingReceipt $receipt): AccountFundingReceipt
+    public function handle(AccountFundingReceipt $receipt, ?CampaignPaymentRecognition $campaignPayment = null): AccountFundingReceipt
     {
-        [$settled, $newlySettled] = DB::transaction(function () use ($receipt): array {
+        [$settled, $newlySettled] = DB::transaction(function () use ($receipt, $campaignPayment): array {
             $addressId = (int) $receipt->standing_funding_address_id;
             $address = StandingFundingAddress::query()->lockForUpdate()->findOrFail($addressId);
             $locked = AccountFundingReceipt::query()->lockForUpdate()->findOrFail($receipt->getKey());
@@ -60,7 +61,7 @@ final class SettleAccountFundingReceipt
                 ->lockForUpdate()
                 ->first();
 
-            $this->assertSettlementEvidence($address, $locked, $observation);
+            $this->assertSettlementEvidence($address, $locked, $observation, $campaignPayment);
             $destination = $locked->standing_funding_address_binding_revision_id === null
                 ? $address->destination_snapshot_ciphertext
                 : StandingFundingAddressBindingRevision::query()
@@ -87,6 +88,9 @@ final class SettleAccountFundingReceipt
             $fundingDestinationMetadata = is_array($destination)
                 ? ['funding_destination_snapshot' => $destination]
                 : [];
+            if ($campaignPayment !== null) {
+                $fundingDestinationMetadata['campaign_payment_reference'] = $campaignPayment->reference;
+            }
             $this->assertDailyLimit($address, $locked);
             $treasury = $dedicatedConnection === null ? $this->treasuryConfiguration($locked->provider_code) : [
                 'inventory_reference' => $dedicatedConnection->inventoryReference,
@@ -161,13 +165,15 @@ final class SettleAccountFundingReceipt
             ]);
             $locked->saveQuietly();
 
-            $this->settledPayments->handle(
-                'account_funding_receipt',
-                (int) $locked->getKey(),
-                (int) $observation->getKey(),
-                'top_up',
-                (int) $observation->gross_amount_minor,
-            );
+            if ($campaignPayment === null) {
+                $this->settledPayments->handle(
+                    'account_funding_receipt',
+                    (int) $locked->getKey(),
+                    (int) $observation->getKey(),
+                    'top_up',
+                    (int) $observation->gross_amount_minor,
+                );
+            }
 
             return [$locked->refresh(), true];
         }, attempts: 5);
@@ -176,6 +182,7 @@ final class SettleAccountFundingReceipt
             'account_funding_receipt_reference' => $settled->reference,
             'standing_funding_address_id' => $settled->standing_funding_address_id,
             'provider' => $settled->provider_code,
+            'campaign_payment_reference' => $campaignPayment?->reference,
             'net_amount_minor' => $settled->net_amount_minor,
             'currency' => $settled->currency,
             'provider_status_at_recognition' => data_get(
@@ -229,13 +236,26 @@ final class SettleAccountFundingReceipt
         StandingFundingAddress $address,
         AccountFundingReceipt $receipt,
         ?ProviderFundingObservation $observation,
+        ?CampaignPaymentRecognition $campaignPayment,
     ): void {
-        $matches = $address->status === FundingAddressStatus::Active
-            && $address->purpose === FundingAddressPurpose::AccountFunding
+        $matchesSource = $campaignPayment === null
+            ? $address->status === FundingAddressStatus::Active
+                && $address->purpose === FundingAddressPurpose::AccountFunding
+                && $this->receiptBindingMatches($address, $receipt)
+                && $observation instanceof ProviderFundingObservation
+                && $this->occurrenceMatchesActivationBoundary($address, $receipt, $observation)
+            : $address->purpose === FundingAddressPurpose::Payment
+                && $campaignPayment->binding?->standing_funding_address_id === $address->getKey()
+                && $campaignPayment->canonical_provider_funding_observation_id === $observation?->getKey()
+                && $campaignPayment->provider_status === 'settled'
+                && $observation?->provider_status === 'settled'
+                && $campaignPayment->provider_transaction_key === $receipt->provider_transaction_key
+                && $campaignPayment->reference === data_get($receipt->metadata, 'campaign_payment_reference');
+
+        $matches = $matchesSource
             && $receipt->purpose === FundingAddressPurpose::AccountFunding
             && $receipt->standing_funding_address_id === $address->getKey()
             && $receipt->provider_code === $address->provider_code
-            && $this->receiptBindingMatches($address, $receipt)
             && $observation instanceof ProviderFundingObservation
             && $observation->provider_code === $address->provider_code
             && $this->recognitionPolicy->accepts($observation)
@@ -244,7 +264,6 @@ final class SettleAccountFundingReceipt
             && $observation->fee_amount_minor === $receipt->fee_amount_minor
             && $observation->net_amount_minor === $receipt->net_amount_minor
             && $observation->net_amount_minor > 0
-            && $this->occurrenceMatchesActivationBoundary($address, $receipt, $observation)
             && $observation->funding_address === 'sha256:'.$address->funding_address_hash
             && data_get($observation->metadata, 'destination_verified') === true;
 
