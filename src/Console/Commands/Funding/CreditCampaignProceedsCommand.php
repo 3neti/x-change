@@ -15,7 +15,7 @@ final class CreditCampaignProceedsCommand extends Command
         {amount-minor : Expected net amount in minor PHP units}
         {--confirm : Confirm the scoped Client Funds credit}';
 
-    protected $description = 'Credit one settled dedicated NetBank campaign payment to Client Funds';
+    protected $description = 'Credit one settled NetBank campaign payment to Client Funds';
 
     public function handle(CreditCampaignProceeds $credit): int
     {

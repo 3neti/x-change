@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Bavix\Wallet\Models\Transaction;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
 use LBHurtado\EmiCore\Contracts\StandingFundingAddressProvider;
 use LBHurtado\EmiCore\Contracts\StandingFundingCorrectionPolicy;
@@ -23,7 +24,6 @@ use LBHurtado\XChange\Actions\Campaigns\BindCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Campaigns\ProvisionCampaignPaymentQr;
 use LBHurtado\XChange\Actions\Funding\ActivateStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\ApproveStandingFundingAddressBindingMigration;
-use LBHurtado\XChange\Actions\Funding\CreditCampaignProceeds;
 use LBHurtado\XChange\Actions\Funding\InspectStandingFundingAddressBindingMigration;
 use LBHurtado\XChange\Actions\Funding\OpenFundingSuspenseCase;
 use LBHurtado\XChange\Actions\Funding\ProvisionStandingFundingAddress;
@@ -42,6 +42,7 @@ use LBHurtado\XChange\Enums\FundingRecognitionMode;
 use LBHurtado\XChange\Enums\StandingFundingAddressBindingMigrationStatus;
 use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Events\FundingProjectionChanged;
+use LBHurtado\XChange\Jobs\Campaigns\CreditCollectionCampaignProceedsJob;
 use LBHurtado\XChange\Models\AccountFundingReceipt;
 use LBHurtado\XChange\Models\CampaignPaymentEvidenceQuarantine;
 use LBHurtado\XChange\Models\CampaignPaymentQrBinding;
@@ -2037,7 +2038,7 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
     ]);
     $campaign = app(CreateLeadCampaign::class)->handle($user, $template, [
         'title' => 'Campaign proceeds test',
-        'settings' => ['entry_mode' => CampaignEntryMode::ReusablePaymentQr->value],
+        'settings' => ['entry_mode' => CampaignEntryMode::ReusablePaymentQr->value, 'collection_amount_minor' => 24_950],
     ]);
     $provider->counterZeroAddress = '5432112345678902';
     $campaignQr = $action->handle($user, 'campaign:'.$campaign->reference.':revision:'.$campaign->active_template_version_id,
@@ -2049,7 +2050,8 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
         '5432112345678902', 'campaign-proceeds-fixture',
         occurredAt: $campaignQr->address->activated_at->addSecond()->toDateTimeImmutable(),
     )];
-    expect(app(SyncStandingFundingAddress::class)->handle($campaignQr->address)->recognized)->toBe(1);
+    Queue::fake();
+    expect(app(SyncStandingFundingAddress::class)->handle($campaignQr->address, 'schedule')->recognized)->toBe(1);
     $payment = CampaignPaymentRecognition::query()->where('campaign_payment_qr_binding_id', $binding->id)->sole();
     $before = $payment->getRawOriginal();
 
@@ -2060,14 +2062,18 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
             ['ready' => true, 'checked' => true, 'currency' => 'PHP', 'available_balance_minor' => 49_900],
         );
     app()->instance(CheckProviderSourceAccountReadiness::class, $balance);
-    $credit = app(CreditCampaignProceeds::class);
-    expect(fn () => $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950))
+    Queue::assertPushed(CreditCollectionCampaignProceedsJob::class, 1);
+    $job = Queue::pushed(CreditCollectionCampaignProceedsJob::class)->sole();
+    expect($job->recognitionReference)->toBe($payment->reference);
+    expect(fn () => app()->call([$job, 'handle']))
         ->toThrow(FundingSettlementDenied::class, 'bank balance');
     expect(AccountFundingReceipt::query()->count())->toBe(1);
-    $receipt = $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950);
-    $retry = $credit->handle($payment->reference, 'campaign-proceeds-fixture', 24_950);
+    app()->call([$job, 'handle']);
+    $receipt = AccountFundingReceipt::query()->where('provider_transaction_key', $payment->provider_transaction_key)->sole();
+    app()->call([$job, 'handle']);
+    $replayed = AccountFundingReceipt::query()->where('provider_transaction_key', $payment->provider_transaction_key)->sole();
 
-    expect($retry->is($receipt))->toBeTrue()
+    expect($replayed->is($receipt))->toBeTrue()
         ->and($receipt->wallet_transaction_id)->not->toBeNull()
         ->and($payment->fresh()->getRawOriginal())->toBe($before)
         ->and(AccountFundingReceipt::query()->count())->toBe(2)

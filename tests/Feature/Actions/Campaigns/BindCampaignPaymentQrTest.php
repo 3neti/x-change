@@ -21,6 +21,7 @@ use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
 use LBHurtado\EmiCore\Contracts\FundingProviderAdapter;
 use LBHurtado\EmiCore\Contracts\StandingFundingAddressProvider;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
+use LBHurtado\EmiCore\Data\Funding\ProviderPayerIdentityData;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\EngageSpark\Classes\ServiceMode;
@@ -87,6 +88,7 @@ use LBHurtado\XChange\Exceptions\CampaignPolicyCompletionDriverUnavailable;
 use LBHurtado\XChange\Http\Middleware\ShareXChangeBranding;
 use LBHurtado\XChange\Jobs\Campaigns\AdvanceCampaignPaymentLifecycleJob;
 use LBHurtado\XChange\Jobs\Campaigns\CompleteAutomaticDemonstrationPolicyJob;
+use LBHurtado\XChange\Jobs\Campaigns\CreditCollectionCampaignProceedsJob;
 use LBHurtado\XChange\Jobs\Campaigns\SendDemonstrationPolicySummaryJob;
 use LBHurtado\XChange\Jobs\Feedback\DeliverQueuedFeedbackSmsJob;
 use LBHurtado\XChange\Models\AccountFundingReceipt;
@@ -127,6 +129,7 @@ use LBHurtado\XChange\Services\Settlement\DispatchAuiDemonstrationPolicyViaPiped
 use LBHurtado\XChange\Services\Settlement\GenerateAuiDemonstrationPolicyResponse;
 use LBHurtado\XChange\Services\Settlement\MedicardDemoBenefitCampaignCoverageDriver;
 use LBHurtado\XChange\Services\Settlement\MedicardDemoBenefitPolicyCompletionDriver;
+use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\XRay\VoucherXRayProjectionBuilder;
 use LBHurtado\XChange\Support\Claim\CompletionClaimReceipt;
 use LBHurtado\XChange\Support\Claim\FormFlowClaimPayloadNormalizer;
@@ -1872,8 +1875,9 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('sends separate SMS claim links for two payments from the same mobile and shows both names in Cockpit', function (bool $shirtClaims): void {
+it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims): void {
     Queue::fake();
+    enableNetbankTreasuryForTests();
     config()->set('x-change.payment_feedback.sms.enabled', true);
     config()->set('x-change.payment_feedback.sms.flows.campaign_qr_ph', true);
 
@@ -1906,6 +1910,11 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
     $campaign = LeadCampaign::query()->where('title', 'T-shirt collection')->sole();
     expect($campaign->settings['collection_amount_minor'])->toBe(1000);
     [$address, $artifact] = campaignPaymentQrAddress($owner);
+    $address->forceFill(['destination_snapshot_ciphertext' => [
+        'provider' => 'netbank',
+        'mode' => 'shared',
+        'bankAccountNumber' => '113001000019',
+    ]])->saveQuietly();
     $binding = app(BindCampaignPaymentQr::class)->handle(
         owner: $owner,
         campaign: $campaign,
@@ -1915,16 +1924,35 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
         fixedAmountMinor: 1000,
         permittedPaymentRules: $shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : [],
     );
-    Event::fake([CampaignPaymentRecognized::class]);
-    $recognizer = app(RecognizeQualifyingCampaignPayment::class);
-    $payer = [
-        'payer_institution_ciphertext' => 'GXCHPHM2XXX',
-        'payer_account_ciphertext' => '09173011987',
-    ];
-    $first = campaignPaymentObservation($address, 'shirt-payment-one', 'settled', 1000, $payer);
-    $second = campaignPaymentObservation($address, 'shirt-payment-two', 'settled', 1000, $payer);
-    $firstPayment = $recognizer->handle($binding, $first)->recognition;
-    $secondPayment = $recognizer->handle($binding, $second)->recognition;
+    $fixture = fn (string $id) => new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: $id,
+        grossAmountMinor: 1000,
+        feeAmountMinor: 0,
+        netAmountMinor: 1000,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'netbank-vca-transaction-history',
+        payloadHash: hash('sha256', $id),
+        fundingAddress: 'sha256:'.$address->funding_address_hash,
+        occurredAt: now()->toImmutable()->addSecond(),
+        settledAt: now()->toImmutable()->addSeconds(2),
+        metadata: ['destination_verified' => true],
+        payerIdentity: new ProviderPayerIdentityData(accountNumber: '09173011987', institutionCode: 'GXCHPHM2XXX'),
+    );
+    $observations = [$fixture('shirt-payment-one'), $fixture('shirt-payment-two')];
+    $adapter = Mockery::mock(FundingProviderAdapter::class, StandingFundingAddressProvider::class);
+    $adapter->shouldReceive('providerCode')->andReturn('netbank');
+    $adapter->shouldReceive('observeStandingFundingAddress')->times(3)->andReturn($observations);
+    app()->instance(StandingFundingAddressProviderRegistry::class, new StandingFundingAddressProviderRegistry([$adapter]));
+    $sync = app(SyncStandingFundingAddress::class);
+    $sync->handle($address, 'schedule');
+    $sync->handle($address, 'webhook');
+
+    $payments = CampaignPaymentRecognition::query()->whereBelongsTo($binding, 'binding')->orderBy('id')->get();
+    expect($payments)->toHaveCount(2);
+    $firstPayment = $payments->first();
+    $paidRows = $payments->map->getRawOriginal()->all();
     $assignUrl = fn ($payment) => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
         'campaign' => $campaign->reference,
         'payment' => $payment->reference,
@@ -1932,9 +1960,16 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
     $this->actingAs(campaignPaymentQrOwner())->patch($assignUrl($firstPayment), [
         'participant_name' => 'Other account',
     ])->assertNotFound();
-    foreach ([$firstPayment, $secondPayment, $firstPayment] as $payment) {
-        app()->call([new AdvanceCampaignPaymentLifecycleJob($payment->reference), 'handle']);
+    $claimJobs = Queue::pushed(AdvanceCampaignPaymentLifecycleJob::class);
+    $creditJobs = Queue::pushed(CreditCollectionCampaignProceedsJob::class);
+    expect($claimJobs)->toHaveCount(2)->and($creditJobs)->toHaveCount(2);
+    foreach ([...$claimJobs, ...$creditJobs, ...$claimJobs, ...$creditJobs] as $job) {
+        app()->call([$job, 'handle']);
     }
+    expect(AccountFundingReceipt::query()->whereNotNull('wallet_transaction_id')->count())->toBe(2)
+        ->and(AccountFundingReceipt::query()->sum('net_amount_minor'))->toBe(2000)
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(2000)
+        ->and($payments->map(fn ($payment) => $payment->fresh()->getRawOriginal())->all())->toBe($paidRows);
     $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
     expect($messages)->toHaveCount(2);
     $prompt = $shirtClaims ? 'Enter the name and shirt details for this payment: ' : 'Enter the name for this payment: ';
@@ -1987,7 +2022,9 @@ it('sends separate SMS claim links for two payments from the same mobile and sho
             ['color' => 'Red', 'size' => 'M', 'remarks' => ''],
         ]);
     }
-    $recognizer->handle($binding, $first);
+    $sync->handle($address, 'schedule');
+    Queue::assertPushed(CreditCollectionCampaignProceedsJob::class, 2);
+    Queue::assertPushed(DeliverQueuedFeedbackSmsJob::class, 2);
     $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
         ->assertOk()->assertJson(fn (AssertableJson $json) => $json
