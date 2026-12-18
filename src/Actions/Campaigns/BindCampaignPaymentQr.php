@@ -239,6 +239,10 @@ final readonly class BindCampaignPaymentQr
      */
     private function validatePermittedPaymentRules(array $rules): void
     {
+        if (array_key_exists('claim_delivery', $rules) && $rules['claim_delivery'] !== 'share_only') {
+            throw ValidationException::withMessages(['permitted_payment_rules' => 'Invalid campaign claim delivery.']);
+        }
+
         $unsupported = CampaignPaymentRuleKeys::unsupported($rules);
 
         if ($unsupported !== []) {

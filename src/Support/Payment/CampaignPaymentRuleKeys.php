@@ -9,6 +9,7 @@ final class CampaignPaymentRuleKeys
     /** @var list<string> */
     public const array Supported = [
         'allowed_rails',
+        'claim_delivery',
         'maximum_amount_minor',
         'maximum_payments',
         'minimum_amount_minor',

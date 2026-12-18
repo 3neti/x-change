@@ -1875,7 +1875,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims): void {
+it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims, bool $shareOnly = false): void {
     Queue::fake();
     enableNetbankTreasuryForTests();
     config()->set('x-change.payment_feedback.sms.enabled', true);
@@ -1900,6 +1900,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
         'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
         'pay_code_template_id' => $template->id,
         'collection_amount' => '10.00',
+        ...($shareOnly ? ['claim_delivery' => 'share_only'] : []),
         ...($shirtClaims ? [
             'shirt_colors' => 'Red, Blue',
             'shirt_sizes' => 'M, XL',
@@ -1908,7 +1909,8 @@ it('automatically credits two equal payments from one mobile and sends one claim
         ] : []),
     ])->assertRedirect()->assertSessionHasNoErrors();
     $campaign = LeadCampaign::query()->where('title', 'T-shirt collection')->sole();
-    expect($campaign->settings['collection_amount_minor'])->toBe(1000);
+    expect($campaign->settings['collection_amount_minor'])->toBe(1000)
+        ->and($campaign->settings['claim_delivery'])->toBe($shareOnly ? 'share_only' : 'automatic_sms');
     [$address, $artifact] = campaignPaymentQrAddress($owner);
     $address->forceFill(['destination_snapshot_ciphertext' => [
         'provider' => 'netbank',
@@ -1922,7 +1924,10 @@ it('automatically credits two equal payments from one mobile and sends one claim
         artifact: $artifact,
         amountMode: CampaignPaymentAmountMode::Fixed,
         fixedAmountMinor: 1000,
-        permittedPaymentRules: $shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : [],
+        permittedPaymentRules: [
+            ...($shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : []),
+            ...($shareOnly ? ['claim_delivery' => $campaign->settings['claim_delivery']] : []),
+        ],
     );
     $fixture = fn (string $id) => new ProviderFundingObservationData(
         provider: 'netbank',
@@ -1971,9 +1976,21 @@ it('automatically credits two equal payments from one mobile and sends one claim
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(2000)
         ->and($payments->map(fn ($payment) => $payment->fresh()->getRawOriginal())->all())->toBe($paidRows);
     $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
-    expect($messages)->toHaveCount(2);
+    expect($messages)->toHaveCount($shareOnly ? 0 : 2);
     $prompt = $shirtClaims ? 'Enter the name and shirt details for this payment: ' : 'Enter the name for this payment: ';
-    $links = $messages->map(fn ($sms): string => str($sms->message)->after($prompt)->trim()->toString());
+    $links = $shareOnly
+        ? $payments->map(function ($payment): string {
+            $voucherId = DB::table('x_change_collection_payment_pay_codes')->where('recognition_id', $payment->id)->value('voucher_id');
+
+            return route('x-change.claim.show', ['code' => Voucher::query()->findOrFail($voucherId)->code]);
+        })
+        : $messages->map(fn ($sms): string => str($sms->message)->after($prompt)->trim()->toString());
+    $this->actingAs($owner)->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
+        ->assertOk()->assertJson(fn (AssertableJson $json) => $json
+        ->where('props.endpoint_campaigns', fn ($campaigns): bool => array_column(
+            collect($campaigns)->firstWhere('reference', $campaign->reference)['collection_payments'],
+            'claim_url',
+        ) === $links->all())->etc());
     expect($links[0])->not->toBe($links[1]);
     $before = campaignPaymentFinancialCounts();
     foreach (['Cousin One', 'Cousin Two'] as $index => $name) {
@@ -2024,7 +2041,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
     }
     $sync->handle($address, 'schedule');
     Queue::assertPushed(CreditCollectionCampaignProceedsJob::class, 2);
-    Queue::assertPushed(DeliverQueuedFeedbackSmsJob::class, 2);
+    Queue::assertPushed(DeliverQueuedFeedbackSmsJob::class, $shareOnly ? 0 : 2);
     $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
         ->assertOk()->assertJson(fn (AssertableJson $json) => $json
@@ -2033,9 +2050,10 @@ it('automatically credits two equal payments from one mobile and sends one claim
 
             return array_column($row['collection_payments'], 'participant_name') === ['Cousin One', 'Cousin Two']
                 && array_column($row['collection_payments'], 'amount_minor') === [1000, 1000]
+                && array_column($row['collection_payments'], 'claim_url') === [null, null]
                 && (! $shirtClaims || array_column(array_column($row['collection_payments'], 'shirt_answers'), 'size') === ['XL', 'M']);
         })->etc());
-})->with(['name only' => false, 'shirt choices' => true]);
+})->with(['name only' => false, 'shirt choices' => true, 'share only' => [true, true]]);
 
 it('keeps an in-flight legacy collection link usable during a replay', function (): void {
     Queue::fake();

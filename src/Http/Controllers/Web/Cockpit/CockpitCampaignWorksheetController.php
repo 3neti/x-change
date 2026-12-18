@@ -336,6 +336,10 @@ class CockpitCampaignWorksheetController extends Controller
             'pay_code' => $payment->pay_code,
             'pay_code_url' => $payment->pay_code === null ? null : route('x-change.cockpit.pay-codes.show', ['code' => $payment->pay_code]),
             'claimed' => $payment->claimed_at !== null,
+            'claim_url' => $payment->pay_code !== null && $payment->claimed_at === null
+                ? route('x-change.claim.show', ['code' => $payment->pay_code])
+                : null,
+            'claim_delivery' => data_get($binding->permitted_payment_rules, 'claim_delivery', 'automatic_sms'),
             'sms_status' => $smsStatuses->get('collection-payment-claim:'.$payment->reference),
             'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
                 'campaign' => $campaign->reference,

@@ -126,6 +126,8 @@ type EndpointCampaign = {
         recognized_at: string;
         participant_name: string | null;
         shirt_claim?: boolean;
+        claim_url?: string | null;
+        claim_delivery?: 'automatic_sms' | 'share_only';
         shirt_answers?: { color: string; size: string; remarks: string } | null;
         pay_code?: string | null;
         pay_code_url?: string | null;
@@ -376,6 +378,7 @@ const endpointForm = useForm({
     pay_code_template_id: payCodeTemplates.value[0]?.id ?? null,
     endpoint_slug: '',
     collection_amount: '',
+    claim_delivery: '',
     qr_merchant_name: '',
     shirt_colors: '',
     shirt_sizes: '',
@@ -623,6 +626,7 @@ function createEndpointCampaign(): void {
                 'description',
                 'endpoint_slug',
                 'collection_amount',
+                'claim_delivery',
                 'qr_merchant_name',
                 'shirt_colors',
                 'shirt_sizes',
@@ -999,6 +1003,36 @@ async function copyEndpointUrl(url: string): Promise<void> {
     }
 
     await clipboard.writeText(url);
+}
+
+const claimLinkStatus = ref<{ url: string; message: string; showUrl?: boolean } | null>(null);
+
+async function copyClaimLink(url: string): Promise<void> {
+    try {
+        if (!navigator.clipboard?.writeText) {
+            throw new Error('Clipboard unavailable');
+        }
+
+        await copyEndpointUrl(url);
+        claimLinkStatus.value = { url, message: 'Claim link copied.' };
+    } catch {
+        claimLinkStatus.value = { url, message: 'Copy the link below and share it privately.', showUrl: true };
+    }
+}
+
+async function shareClaimLink(url: string): Promise<void> {
+    if (!navigator.share) {
+        await copyClaimLink(url);
+        return;
+    }
+
+    try {
+        await navigator.share({ title: 'Complete your payment details', url });
+    } catch (error) {
+        if (!(error instanceof Error) || error.name !== 'AbortError') {
+            await copyClaimLink(url);
+        }
+    }
 }
 
 function activityLabel(): string {
@@ -1768,9 +1802,17 @@ const updatedRelativeTime = (value: string | null): string =>
                                             <Link v-if="payment.pay_code_url" :href="payment.pay_code_url">
                                                 {{ payment.pay_code }} · {{ payment.claimed ? 'Claimed' : payment.shirt_claim ? 'Shirt details pending' : 'Name pending' }}
                                             </Link>
-                                            <span v-if="payment.pay_code">
+                                            <span v-if="payment.pay_code && payment.claim_delivery !== 'share_only'">
                                                 SMS {{ payment.sms_status ? display(payment.sms_status).toLowerCase() : 'not sent' }}
                                             </span>
+                                            <div v-if="payment.claim_url && !payment.claimed" class="flex flex-wrap items-center gap-2">
+                                                <button type="button" class="rounded-lg border px-2 py-1" @click="shareClaimLink(payment.claim_url)">Share claim link</button>
+                                                <button type="button" class="rounded-lg border px-2 py-1" @click="copyClaimLink(payment.claim_url)">Copy link</button>
+                                                <template v-if="claimLinkStatus?.url === payment.claim_url">
+                                                    <span role="status">{{ claimLinkStatus.message }}</span>
+                                                    <input v-if="claimLinkStatus.showUrl" :value="payment.claim_url" aria-label="Private claim link" readonly @focus="($event.target as HTMLInputElement).select()" />
+                                                </template>
+                                            </div>
                                             <dl v-if="payment.shirt_claim && payment.shirt_answers" class="flex flex-wrap gap-3">
                                                 <div><dt>Name</dt><dd>{{ payment.participant_name }}</dd></div>
                                                 <div><dt>Color</dt><dd>{{ payment.shirt_answers.color }}</dd></div>
@@ -2223,6 +2265,14 @@ const updatedRelativeTime = (value: string | null): string =>
                                 />
                                 <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
                                 <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                            </label>
+                            <label v-if="Number(endpointForm.collection_amount) > 0" class="grid gap-1">
+                                Claim delivery
+                                <select v-model="endpointForm.claim_delivery" class="rounded-lg border px-2 py-1">
+                                    <option value="">Automatic SMS + Share</option>
+                                    <option value="share_only">Share only</option>
+                                </select>
+                                <span v-if="endpointForm.errors.claim_delivery" role="alert" class="text-xs text-red-600">{{ endpointForm.errors.claim_delivery }}</span>
                             </label>
                             <label v-if="Number(endpointForm.collection_amount) > 0" class="grid gap-1">
                                 QR Ph merchant name (optional)

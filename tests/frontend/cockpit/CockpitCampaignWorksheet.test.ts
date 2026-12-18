@@ -129,6 +129,55 @@ const endpointCampaign = {
 };
 
 describe('Cockpit campaign worksheets', () => {
+    it('shares a pending claim and falls back to copying the same link', async () => {
+        const url = 'https://example.test/x/claim/COLL-TEST';
+        const share = vi.fn().mockResolvedValue(undefined);
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        const shareDescriptor = Object.getOwnPropertyDescriptor(navigator, 'share');
+        const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+        try {
+            const wrapper = mount(Campaigns, {
+                props: {
+                    worksheets: [],
+                    endpoint_campaigns: [{
+                        ...endpointCampaign,
+                        entry_mode: 'reusable_payment_qr',
+                        collection_payments: [{
+                            reference: 'payment-1', amount_minor: 1000, recognized_at: endpointCampaign.created_at,
+                            shirt_claim: true, claimed: false, claim_url: url, claim_delivery: 'share_only',
+                            assign_url: '/assign',
+                        }],
+                    }],
+                },
+            });
+            await wrapper.get('[data-testid="campaign-flavor-endpoints"]').trigger('click');
+            const shareButton = wrapper.findAll('button').find((button) => button.text() === 'Share claim link');
+            await shareButton!.trigger('click');
+            expect(share).toHaveBeenCalledWith({ title: 'Complete your payment details', url });
+            expect(writeText).not.toHaveBeenCalled();
+
+            share.mockRejectedValueOnce(new Error('Unavailable'));
+            await shareButton!.trigger('click');
+            expect(writeText).toHaveBeenCalledWith(url);
+
+            writeText.mockRejectedValueOnce(new Error('Unavailable'));
+            const copy = wrapper.findAll('button').find((button) => button.text() === 'Copy link');
+            await copy!.trigger('click');
+            expect(wrapper.get('[aria-label="Private claim link"]').attributes('value')).toBe(url);
+        } finally {
+            for (const [key, descriptor] of [['share', shareDescriptor], ['clipboard', clipboardDescriptor]] as const) {
+                if (descriptor) {
+                    Object.defineProperty(navigator, key, descriptor);
+                } else {
+                    Reflect.deleteProperty(navigator, key);
+                }
+            }
+        }
+    });
+
     it.each([
         ['campaign_distribution', 'promo'],
         ['lead_capture', 'lead'],

@@ -24,6 +24,7 @@ class StoreCampaignEndpointRequest extends FormRequest
 
         return [
             'collection_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999'],
+            'claim_delivery' => ['nullable', Rule::in(['automatic_sms', 'share_only']), Rule::prohibitedIf(! $this->filled('collection_amount'))],
             'qr_merchant_name' => [
                 'nullable',
                 'string',
