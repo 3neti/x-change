@@ -5,6 +5,7 @@ declare(strict_types=1);
 use LBHurtado\XChange\Jobs\Campaigns\AdvanceCampaignPaymentLifecycleJob;
 use LBHurtado\XChange\Jobs\Campaigns\CompleteAutomaticDemonstrationPolicyJob;
 use LBHurtado\XChange\Jobs\Campaigns\ConvergeCampaignFeedbackDeliveryJob;
+use LBHurtado\XChange\Jobs\Campaigns\CreditCollectionCampaignProceedsJob;
 use LBHurtado\XChange\Jobs\Campaigns\DispatchCampaignFeedbackJob;
 use LBHurtado\XChange\Jobs\Campaigns\SendDemonstrationPolicySummaryJob;
 use LBHurtado\XChange\Jobs\Checkout\LinkSettledCheckoutContactJob;
@@ -55,6 +56,7 @@ return [
             'tags' => ['package:x-change', 'lane:funding'],
             'jobs' => [
                 AdvanceCampaignPaymentLifecycleJob::class => [],
+                CreditCollectionCampaignProceedsJob::class => [],
                 ReconcilePartnerCommissionPayoutBatchJob::class => [
                     'configuration_key' => 'x-change.commercial.operations.queue',
                 ],

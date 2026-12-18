@@ -20,12 +20,14 @@ use LBHurtado\XChange\Models\ObservedPaymentTransaction;
 use LBHurtado\XChange\Models\StandingFundingAddress;
 use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
+use LBHurtado\XChange\Services\Funding\SharedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressBindingResolver;
 
 final readonly class CreditCampaignProceeds
 {
     public function __construct(
         private AssignedFundingTreasuryConnection $connections,
+        private SharedFundingTreasuryConnection $sharedConnection,
         private StandingFundingAddressBindingResolver $bindings,
         private TreasuryAccountPortfolioProvisioningContract $portfolios,
         private TreasuryInventoryPositionReadModelContract $inventories,
@@ -51,9 +53,9 @@ final readonly class CreditCampaignProceeds
                 || $payment->provider_transaction_key !== $transactionKey
                 || $address->purpose !== FundingAddressPurpose::Payment
                 || $address->owner_type !== $owner->getMorphClass() || (string) $address->owner_id !== (string) $owner->getKey()
-                || ! is_array($snapshot) || data_get($snapshot, 'mode') !== 'dedicated'
+                || ! is_array($snapshot) || ! in_array(data_get($snapshot, 'mode'), ['dedicated', 'shared'], true)
                 || $address->bindingRevisions()->count() > 1) {
-                throw FundingSettlementDenied::because('the settled campaign payment does not match its frozen dedicated NetBank destination');
+                throw FundingSettlementDenied::because('the settled campaign payment does not match its frozen NetBank destination');
             }
 
             $existing = AccountFundingReceipt::query()->where('provider_transaction_key', $transactionKey)->lockForUpdate()->first();
@@ -74,18 +76,25 @@ final readonly class CreditCampaignProceeds
                 throw FundingSettlementDenied::because('the NetBank transaction is already reserved or posted outside this campaign');
             }
 
-            $connection = $this->connections->resolve($owner, 'netbank', 'PHP', $snapshot);
-            $inventory = TreasuryInventory::query()->where('inventory_reference', $connection->inventoryReference)->lockForUpdate()->sole();
+            $dedicated = $snapshot['mode'] === 'dedicated';
+            $connection = $dedicated
+                ? $this->connections->resolve($owner, 'netbank', 'PHP', $snapshot)
+                : $this->sharedConnection->resolve('netbank', 'PHP', $snapshot);
+            $inventory = $dedicated
+                ? TreasuryInventory::query()->where('inventory_reference', $connection->inventoryReference)->lockForUpdate()->sole()
+                : null;
             $position = collect($this->portfolios->provision($owner, [$connection->reference])->positions)
                 ->where('purpose', TreasuryPositionPurpose::ClientFunds)->sole();
             $ledgerUuid = TreasuryPosition::query()->where('position_reference', $position->positionReference)->sole()->internal_ledger_uuid;
-            $requiredMinor = max($inventory->balance_minor, $position->balanceMinor, 0) + $amountMinor;
-            $balance = $this->balance->handle($requiredMinor, 'netbank', (string) $snapshot['bankAccountNumber']);
-            if (($balance['ready'] ?? false) !== true || ($balance['checked'] ?? false) !== true
-                || ($balance['currency'] ?? null) !== 'PHP'
-                || ! is_int($balance['available_balance_minor'] ?? null)
-                || $balance['available_balance_minor'] < $requiredMinor) {
-                throw FundingSettlementDenied::because('the live dedicated bank balance cannot cover existing inventory and this credit');
+            if ($inventory !== null) {
+                $requiredMinor = max($inventory->balance_minor, $position->balanceMinor, 0) + $amountMinor;
+                $balance = $this->balance->handle($requiredMinor, 'netbank', (string) $snapshot['bankAccountNumber']);
+                if (($balance['ready'] ?? false) !== true || ($balance['checked'] ?? false) !== true
+                    || ($balance['currency'] ?? null) !== 'PHP'
+                    || ! is_int($balance['available_balance_minor'] ?? null)
+                    || $balance['available_balance_minor'] < $requiredMinor) {
+                    throw FundingSettlementDenied::because('the live dedicated bank balance cannot cover existing inventory and this credit');
+                }
             }
 
             $receipt = AccountFundingReceipt::query()->create([

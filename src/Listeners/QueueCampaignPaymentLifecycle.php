@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Listeners;
 
 use LBHurtado\XChange\Events\CampaignPaymentRecognized;
 use LBHurtado\XChange\Jobs\Campaigns\AdvanceCampaignPaymentLifecycleJob;
+use LBHurtado\XChange\Jobs\Campaigns\CreditCollectionCampaignProceedsJob;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 
 final class QueueCampaignPaymentLifecycle
@@ -19,6 +20,10 @@ final class QueueCampaignPaymentLifecycle
 
         if ($recognition !== null) {
             AdvanceCampaignPaymentLifecycleJob::dispatch($recognition->reference)->afterCommit();
+
+            if (CreditCollectionCampaignProceedsJob::eligible($recognition)) {
+                CreditCollectionCampaignProceedsJob::dispatch($recognition->reference)->afterCommit();
+            }
         }
     }
 }

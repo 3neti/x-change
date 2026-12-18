@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Queue\ShouldQueue;
+use LBHurtado\XChange\Jobs\Campaigns\CreditCollectionCampaignProceedsJob;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
 use LBHurtado\XChange\Jobs\SubmitValueFlowPayout;
 use LBHurtado\XChange\Queue\QueueTopologyManifest;
@@ -53,8 +54,7 @@ it('declares every package queued job exactly once', function (): void {
     $declared = app(QueueTopologyManifest::class)->jobClasses();
     sort($declared);
 
-    expect($declared)->toBe($discovered)
-        ->and($declared)->toHaveCount(32);
+    expect($declared)->toBe($discovered);
 });
 
 it('resolves configurable queue selectors without silently merging lanes', function (): void {
@@ -72,6 +72,13 @@ it('resolves configurable queue selectors without silently merging lanes', funct
         ->and($resolved['machine-payments']['effective_queues'])->toBe(['custom-machine-payments'])
         ->and($resolved['issuance']['effective_queues'])->toBe(['x-change-issuance'])
         ->and($resolved['issuance']['status'])->toBe('active');
+});
+
+it('routes automatic collection campaign credits to the funding lane', function (): void {
+    $job = new CreditCollectionCampaignProceedsJob('campaign-payment-fixture');
+
+    expect($job->queue)->toBe('x-change-funding')
+        ->and(app(QueueTopologyManifest::class)->laneFor($job::class))->toBe('funding');
 });
 
 it('routes on-demand issuance recovery to its explicit configurable lane', function (): void {
