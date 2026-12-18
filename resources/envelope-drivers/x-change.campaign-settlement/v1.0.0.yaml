@@ -1,0 +1,26 @@
+driver:
+  id: x-change.campaign-settlement
+  version: 1.0.0
+  title: Campaign settlement
+  domain: payments
+payload:
+  schema:
+    id: x-change.campaign-settlement.v1
+    format: json_schema
+    inline:
+      type: object
+      required: [campaign_payment, survey]
+      properties:
+        campaign_payment:
+          type: object
+          required: [reference]
+          properties:
+            reference: { type: string }
+        survey:
+          type: object
+          properties:
+            shirt: { type: [object, 'null'] }
+            answers: { type: object }
+  storage:
+    mode: versioned
+    patch_strategy: merge

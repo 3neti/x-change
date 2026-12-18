@@ -13,6 +13,7 @@ final class CampaignPaymentRuleKeys
         'maximum_amount_minor',
         'maximum_payments',
         'minimum_amount_minor',
+        'settlement_pay_code',
         'shirt_claim',
     ];
 

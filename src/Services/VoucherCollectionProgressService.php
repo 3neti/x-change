@@ -44,6 +44,7 @@ class VoucherCollectionProgressService
 
         if (
             $progress->is_fully_collected
+            && data_get($metadata, 'instructions.metadata.custom.collection_payment.settlement') !== true
             && config('x-change.payment.auto_close_collectible_vouchers', false)
         ) {
             data_set($metadata, 'collection.closed_at', now()->toISOString());

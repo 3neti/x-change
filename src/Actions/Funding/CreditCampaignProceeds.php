@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Actions\Funding;
 
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
@@ -35,11 +36,17 @@ final readonly class CreditCampaignProceeds
         private SettleAccountFundingReceipt $settlement,
     ) {}
 
-    public function handle(string $paymentReference, string $transactionId, int $amountMinor): AccountFundingReceipt
+    public function handle(string $paymentReference, string $transactionId, int $amountMinor, ?Voucher $settlementVoucher = null): AccountFundingReceipt
     {
-        return DB::transaction(function () use ($paymentReference, $transactionId, $amountMinor): AccountFundingReceipt {
+        return DB::transaction(function () use ($paymentReference, $transactionId, $amountMinor, $settlementVoucher): AccountFundingReceipt {
             $payment = CampaignPaymentRecognition::query()->where('reference', $paymentReference)->lockForUpdate()->sole();
             $binding = $payment->binding;
+            if (is_array(data_get($binding?->permitted_payment_rules, 'settlement_pay_code'))
+                && ($settlementVoucher === null || (string) DB::table('x_change_collection_payment_pay_codes')
+                    ->where('recognition_id', $payment->getKey())->value('voucher_id') !== (string) $settlementVoucher->getKey())) {
+                throw FundingSettlementDenied::because('the campaign proceeds must be applied through their settlement Pay Code');
+            }
+
             $observation = $payment->canonicalObservation;
             $owner = $payment->ownerRecord();
             $address = StandingFundingAddress::query()->lockForUpdate()->findOrFail($binding?->standing_funding_address_id);

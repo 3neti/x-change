@@ -320,33 +320,39 @@ class CockpitCampaignWorksheetController extends Controller
             ->leftJoin('x_change_campaign_payment_assignments as assignment', 'assignment.recognition_id', '=', 'payment.id')
             ->where('payment.campaign_payment_qr_binding_id', $binding->getKey())
             ->orderBy('payment.id')
-            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name', 'assignment.shirt_answers', 'completion.claimed_at', 'voucher.code as pay_code']);
+            ->get(['payment.reference', 'payment.gross_amount_minor', 'payment.recognized_at', 'assignment.participant_name', 'assignment.shirt_answers', 'completion.claimed_at', 'voucher.code as pay_code', 'voucher.metadata as voucher_metadata']);
         $smsStatuses = FeedbackDeliveryRecord::query()
             ->where('channel', 'sms')
             ->whereIn('correlation_id', $payments->map(fn (object $payment): string => 'collection-payment-claim:'.$payment->reference))
             ->pluck('status', 'correlation_id');
 
-        return $payments->map(fn (object $payment): array => [
-            'reference' => $payment->reference,
-            'amount_minor' => (int) $payment->gross_amount_minor,
-            'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
-            'shirt_claim' => is_array(data_get($binding->permitted_payment_rules, 'shirt_claim')),
-            'shirt_answers' => $payment->shirt_answers === null ? null : decrypt($payment->shirt_answers),
-            'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
-            'pay_code' => $payment->pay_code,
-            'pay_code_url' => $payment->pay_code === null ? null : route('x-change.cockpit.pay-codes.show', ['code' => $payment->pay_code]),
-            'claimed' => $payment->claimed_at !== null,
-            'claim_url' => $payment->pay_code !== null && $payment->claimed_at === null
-                ? route('x-change.claim.show', ['code' => $payment->pay_code])
-                : null,
-            'claim_delivery' => data_get($binding->permitted_payment_rules, 'claim_delivery', 'automatic_sms'),
-            'sms_status' => $smsStatuses->get('collection-payment-claim:'.$payment->reference),
-            'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
-                'campaign' => $campaign->reference,
-                'payment' => $payment->reference,
-            ]),
-        ])
-            ->all();
+        return $payments->map(function (object $payment) use ($binding, $campaign, $smsStatuses): array {
+            $metadata = json_decode((string) $payment->voucher_metadata, true);
+            $mobileMissing = data_get($metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
+                && ! filled(data_get($metadata, 'instructions.cash.validation.mobile'));
+
+            return [
+                'reference' => $payment->reference,
+                'amount_minor' => (int) $payment->gross_amount_minor,
+                'recognized_at' => Carbon::parse($payment->recognized_at)->toIso8601String(),
+                'shirt_claim' => is_array(data_get($binding->permitted_payment_rules, 'shirt_claim')),
+                'shirt_answers' => $payment->shirt_answers === null ? null : decrypt($payment->shirt_answers),
+                'participant_name' => $payment->participant_name === null ? null : decrypt($payment->participant_name),
+                'pay_code' => $payment->pay_code,
+                'pay_code_url' => $payment->pay_code === null ? null : route('x-change.cockpit.pay-codes.show', ['code' => $payment->pay_code]),
+                'claimed' => $payment->claimed_at !== null,
+                'claim_link_pending' => $mobileMissing,
+                'claim_url' => ! $mobileMissing && $payment->pay_code !== null && $payment->claimed_at === null
+                    ? route('x-change.claim.show', ['code' => $payment->pay_code])
+                    : null,
+                'claim_delivery' => data_get($binding->permitted_payment_rules, 'claim_delivery', 'automatic_sms'),
+                'sms_status' => $smsStatuses->get('collection-payment-claim:'.$payment->reference),
+                'assign_url' => route('x-change.cockpit.campaigns.endpoints.payments.assign', [
+                    'campaign' => $campaign->reference,
+                    'payment' => $payment->reference,
+                ]),
+            ];
+        })->all();
     }
 
     /**

@@ -6,7 +6,9 @@ namespace LBHurtado\XChange\Actions\Campaigns;
 
 use Illuminate\Support\Facades\DB;
 use LBHurtado\Voucher\Models\Voucher;
+use LBHurtado\XChange\Actions\Payment\CompleteVoucherCollection;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
+use LBHurtado\XChange\Data\Payment\ConfirmedVoucherCollectionData;
 use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Services\Campaigns\CollectionShirtClaim;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialQuoteService;
@@ -19,6 +21,7 @@ final readonly class IssueCollectionPaymentPayCode
         private PayCodeIssuanceContract $issuance,
         private CampaignWalletPayerMobile $payerMobiles,
         private PayCodeCommercialQuoteService $quotes,
+        private CompleteVoucherCollection $collections,
     ) {}
 
     public function handle(CampaignPaymentRecognition $payment): ?Voucher
@@ -48,10 +51,38 @@ final readonly class IssueCollectionPaymentPayCode
                 CollectionShirtClaim::quote($instructions, $this->quotes);
             }
 
+            $settlement = data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code');
+            if (is_array($settlement)) {
+                $instructions['voucher_type'] = 'settlement';
+                $instructions['target_amount'] = $payment->net_amount_minor / 100;
+                $instructions['inputs']['fields'] = ['name'];
+                $instructions['metadata']['flow_type'] = 'settlement';
+                $instructions['metadata']['custom']['collection_payment']['settlement'] = true;
+                if ($settlement['destination'] !== null) {
+                    $instructions['execution']['metadata']['value_flow'] = ['destination' => $settlement['destination']];
+                }
+            }
+
             $issued = $this->issuance->issue($payment->ownerRecord(), $instructions);
 
             $voucher = Voucher::query()->findOrFail($issued['voucher_id']);
             $link->insert(['recognition_id' => $payment->getKey(), 'voucher_id' => $voucher->getKey()]);
+
+            if (is_array($settlement)) {
+                $this->collections->handle($voucher, new ConfirmedVoucherCollectionData(
+                    amountMinor: $payment->net_amount_minor,
+                    currency: $payment->currency,
+                    executionDriver: 'provider_wallet',
+                    authority: 'authoritative_provider',
+                    authorityReference: $payment->canonicalObservation->provider_transaction_id,
+                    idempotencyKey: 'campaign-settlement:'.$payment->reference,
+                    provider: $payment->provider_code,
+                    providerReference: $payment->reference,
+                    providerTransactionId: $payment->canonicalObservation->provider_transaction_id,
+                    payerMobile: $mobile,
+                    metadata: ['campaign_recognition_id' => $payment->getKey()],
+                ));
+            }
 
             return $voucher;
         }, attempts: 5);

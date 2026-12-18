@@ -127,6 +127,7 @@ type EndpointCampaign = {
         participant_name: string | null;
         shirt_claim?: boolean;
         claim_url?: string | null;
+        claim_link_pending?: boolean;
         claim_delivery?: 'automatic_sms' | 'share_only';
         shirt_answers?: { color: string; size: string; remarks: string } | null;
         pay_code?: string | null;
@@ -379,6 +380,8 @@ const endpointForm = useForm({
     endpoint_slug: '',
     collection_amount: '',
     claim_delivery: '',
+    settlement_pay_code: null as true | null,
+    settlement_destination: '',
     qr_merchant_name: '',
     shirt_colors: '',
     shirt_sizes: '',
@@ -618,7 +621,12 @@ function createEndpointCampaign(): void {
         return;
     }
 
-    endpointForm.post(props.endpoint_campaign_form.action_url, {
+    endpointForm.transform((data) => ({
+        ...data,
+        claim_delivery: Number(data.collection_amount) > 0 ? data.claim_delivery : null,
+        settlement_pay_code: Number(data.collection_amount) > 0 ? data.settlement_pay_code : null,
+        settlement_destination: Number(data.collection_amount) > 0 && data.settlement_pay_code ? data.settlement_destination : null,
+    })).post(props.endpoint_campaign_form.action_url, {
         preserveScroll: true,
         onSuccess: () => {
             endpointForm.reset(
@@ -627,6 +635,8 @@ function createEndpointCampaign(): void {
                 'endpoint_slug',
                 'collection_amount',
                 'claim_delivery',
+                'settlement_pay_code',
+                'settlement_destination',
                 'qr_merchant_name',
                 'shirt_colors',
                 'shirt_sizes',
@@ -1805,6 +1815,7 @@ const updatedRelativeTime = (value: string | null): string =>
                                             <span v-if="payment.pay_code && payment.claim_delivery !== 'share_only'">
                                                 SMS {{ payment.sms_status ? display(payment.sms_status).toLowerCase() : 'not sent' }}
                                             </span>
+                                            <span v-if="payment.claim_link_pending">Claim link pending</span>
                                             <div v-if="payment.claim_url && !payment.claimed" class="flex flex-wrap items-center gap-2">
                                                 <button type="button" class="rounded-lg border px-2 py-1" @click="shareClaimLink(payment.claim_url)">Share claim link</button>
                                                 <button type="button" class="rounded-lg border px-2 py-1" @click="copyClaimLink(payment.claim_url)">Copy link</button>
@@ -2265,6 +2276,18 @@ const updatedRelativeTime = (value: string | null): string =>
                                 />
                                 <span class="text-xs font-normal">Optional. Set an amount to collect on one reusable QR and assign each confirmed payment by name.</span>
                                 <span v-if="endpointForm.errors.collection_amount" class="text-xs text-red-600">{{ endpointForm.errors.collection_amount }}</span>
+                            </label>
+                            <label v-if="Number(endpointForm.collection_amount) > 0" class="grid gap-1">
+                                <span>
+                                    <input v-model="endpointForm.settlement_pay_code" type="checkbox" :true-value="true" :false-value="null" />
+                                    Issue a Settlement Pay Code per payment
+                                </span>
+                            </label>
+                            <label v-if="Number(endpointForm.collection_amount) > 0 && endpointForm.settlement_pay_code" class="grid gap-1">
+                                GCash proceeds destination (optional)
+                                <input v-model="endpointForm.settlement_destination" class="rounded-lg border px-2 py-1" placeholder="instapay.gcash.mobile:09…" />
+                                <span class="text-xs">Leave blank to credit Client Funds.</span>
+                                <span v-if="endpointForm.errors.settlement_destination" role="alert">{{ endpointForm.errors.settlement_destination }}</span>
                             </label>
                             <label v-if="Number(endpointForm.collection_amount) > 0" class="grid gap-1">
                                 Claim delivery

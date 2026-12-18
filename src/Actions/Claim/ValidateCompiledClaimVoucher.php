@@ -19,6 +19,11 @@ final class ValidateCompiledClaimVoucher
             return 'Invalid Pay Code.';
         }
 
+        if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
+            && ! filled(data_get($voucher->metadata, 'instructions.cash.validation.mobile'))) {
+            return 'The payment is recorded. The claim link is pending the payer’s wallet mobile.';
+        }
+
         if ($this->isCampaignPayoutRecovery($voucher)) {
             return null;
         }

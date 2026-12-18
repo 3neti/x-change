@@ -11,20 +11,25 @@ use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
+use LBHurtado\XChange\Actions\Funding\CreditCampaignProceeds;
 use LBHurtado\XChange\Contracts\VerifiedTreasuryFundingAllocationContract;
 use LBHurtado\XChange\Contracts\VoucherCollectionPostingContract;
 use LBHurtado\XChange\Contracts\WalletAccessContract;
 use LBHurtado\XChange\Data\Payment\ConfirmedVoucherCollectionData;
 use LBHurtado\XChange\Data\Payment\VoucherCollectionPostingData;
+use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\ObservedPaymentTransaction;
 use LBHurtado\XChange\Models\PaymentAttempt;
 use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
+use LBHurtado\XChange\Services\Banking\VoucherBankSourceSnapshot;
 use LBHurtado\XChange\Services\Cockpit\CockpitPosSaleReferenceService;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Execution\ValueFlowPayoutService;
 use LBHurtado\XChange\Services\Execution\VoucherCollectionWalletSelector;
 use LBHurtado\XChange\Services\Execution\VoucherValueFlowPolicy;
 use LBHurtado\XChange\Services\Funding\SharedFundingTreasuryConnection;
+use LBHurtado\XChange\Services\Funding\StandingFundingAddressBindingResolver;
 use LBHurtado\XChange\Services\Treasury\TreasuryInventoryRegistrationService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use RuntimeException;
@@ -60,6 +65,10 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
             throw new RuntimeException(
                 'Explicit collection sources require provider-verified payer account evidence.',
             );
+        }
+
+        if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true) {
+            return $this->postCampaignSettlement($voucher, $collection);
         }
 
         $commercial = app(PayCodeCommercialSaleService::class);
@@ -328,6 +337,50 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
                 'provider' => $collection->provider,
                 'provider_reference' => $collection->providerReference,
                 'provider_transaction_id' => $collection->providerTransactionId,
+            ],
+        );
+    }
+
+    private function postCampaignSettlement(Voucher $voucher, ConfirmedVoucherCollectionData $collection): VoucherCollectionPostingData
+    {
+        $payment = CampaignPaymentRecognition::query()->findOrFail(data_get($collection->metadata, 'campaign_recognition_id'));
+        $linkedVoucher = DB::table('x_change_collection_payment_pay_codes')->where('recognition_id', $payment->id)->value('voucher_id');
+        if ((string) $linkedVoucher !== (string) $voucher->getKey()
+            || data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code') === null
+            || $payment->provider_code !== $collection->provider || $payment->currency !== $collection->currency
+            || $payment->net_amount_minor !== $collection->amountMinor
+            || $payment->canonicalObservation?->provider_transaction_id !== $collection->providerTransactionId
+            || app(PayCodeCommercialSaleService::class)->outstandingCollectionFee($voucher) !== 0) {
+            throw new RuntimeException('The campaign payment does not match this settlement Pay Code.');
+        }
+
+        $destination = $this->valueFlows->destination($voucher);
+        if ($destination !== data_get($payment->binding->permitted_payment_rules, 'settlement_pay_code.destination')
+            || ($destination !== null && ! $this->payouts->isExternal($voucher))) {
+            throw new RuntimeException('The settlement payout destination does not match the frozen campaign.');
+        }
+
+        $receipt = app(CreditCampaignProceeds::class)->handle(
+            $payment->reference, $collection->providerTransactionId, $collection->amountMinor, $voucher,
+        );
+        $payout = null;
+        if ($destination !== null) {
+            $position = TreasuryPosition::query()->where('position_reference', data_get($receipt->metadata, 'treasury_destination_position_reference'))->sole();
+            $snapshot = app(StandingFundingAddressBindingResolver::class)
+                ->current($payment->binding->standingFundingAddress)->destinationSnapshot;
+            if (data_get($snapshot, 'mode') === 'dedicated') {
+                app(VoucherBankSourceSnapshot::class)->freeze($voucher, (int) data_get($snapshot, 'metadata.assigned_bank_account_link_id'), requireTreasury: true);
+            }
+            $source = $this->payouts->bridge($voucher, $position->connection_reference, $collection->currency);
+            $payout = $this->payouts->prepare($voucher, $source, $collection->amountMinor, $payment->reference);
+        }
+
+        return new VoucherCollectionPostingData(
+            walletTransactionId: $receipt->wallet_transaction_id,
+            treasuryOperationReference: $receipt->treasury_operation_reference,
+            metadata: [
+                'campaign_funding_receipt' => $receipt->reference,
+                'payout_reference' => $payout?->provider_reference,
             ],
         );
     }

@@ -24,6 +24,11 @@ class StoreCampaignEndpointRequest extends FormRequest
 
         return [
             'collection_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999'],
+            'settlement_pay_code' => ['nullable', 'boolean', Rule::prohibitedIf(! $this->filled('collection_amount'))],
+            'settlement_destination' => [
+                'nullable', 'regex:/^instapay\.gcash\.mobile:(?:09[0-9]{9}|\+?639[0-9]{9})$/',
+                Rule::prohibitedIf(! $this->boolean('settlement_pay_code') || ! $this->filled('collection_amount')),
+            ],
             'claim_delivery' => ['nullable', Rule::in(['automatic_sms', 'share_only']), Rule::prohibitedIf(! $this->filled('collection_amount'))],
             'qr_merchant_name' => [
                 'nullable',

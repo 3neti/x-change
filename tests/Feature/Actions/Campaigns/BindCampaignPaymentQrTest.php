@@ -61,6 +61,7 @@ use LBHurtado\XChange\Actions\Settlement\PrepareCampaignPolicyCompletion;
 use LBHurtado\XChange\Actions\Settlement\ProjectCompletionClaimEvidence;
 use LBHurtado\XChange\Actions\Settlement\RecordCampaignPolicyCompletionOutcome;
 use LBHurtado\XChange\Actions\Settlement\RequestCampaignPolicyCompletion;
+use LBHurtado\XChange\Contracts\Claim\ClaimSurfaceResolverContract;
 use LBHurtado\XChange\Contracts\ClaimWorkflowResolverContract;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
 use LBHurtado\XChange\Data\PreparedCompiledClaimData;
@@ -98,6 +99,7 @@ use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 use LBHurtado\XChange\Models\CampaignWorkflowPublication;
 use LBHurtado\XChange\Models\CompletionClaimEvidenceProjection;
 use LBHurtado\XChange\Models\CompletionPayCodeIssuance;
+use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\FundingSettlement;
 use LBHurtado\XChange\Models\LeadCampaign;
 use LBHurtado\XChange\Models\PayCodeTemplate;
@@ -118,6 +120,7 @@ use LBHurtado\XChange\Services\Cockpit\CampaignPolicyLifecycleStageResolver;
 use LBHurtado\XChange\Services\Commercial\ProvisionCommercialBaselines;
 use LBHurtado\XChange\Services\DefaultRedemptionFlowPreparationService;
 use LBHurtado\XChange\Services\Execution\CampaignCoverageCompletionExecutionDriver;
+use LBHurtado\XChange\Services\Execution\ValueFlowPayoutService;
 use LBHurtado\XChange\Services\Funding\StandingFundingAddressProviderRegistry;
 use LBHurtado\XChange\Services\Settlement\AuiPersonalAccidentCampaignCoverageDriver;
 use LBHurtado\XChange\Services\Settlement\AuiPersonalAccidentPolicyCompletionDriver;
@@ -130,6 +133,7 @@ use LBHurtado\XChange\Services\Settlement\GenerateAuiDemonstrationPolicyResponse
 use LBHurtado\XChange\Services\Settlement\MedicardDemoBenefitCampaignCoverageDriver;
 use LBHurtado\XChange\Services\Settlement\MedicardDemoBenefitPolicyCompletionDriver;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
+use LBHurtado\XChange\Services\VoucherCollectionProgressService;
 use LBHurtado\XChange\Services\XRay\VoucherXRayProjectionBuilder;
 use LBHurtado\XChange\Support\Claim\CompletionClaimReceipt;
 use LBHurtado\XChange\Support\Claim\FormFlowClaimPayloadNormalizer;
@@ -1875,9 +1879,12 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims, bool $shareOnly = false): void {
+it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims, bool $shareOnly = false, bool $settlement = false, bool $external = false): void {
     Queue::fake();
     enableNetbankTreasuryForTests();
+    config()->set('x-change.payment.auto_close_collectible_vouchers', true);
+    config()->set('x-change.provider_runtime.default_provider', 'netbank');
+    config()->set('omnipay.gateways.netbank.options.rails.INSTAPAY', ['enabled' => true, 'min_amount' => 100, 'max_amount' => 5_000_000]);
     config()->set('x-change.payment_feedback.sms.enabled', true);
     config()->set('x-change.payment_feedback.sms.flows.campaign_qr_ph', true);
 
@@ -1900,6 +1907,8 @@ it('automatically credits two equal payments from one mobile and sends one claim
         'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
         'pay_code_template_id' => $template->id,
         'collection_amount' => '10.00',
+        ...($settlement ? ['settlement_pay_code' => true] : []),
+        ...($external ? ['settlement_destination' => 'instapay.gcash.mobile:09179999999'] : []),
         ...($shareOnly ? ['claim_delivery' => 'share_only'] : []),
         ...($shirtClaims ? [
             'shirt_colors' => 'Red, Blue',
@@ -1927,6 +1936,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
         permittedPaymentRules: [
             ...($shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : []),
             ...($shareOnly ? ['claim_delivery' => $campaign->settings['claim_delivery']] : []),
+            ...($settlement ? ['settlement_pay_code' => $campaign->settings['settlement_pay_code']] : []),
         ],
     );
     $fixture = fn (string $id) => new ProviderFundingObservationData(
@@ -1967,14 +1977,32 @@ it('automatically credits two equal payments from one mobile and sends one claim
     ])->assertNotFound();
     $claimJobs = Queue::pushed(AdvanceCampaignPaymentLifecycleJob::class);
     $creditJobs = Queue::pushed(CreditCollectionCampaignProceedsJob::class);
-    expect($claimJobs)->toHaveCount(2)->and($creditJobs)->toHaveCount(2);
+    expect($claimJobs)->toHaveCount(2)->and($creditJobs)->toHaveCount($settlement ? 0 : 2);
     foreach ([...$claimJobs, ...$creditJobs, ...$claimJobs, ...$creditJobs] as $job) {
         app()->call([$job, 'handle']);
     }
     expect(AccountFundingReceipt::query()->whereNotNull('wallet_transaction_id')->count())->toBe(2)
         ->and(AccountFundingReceipt::query()->sum('net_amount_minor'))->toBe(2000)
-        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(2000)
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe($external ? 0 : 2000)
         ->and($payments->map(fn ($payment) => $payment->fresh()->getRawOriginal())->all())->toBe($paidRows);
+    if ($external) {
+        $payouts = DisbursementReconciliation::query()->where('claim_type', 'value_flow')->get();
+        expect($payouts)->toHaveCount(2);
+        $service = app(ValueFlowPayoutService::class);
+        $provider = fakePayoutProvider();
+        foreach ($payouts as $index => $payout) {
+            $txn = 'campaign-payout-'.$payout->id;
+            if ($index === 0) {
+                $provider->willReturnPendingResult(transactionId: $txn, provider: 'netbank');
+            } else {
+                $provider->willReturnSuccessfulResult(transactionId: $txn, provider: 'netbank');
+            }
+            $service->submit($payout->id);
+            $service->submit($payout->id);
+            expect($payout->fresh()->internal_status)->toBe($index === 0 ? 'reserved' : 'finalized');
+        }
+        expect($provider->disburseCallCount)->toBe(2);
+    }
     $messages = Queue::pushed(DeliverQueuedFeedbackSmsJob::class);
     expect($messages)->toHaveCount($shareOnly ? 0 : 2);
     $prompt = $shirtClaims ? 'Enter the name and shirt details for this payment: ' : 'Enter the name for this payment: ';
@@ -1997,10 +2025,28 @@ it('automatically credits two equal payments from one mobile and sends one claim
         expect(parse_url($links[$index], PHP_URL_PATH))->toStartWith('/x/claim/');
         $voucher = Voucher::query()->where('code', basename($links[$index]))->sole();
         expect((float) $voucher->instructions->cash->amount)->toBe(0.0);
+        if ($settlement) {
+            $this->get(route('x-change.claim.show', ['code' => $voucher->code]))->assertOk();
+            $surface = app(ClaimSurfaceResolverContract::class)->resolve($voucher, null);
+            expect($surface->state->can_claim)->toBeTrue()
+                ->and($surface->state->terminal)->toBeFalse();
+            expect($voucher->voucher_type->value)->toBe('settlement')
+                ->and(app(VoucherCollectionProgressService::class)->compute($voucher)->is_fully_collected)->toBeTrue()
+                ->and($voucher->canRedeem())->toBeTrue();
+        }
         $form = app(VoucherClaimFlowCompiler::class)->compile($voucher)->instructions->toArray();
         expect($form['metadata']['claim_workflow']['title'])->toBe('₱10.00 payment received')
             ->and($form['metadata']['claim_workflow']['confirmation_label'])->toBe($shirtClaims ? 'Save shirt details' : 'Save name');
+        if ($settlement) {
+            expect(collect($form['steps'])->pluck('handler')->all())->not->toContain('otp');
+        }
         $forms = collect($form['steps'])->where('handler', 'form')->keyBy('config.step_name');
+        if ($settlement) {
+            $mobile = collect($forms['wallet_info']['config']['fields'])->firstWhere('name', 'mobile');
+            expect($mobile['readonly'])->toBeTrue()
+                ->and($mobile['default'])->toBe('639173011987')
+                ->and($mobile['validation'])->toContain('in:639173011987,+639173011987,09173011987');
+        }
         foreach (['wallet_info', 'bio_fields'] as $stepName) {
             expect(data_get($forms[$stepName], 'config.claim_workflow.confirmation_label'))->toBe('Continue');
         }
@@ -2029,6 +2075,12 @@ it('automatically credits two equal payments from one mobile and sends one claim
         $preparedClaim = new PreparedCompiledClaimData($voucher->code, $voucher->getKey(), $collected['inputs']);
         expect(app(SubmitCompiledFormClaim::class)->handle($voucher, $preparedClaim)->claimed)->toBeTrue();
         expect($voucher->refresh()->redeemed_at)->not->toBeNull();
+        if ($settlement) {
+            expect(data_get($voucher->envelope()->sole()->payload, 'survey.answers'))->toMatchArray(['name' => $name, ...$choices]);
+        }
+        if ($external && $index === 0) {
+            expect(DisbursementReconciliation::query()->where('voucher_id', $voucher->id)->sole()->status)->toBe('pending');
+        }
     }
     expect(campaignPaymentFinancialCounts())->toBe($before);
     if ($shirtClaims) {
@@ -2040,7 +2092,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
         ]);
     }
     $sync->handle($address, 'schedule');
-    Queue::assertPushed(CreditCollectionCampaignProceedsJob::class, 2);
+    Queue::assertPushed(CreditCollectionCampaignProceedsJob::class, $settlement ? 0 : 2);
     Queue::assertPushed(DeliverQueuedFeedbackSmsJob::class, $shareOnly ? 0 : 2);
     $this->actingAs($owner);
     $this->withHeader('X-Inertia', 'true')->get(route('x-change.cockpit.campaigns.index'))
@@ -2053,7 +2105,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
                 && array_column($row['collection_payments'], 'claim_url') === [null, null]
                 && (! $shirtClaims || array_column(array_column($row['collection_payments'], 'shirt_answers'), 'size') === ['XL', 'M']);
         })->etc());
-})->with(['name only' => false, 'shirt choices' => true, 'share only' => [true, true]]);
+})->with(['name only' => false, 'shirt choices' => true, 'share only' => [true, true], 'settlement auto SMS' => [true, false, true], 'settlement share only' => [true, true, true], 'settlement GCash' => [true, false, true, true]]);
 
 it('keeps an in-flight legacy collection link usable during a replay', function (): void {
     Queue::fake();

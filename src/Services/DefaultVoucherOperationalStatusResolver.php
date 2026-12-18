@@ -45,6 +45,28 @@ class DefaultVoucherOperationalStatusResolver implements VoucherOperationalStatu
             || $internalStatus === 'finalized';
 
         $flow = app(VoucherFlowCapabilityResolverContract::class)->resolve($voucher);
+        if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
+            && ! $claimed && ! $fullyClaimed && $voucher->canRedeem()
+            && app(VoucherCollectionProgressService::class)->compute($voucher)->is_fully_collected) {
+            $claimable = filled(data_get($voucher->metadata, 'instructions.cash.validation.mobile'));
+
+            return $this->status(
+                key: 'active',
+                label: $claimable ? 'Details pending' : 'Claim link pending',
+                tone: 'informative',
+                availabilityKey: $claimable ? 'claimable' : 'pending',
+                availabilityLabel: $claimable ? 'Claimable' : 'Claim link pending',
+                settlementOutcome: match (true) {
+                    $payoutSucceeded => 'succeeded',
+                    in_array($payoutStatus, ['rejected', 'failed'], true) => 'rejected',
+                    $reconciliation !== null => 'pending',
+                    default => 'succeeded',
+                },
+                terminal: false,
+                canClaim: $claimable,
+            );
+        }
+
         if ($flow->can_collect && ! $flow->can_disburse) {
             $progress = app(VoucherCollectionProgressService::class)->compute($voucher);
             $collection = app(VoucherCollectionOutcomeProjection::class)->project($voucher, $progress);

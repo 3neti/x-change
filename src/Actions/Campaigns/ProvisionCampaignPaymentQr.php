@@ -56,6 +56,11 @@ final readonly class ProvisionCampaignPaymentQr
             $permittedPaymentRules['claim_delivery'] = 'share_only';
         }
 
+        $settlement = data_get($campaign->settings, 'settlement_pay_code');
+        if (is_array($settlement)) {
+            $permittedPaymentRules['settlement_pay_code'] = $settlement;
+        }
+
         $shirt = data_get($campaign->settings, 'shirt_claim');
         if ($shirt !== null) {
             CollectionShirtClaim::quote(CollectionShirtClaim::instructions('PHP', '09170000000', ['shirt_claim' => $shirt]), $this->quotes);

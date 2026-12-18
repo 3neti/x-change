@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Execution;
 
 use Illuminate\Support\Facades\DB;
+use LBHurtado\SettlementEnvelope\Services\EnvelopeService;
 use LBHurtado\Voucher\Contracts\ExecutionDriverContract;
 use LBHurtado\Voucher\Data\ExecutionContextData;
 use LBHurtado\Voucher\Data\ExecutionResultData;
@@ -54,13 +55,21 @@ final readonly class CollectionPaymentCompletionExecutionDriver implements Execu
 
             $payment = CampaignPaymentRecognition::query()->findOrFail($record->recognition_id);
             $payerMobile = $this->payerMobiles->resolve($payment);
-            if ($payerMobile !== null && MobileNumber::normalize($context->contact?->mobile) !== $payerMobile) {
+            $settlement = data_get($context->voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true;
+            if (($settlement && $payerMobile === null)
+                || ($payerMobile !== null && MobileNumber::normalize($context->contact?->mobile) !== $payerMobile)) {
                 return ExecutionResultData::failed($this->key(), 'completion_mobile_mismatch');
             }
 
             $result = $this->defaultDriver->execute($context);
             if (! $result->successful) {
                 return $result;
+            }
+
+            if ($settlement) {
+                app(EnvelopeService::class)->updatePayload($context->voucher->envelope()->sole(), [
+                    'survey' => ['answers' => ['name' => trim($name), ...($answers ?? [])]],
+                ]);
             }
 
             DB::table('x_change_campaign_payment_assignments')->upsert([

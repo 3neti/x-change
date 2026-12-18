@@ -243,6 +243,15 @@ final readonly class BindCampaignPaymentQr
             throw ValidationException::withMessages(['permitted_payment_rules' => 'Invalid campaign claim delivery.']);
         }
 
+        if (array_key_exists('settlement_pay_code', $rules)) {
+            $settlement = $rules['settlement_pay_code'];
+            if (! is_array($settlement) || array_keys($settlement) !== ['destination']
+                || ($settlement['destination'] !== null && (! is_string($settlement['destination'])
+                    || preg_match('/^instapay\.gcash\.mobile:(?:09[0-9]{9}|\+?639[0-9]{9})$/D', $settlement['destination']) !== 1))) {
+                throw ValidationException::withMessages(['permitted_payment_rules' => 'Invalid campaign settlement destination.']);
+            }
+        }
+
         $unsupported = CampaignPaymentRuleKeys::unsupported($rules);
 
         if ($unsupported !== []) {

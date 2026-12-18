@@ -59,6 +59,12 @@ final class CockpitCampaignEndpointController extends Controller
             'claim_delivery' => $validated['claim_delivery'] ?? 'automatic_sms',
         ];
 
+        if ($request->boolean('settlement_pay_code')) {
+            $collection['settlement_pay_code'] = [
+                'destination' => $validated['settlement_destination'] ?? null,
+            ];
+        }
+
         if ($request->filled('qr_merchant_name')) {
             $collection['qr_merchant_name'] = $validated['qr_merchant_name'];
         }
