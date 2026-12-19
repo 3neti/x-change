@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
@@ -16,7 +17,6 @@ use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
@@ -796,23 +796,17 @@ it('holds a terminal manual return and restores verified funds exactly once', fu
         ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-reserve', 'PHP'))->toBe(0);
     Queue::assertNotPushed(PrepareReserveReturnJob::class);
 
-    $entry = [
-        'transaction_id' => '123456789',
-        'reference_id' => $return->reference,
-        'status' => 'Settled',
-        'settlement_rail' => 'DIRECT',
-        'amount' => ['cur' => 'PHP', 'num' => '1000'],
-        'fees' => [['amount' => ['cur' => 'PHP', 'num' => '1000']]],
-        'source_account' => ['account_number' => '222-222-22222-2'],
-        'destination_account' => ['account_number' => '111-111-11111-1'],
-        'customer_id' => '9876',
-    ];
-    $bank = Mockery::mock(NetbankFundingApiClient::class);
-    $bank->shouldReceive('accountTransferStatus')->twice()->with('123456789')->andReturn($entry);
-    $bank->shouldReceive('accountTransactionsByReference')->twice()->with('222-222-22222-2', $return->reference)
-        ->andReturn([], [[...$entry, 'type' => 'Debit']]);
-    $bank->shouldNotReceive('submitAccountTransfer');
-    app()->instance(NetbankFundingApiClient::class, $bank);
+    $bank = Mockery::mock(AccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldReceive('verifySettledDebit')->twice()->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $return->reference
+            && $request->sourceAccountNumber === '222-222-22222-2'
+            && $request->destinationAccountNumber === '111-111-11111-1'
+            && $request->amountMinor === 1000,
+    ), '123456789')->andReturn(false, true);
+    $bank->shouldNotReceive('submit');
+    app()->instance(AccountTransferDebitVerifier::class, $bank);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferDebitVerifier::class);
     $action = app(ConfirmManualReserveReturn::class);
 
     expect(fn () => $action->confirm($return->reference, '123456789', 'unauthorized'))->toThrow(RuntimeException::class, 'authorized Treasury operator')

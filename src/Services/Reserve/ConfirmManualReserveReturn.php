@@ -5,16 +5,15 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Reserve;
 
 use Illuminate\Support\Facades\DB;
+use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use RuntimeException;
 
 final readonly class ConfirmManualReserveReturn
 {
     public function __construct(
-        private NetbankFundingApiClient $netbank,
         private DurableReserveTransfer $transfers,
         private ReserveReturnTreasuryPosting $posting,
         private ReserveTransferJournal $journal,
@@ -34,11 +33,10 @@ final readonly class ConfirmManualReserveReturn
         }
         $this->assertAwaitingConfirmation($return);
         $request = AccountTransferRequestData::from($return->request_ciphertext);
-        $details = $this->netbank->accountTransferStatus($transactionId);
-        $debits = $this->netbank->accountTransactionsByReference($request->sourceAccountNumber, $request->reference);
-        if (! $this->matches($details, $request, $transactionId)
-            || count($debits) !== 1 || ($debits[0]['type'] ?? null) !== 'Debit'
-            || ! $this->matches($debits[0], $request, $transactionId)) {
+        $providerClass = config('x-change.reserve_transfer.provider_class') ?: config('emi.account_transfer_providers.netbank');
+        $provider = is_string($providerClass) && (class_exists($providerClass) || app()->bound($providerClass)) ? app($providerClass) : null;
+        if (! $provider instanceof AccountTransferDebitVerifier || $provider->providerCode() !== 'netbank'
+            || ! $provider->verifySettledDebit($request, $transactionId)) {
             throw new RuntimeException('The settled NetBank transfer and its source debit must match the frozen return.');
         }
 
@@ -75,25 +73,5 @@ final readonly class ConfirmManualReserveReturn
             || config('x-change.reserve_transfer.returns_enabled', false)) {
             throw new RuntimeException('The manual reserve return is not awaiting confirmation.');
         }
-    }
-
-    /** @param array<string, mixed> $entry */
-    private function matches(array $entry, AccountTransferRequestData $request, string $id): bool
-    {
-        $fees = $entry['fees'] ?? null;
-
-        return ($entry['transaction_id'] ?? null) === $id
-            && ($entry['reference_id'] ?? null) === $request->reference
-            && ($entry['status'] ?? null) === 'Settled'
-            && ($entry['settlement_rail'] ?? null) === 'DIRECT'
-            && $request->currency === 'PHP'
-            && data_get($entry, 'amount.cur') === 'PHP'
-            && data_get($entry, 'amount.num') === (string) $request->amountMinor
-            && preg_replace('/\D+/', '', (string) data_get($entry, 'source_account.account_number')) === preg_replace('/\D+/', '', $request->sourceAccountNumber)
-            && preg_replace('/\D+/', '', (string) data_get($entry, 'destination_account.account_number')) === preg_replace('/\D+/', '', $request->destinationAccountNumber)
-            && ($entry['customer_id'] ?? null) === $request->sourceCustomerId
-            && ($fees === [] || (is_array($fees) && count($fees) === 1
-                && data_get($fees, '0.amount.cur') === 'PHP'
-                && in_array(data_get($fees, '0.amount.num'), ['0', (string) $request->amountMinor], true)));
     }
 }
