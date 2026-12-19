@@ -18,6 +18,6 @@
 
 ## Operator procedure
 
-Use emi-netbank v2.8.4 or later. Set `XCHANGE_MANUAL_RETURN_ACCOUNT_LINKS` to the approved bank account link IDs and `XCHANGE_MANUAL_RETURN_OPERATOR_IDS` to the assigned Treasury operators. Keep `XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED` off. Restrict access to Laravel Cloud command execution to authorized operators. The operator ID records the person attesting to the Collect evidence.
+Use emi-core v2.6.0 and emi-netbank v2.9.0 or compatible later releases. Set `XCHANGE_MANUAL_RETURN_ACCOUNT_LINKS` to the approved bank account link IDs and `XCHANGE_MANUAL_RETURN_OPERATOR_IDS` to the assigned Treasury operators. Keep `XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED` off. Restrict access to Laravel Cloud command execution to authorized operators. The operator ID records the person attesting to the Collect evidence.
 
 Inspect an existing hold with `php artisan xchange:reserve:confirm-manual-return RETURN_REFERENCE --operator=OPERATOR_ID`. After locating the exact Collect credit for the frozen return, execute `php artisan xchange:reserve:confirm-manual-return RETURN_REFERENCE NETBANK_TRANSACTION_ID --operator=OPERATOR_ID --confirm-collect`. This command only reads NetBank. It never sends the return. If the reference, route, debit, amount, or credit fails verification, leave the hold in place and investigate the original transaction.
