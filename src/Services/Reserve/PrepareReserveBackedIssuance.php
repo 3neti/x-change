@@ -46,8 +46,17 @@ final readonly class PrepareReserveBackedIssuance
     /** @param array<string, mixed> $instructions */
     public function prepare(AccountTransferRequestData $request, string $sourceConnection, string $reserveConnection, Model $owner, int $accountLinkId, array $instructions): ReserveTransfer
     {
-        return DB::transaction(function () use ($request, $sourceConnection, $reserveConnection, $owner, $accountLinkId, $instructions): ReserveTransfer {
+        $pilotLinks = config('x-change.reserve_transfer.manual_return_account_links', []);
+        if ($pilotLinks !== [] && (! in_array((string) $accountLinkId, $pilotLinks, true)
+            || config('x-change.reserve_transfer.returns_enabled', false))) {
+            throw new \RuntimeException('Reserve issuance is limited to the manual return pilot accounts while automatic returns are off.');
+        }
+
+        return DB::transaction(function () use ($request, $sourceConnection, $reserveConnection, $owner, $accountLinkId, $instructions, $pilotLinks): ReserveTransfer {
             $transfer = $this->transfers->prepare($request, $sourceConnection, $reserveConnection);
+            if ($pilotLinks !== [] && $transfer->status === 'prepared') {
+                $transfer->forceFill(['manual_return' => true])->save();
+            }
             $transfer = $this->holds->hold($transfer, $owner, $accountLinkId);
 
             return $this->snapshots->bind($transfer, $owner, $instructions);

@@ -25,6 +25,9 @@ final readonly class AdvanceReserveReturn
             || $current->provider !== $provider->providerCode()) {
             throw new RuntimeException('The reserve return is unavailable for this account.');
         }
+        if ($current->manual_return) {
+            return $current;
+        }
         if ($current->status === 'held') {
             return $this->transfers->submit($current, $provider);
         }

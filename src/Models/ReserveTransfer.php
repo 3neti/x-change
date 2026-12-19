@@ -23,6 +23,7 @@ final class ReserveTransfer extends Model
             'bank_evidence_ciphertext' => 'encrypted:array',
             'treasury_binding_ciphertext' => 'encrypted:array',
             'issuance_snapshot_ciphertext' => 'encrypted:array',
+            'manual_return' => 'boolean',
             'amount_minor' => 'integer',
             'fee_minor' => 'integer',
             'voucher_id' => 'integer',

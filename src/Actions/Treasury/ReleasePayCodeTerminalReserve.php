@@ -13,11 +13,13 @@ use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\XChange\Data\Treasury\PayCodeTerminalReleaseData;
 use LBHurtado\XChange\Events\FundingProjectionChanged;
 use LBHurtado\XChange\Exceptions\TreasuryConfigurationException;
+use LBHurtado\XChange\Jobs\Reserve\PrepareReserveReturnJob;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\StoredValueHolderBinding;
+use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
 use LBHurtado\XChange\Services\Treasury\PayCodeFundingPrincipalResolver;
 use LBHurtado\XChange\Services\Treasury\PayCodeTerminalReleaseJournal;
 use LBHurtado\XChange\Services\Treasury\TreasuryPayCodeAccountingService;
-use LBHurtado\XChange\Jobs\Reserve\PrepareReserveReturnJob;
 
 final readonly class ReleasePayCodeTerminalReserve
 {
@@ -181,7 +183,23 @@ final readonly class ReleasePayCodeTerminalReserve
             data_get($reservation, 'reserve_transfer_reference'),
         );
 
+        if ($reserveTransferReference !== null) {
+            $origin = ReserveTransfer::query()->where('reference', $reserveTransferReference)
+                ->where('voucher_id', $voucher->getKey())->sole();
+            if ($origin->manual_return || in_array((string) $origin->bank_account_link_id, config('x-change.reserve_transfer.manual_return_account_links', []), true)) {
+                if ($origin->amount_minor !== $amountMinor) {
+                    throw new TreasuryConfigurationException('The terminal principal does not match its frozen reserve.');
+                }
+                $return = app(PrepareReserveReturn::class)->prepare($voucher, $reason, manual: true)
+                    ?? throw new TreasuryConfigurationException('The terminal reserve return could not be held.');
+                data_set($metadata, 'treasury.terminal_release.manual_return_reference', $return->reference);
+                $voucher->forceFill(['metadata' => $metadata])->saveQuietly();
+            }
+        }
+
+        $manualReturn = data_get($metadata, 'treasury.terminal_release.manual_return_reference') !== null;
         DB::afterCommit(function () use (
+            $manualReturn,
             $owner,
             $reservationOperationReference,
             $reserveTransferReference,
@@ -202,7 +220,7 @@ final readonly class ReleasePayCodeTerminalReserve
                 now()->toIso8601String(),
                 'pay_code_reserve_released',
             );
-            if ($reserveTransferReference !== null
+            if (! $manualReturn && $reserveTransferReference !== null
                 && (bool) config('x-change.reserve_transfer.returns_enabled', false)) {
                 PrepareReserveReturnJob::dispatch((int) $voucher->getKey(), $reason);
             }

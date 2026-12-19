@@ -71,6 +71,9 @@ final class DurableReserveTransfer
         }
         $claimed = DB::transaction(function () use ($transfer, $provider, $expectedStatus): ?ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->getKey());
+            if ($locked->transfer_kind === 'return' && $locked->manual_return) {
+                throw new RuntimeException('A manual return cannot be submitted automatically.');
+            }
             if ($locked->provider !== $provider->providerCode()) {
                 throw new RuntimeException('The transfer provider does not match.');
             }

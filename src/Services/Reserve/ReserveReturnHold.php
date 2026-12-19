@@ -39,13 +39,15 @@ final readonly class ReserveReturnHold
         if ($current->transfer_kind !== 'return' || $current->status !== 'prepared' || ! is_int($current->bank_account_link_id)) {
             throw new RuntimeException('The reserve return cannot be held.');
         }
-        $request = AccountTransferRequestData::from($current->request_ciphertext);
-        $observation = $this->readiness->handle($current->amount_minor, 'netbank', $request->sourceAccountNumber);
-        if (($observation['ready'] ?? false) !== true || ($observation['checked'] ?? false) !== true
-            || ($observation['currency'] ?? null) !== $current->currency
-            || ! is_int($observation['available_balance_minor'] ?? null)
-            || $observation['available_balance_minor'] < $current->amount_minor) {
-            throw new RuntimeException('The platform bank account cannot confirm enough available funds for this return.');
+        if (! $current->manual_return) {
+            $request = AccountTransferRequestData::from($current->request_ciphertext);
+            $observation = $this->readiness->handle($current->amount_minor, 'netbank', $request->sourceAccountNumber);
+            if (($observation['ready'] ?? false) !== true || ($observation['checked'] ?? false) !== true
+                || ($observation['currency'] ?? null) !== $current->currency
+                || ! is_int($observation['available_balance_minor'] ?? null)
+                || $observation['available_balance_minor'] < $current->amount_minor) {
+                throw new RuntimeException('The platform bank account cannot confirm enough available funds for this return.');
+            }
         }
 
         return DB::transaction(function () use ($return, $owner): ReserveTransfer {
