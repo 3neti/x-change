@@ -136,7 +136,7 @@ import CockpitOrderFlowSummary from "./CockpitOrderFlowSummary.vue";
 import CockpitValueUseControl from "./CockpitValueUseControl.vue";
 import type { CockpitValueUseMode } from "./CockpitValueUseControl.vue";
 
-import { useReserveIssuanceProgress, type ReserveIssuance } from "../composables/useReserveIssuanceProgress";
+import { useReserveIssuanceProgress, type ReserveIssuance, type ReserveIssuedVoucher } from "../composables/useReserveIssuanceProgress";
 
 const props = withDefaults(
   defineProps<{
@@ -1117,7 +1117,7 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
-const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued);
 let retryAttempt: { signature: string; key: string } | null = null;
 const lastStatus = ref("ready");
 const lastMessage = ref("Ready to issue when the design is complete.");
@@ -5691,11 +5691,11 @@ async function submit(): Promise<void> {
     }
 
     if (body.schema === "x-change.cockpit.reserve-issuance.v1") {
-      reserveProgress.track(body as ReserveIssuance);
       retryAttempt = null;
       lastStatus.value = "processing";
       lastMessage.value = "Preparing your Pay Code. Please do not submit it again.";
       submissionErrors.value = [];
+      reserveProgress.track(body as ReserveIssuance);
       emit("submitSuccess", body);
       return;
     }
@@ -5788,15 +5788,7 @@ async function saveCheckoutDraftFromButton(): Promise<void> {
   }
 }
 
-function handleOnDemandIssued(
-  projection: CockpitOnDemandIssuanceFundingProjection,
-): void {
-  const voucher = projection.order.voucher;
-
-  if (voucher === null) {
-    return;
-  }
-
+function setIssuedVoucherResult(voucher: ReserveIssuedVoucher): void {
   lastResponse.value = {
     status: "issued",
     result: {
@@ -5815,6 +5807,25 @@ function handleOnDemandIssued(
       },
     },
   };
+}
+
+function handleReserveIssued(voucher: ReserveIssuedVoucher): void {
+  setIssuedVoucherResult(voucher);
+  lastStatus.value = "issued";
+  lastMessage.value = "Escrow verified and Pay Code issued.";
+  issuedPayCodeDialogOpen.value = true;
+}
+
+function handleOnDemandIssued(
+  projection: CockpitOnDemandIssuanceFundingProjection,
+): void {
+  const voucher = projection.order.voucher;
+
+  if (voucher === null) {
+    return;
+  }
+
+  setIssuedVoucherResult(voucher);
   lastStatus.value = "issued";
   lastMessage.value = "Payment verified and Pay Code issued.";
   onDemandFundingProjection.value = projection;

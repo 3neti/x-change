@@ -1,4 +1,7 @@
 import { computed, onUnmounted, ref } from "vue";
+import type { CockpitOnDemandIssuanceFundingProjection } from "../types";
+
+export type ReserveIssuedVoucher = NonNullable<CockpitOnDemandIssuanceFundingProjection["order"]["voucher"]>;
 
 export type ReserveIssuance = {
   reference: string;
@@ -8,6 +11,7 @@ export type ReserveIssuance = {
   pay_code: string | null;
   status_url: string;
   detail_url: string | null;
+  voucher?: ReserveIssuedVoucher;
 };
 
 function isIssuance(value: unknown): value is ReserveIssuance {
@@ -17,14 +21,24 @@ function isIssuance(value: unknown): value is ReserveIssuance {
     ["processing", "needs_review", "failed", "issued"].includes(String(item.status));
 }
 
-export function useReserveIssuanceProgress(indexUrl: string | null | undefined) {
+export function useReserveIssuanceProgress(indexUrl: string | null | undefined, onIssued?: (voucher: ReserveIssuedVoucher) => void) {
   const issuance = ref<ReserveIssuance | null>(null);
   const checking = ref(Boolean(indexUrl));
   const error = ref(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  const announced = new Set<string>();
   const blocking = computed(() => checking.value || error.value ||
     issuance.value?.status === "processing" || issuance.value?.status === "needs_review");
+
+  function accept(value: ReserveIssuance, announce = true): void {
+    issuance.value = value;
+    if (announce && value.status === "issued" && value.voucher?.code === value.pay_code
+      && value.voucher && !announced.has(value.reference)) {
+      announced.add(value.reference);
+      onIssued?.(value.voucher);
+    }
+  }
 
   function schedule(): void {
     if (!disposed && issuance.value?.status === "processing") {
@@ -39,7 +53,8 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined) 
       if (!response.ok) throw new Error("Status unavailable");
       const body: unknown = await response.json();
       if (!isIssuance(body) || body.reference !== issuance.value.reference || body.status_url !== issuance.value.status_url) throw new Error("Invalid status");
-      issuance.value = body;
+      if (disposed) return;
+      accept(body);
       error.value = false;
     } catch {
       error.value = true;
@@ -47,9 +62,9 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined) 
     schedule();
   }
 
-  function track(value: ReserveIssuance): void {
+  function track(value: ReserveIssuance, announce = true): void {
     if (timer !== null) clearTimeout(timer);
-    issuance.value = value;
+    accept(value, announce);
     error.value = false;
     schedule();
   }
@@ -66,7 +81,7 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined) 
       if (!items.every(isIssuance)) throw new Error("Invalid status list");
       const active = items.find((item) => item.status === "processing" || item.status === "needs_review");
       const latest = active ?? items.find((item) => item.status === "issued");
-      if (latest) track(latest);
+      if (latest && !disposed) track(latest, Boolean(active));
       error.value = false;
     } catch {
       error.value = true;

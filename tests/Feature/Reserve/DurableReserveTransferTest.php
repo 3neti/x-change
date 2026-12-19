@@ -1220,7 +1220,12 @@ it('shows the issued Pay Code after reserve-backed issuance completes', function
     [$owner, $posted] = postedReserveForIssuance();
     $voucher = app(IssueReserveBackedPayCode::class)->issue($posted, $owner);
     $this->getJson(route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $posted->reference]))
-        ->assertOk()->assertJsonPath('status', 'issued')->assertJsonPath('pay_code', $voucher->code);
+        ->assertOk()->assertJsonPath('status', 'issued')->assertJsonPath('pay_code', $voucher->code)
+        ->assertJsonPath('voucher.code', $voucher->code)
+        ->assertJsonPath('voucher.amount', 10)
+        ->assertJsonPath('voucher.currency', 'PHP')
+        ->assertJsonPath('voucher.claim_url', route('x-change.claim.show', ['code' => $voucher->code]))
+        ->assertJsonStructure(['voucher' => ['stamp_provider', 'stamp_presentation', 'claim_qr', 'qr_artifacts', 'share_card_url']]);
 });
 
 it('records a late provider response for the same interrupted attempt without resending', function (): void {

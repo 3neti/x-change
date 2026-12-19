@@ -7,10 +7,10 @@ const pending = { reference: "rsv-1", status: "processing", amount_minor: 1000, 
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-function createProgress() {
+function createProgress(onIssued = vi.fn()) {
   let progress!: ReturnType<typeof useReserveIssuanceProgress>;
-  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve"); return () => null; } }));
-  return { progress, wrapper };
+  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued); return () => null; } }));
+  return { progress, wrapper, onIssued };
 }
 
 describe("reserve issuance progress", () => {
@@ -25,8 +25,9 @@ describe("reserve issuance progress", () => {
 
   it("recovers a completed issuance after the response is lost", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ issuances: [{ ...pending, status: "issued", pay_code: "AA317" }] }) }));
-    const { progress, wrapper } = createProgress();
+    const { progress, wrapper, onIssued } = createProgress();
     await progress.restore();
+    expect(onIssued).not.toHaveBeenCalled();
     expect(progress.issuance.value?.pay_code).toBe("AA317");
     expect(progress.blocking.value).toBe(false);
     wrapper.unmount();
@@ -52,14 +53,19 @@ describe("reserve issuance progress", () => {
 
   it("checks a pending request and shows the issued code without submitting again", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...pending, status: "issued", pay_code: "AA317", detail_url: "/detail" }) });
+    const voucher = { code: "AA317", amount: 10, currency: "PHP", claim_url: "/claim/AA317", share_card_url: "/stamp/AA317" };
+    const issued = { ...pending, status: "issued", pay_code: voucher.code, detail_url: "/detail", voucher };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => issued });
     vi.stubGlobal("fetch", fetchMock);
-    const { progress, wrapper } = createProgress();
+    const { progress, wrapper, onIssued } = createProgress();
     progress.checking.value = false;
     progress.track(pending as Parameters<typeof progress.track>[0]);
     await vi.advanceTimersByTimeAsync(5000);
     await flushPromises();
     expect(fetchMock).toHaveBeenCalledOnce();
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
+    await progress.refresh();
+    expect(onIssued).toHaveBeenCalledOnce();
     expect(progress.issuance.value?.pay_code).toBe("AA317");
     expect(progress.blocking.value).toBe(false);
     wrapper.unmount();
