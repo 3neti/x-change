@@ -175,6 +175,12 @@ class VoucherXRayProjectionBuilder
             $outcome = app(VoucherCollectionOutcomeProjection::class)->project($voucher, $progress);
 
             if ($outcome['outcome'] === 'paid') {
+                if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
+                    && $voucher->canRedeem()
+                    && filled(data_get($voucher->metadata, 'instructions.cash.validation.mobile'))) {
+                    return 'claimable';
+                }
+
                 return 'paid';
             }
 
