@@ -2027,6 +2027,8 @@ it('automatically credits two equal payments from one mobile and sends one claim
         expect((float) $voucher->instructions->cash->amount)->toBe(0.0);
         if ($settlement) {
             $this->get(route('x-change.claim.show', ['code' => $voucher->code]))->assertOk();
+            $this->postJson('/api/x/v1/pay-codes/x-ray', ['code' => $voucher->code, 'channel' => 'claim'])
+                ->assertOk()->assertJsonPath('data.xray.status', 'claimable');
             $surface = app(ClaimSurfaceResolverContract::class)->resolve($voucher, null);
             expect($surface->state->can_claim)->toBeTrue()
                 ->and($surface->state->terminal)->toBeFalse();
@@ -2077,6 +2079,8 @@ it('automatically credits two equal payments from one mobile and sends one claim
         expect($voucher->refresh()->redeemed_at)->not->toBeNull();
         if ($settlement) {
             expect(data_get($voucher->envelope()->sole()->payload, 'survey.answers'))->toMatchArray(['name' => $name, ...$choices]);
+            $this->postJson('/api/x/v1/pay-codes/x-ray', ['code' => $voucher->code, 'channel' => 'claim'])
+                ->assertOk()->assertJsonPath('data.xray.status', 'paid');
         }
         if ($external && $index === 0) {
             expect(DisbursementReconciliation::query()->where('voucher_id', $voucher->id)->sole()->status)->toBe('pending');
