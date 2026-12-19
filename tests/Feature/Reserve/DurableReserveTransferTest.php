@@ -51,6 +51,7 @@ use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegis
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\BuildReserveReturnRequest;
 use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
+use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualReserveReturn;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\IssueReserveBackedPayCode;
@@ -665,7 +666,7 @@ it('rejects unavailable claim capabilities before bank submission', function ():
     expect($held->refresh()->issuance_snapshot_fingerprint)->toBeNull();
 });
 
-function postedReserveForIssuance(bool $billable = false, bool $plain = false): array
+function postedReserveForIssuance(bool $billable = false, bool $plain = false, bool $pendingManual = false): array
 {
     [$owner, $assignment] = setupReserveHoldFixture($billable ? 10000 : 1000);
     if (! $billable) {
@@ -680,10 +681,16 @@ function postedReserveForIssuance(bool $billable = false, bool $plain = false): 
     $inventory->recognize(new TreasuryInventoryRecognitionData('test-source-recognition', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', $billable ? 10000 : 1000, 'PHP', 'requested', 'test-source-recognition-key', externalReference: 'test-provider-deposit'));
     $provider = Mockery::mock(AccountTransferProvider::class);
     $provider->shouldReceive('providerCode')->andReturn('netbank');
-    $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, 'bank-1'));
-    $provider->shouldReceive('checkStatus')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Settled, 'bank-1', new AccountTransferEvidenceData('reserve-1', '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0)));
+    $transactionId = $pendingManual ? '123456789' : 'bank-1';
+    $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, $transactionId));
+    if (! $pendingManual) {
+        $provider->shouldReceive('checkStatus')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Settled, 'bank-1', new AccountTransferEvidenceData('reserve-1', '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0)));
+    }
     $transfers = app(DurableReserveTransfer::class);
     $held = app(ReserveTransferHold::class)->hold($transfers->prepare(reserveRequest(), 'netbank-primary', 'netbank-reserve'), $owner, $assignment->provider_account_link_id);
+    if ($pendingManual) {
+        $held->forceFill(['manual_return' => true])->save();
+    }
     $input = validPayCodePayload(10);
     if ($plain) {
         $input['inputs']['fields'] = [];
@@ -694,10 +701,55 @@ function postedReserveForIssuance(bool $billable = false, bool $plain = false): 
         app()->instance(EstimatePayCodeCost::class, $estimate);
     }
     $bound = app(ReserveIssuanceSnapshot::class)->bind($held, $owner, $input);
-    $transfers->submit($bound, $provider);
+    $submitted = $transfers->submit($bound, $provider);
+    if ($pendingManual) {
+        return [$owner, $submitted];
+    }
 
     return [$owner, app(ReserveTransferTreasuryPosting::class)->post($transfers->check($held, $provider))];
 }
+
+it('confirms a manual outbound Collect credit and issues the frozen Pay Code exactly once', function (): void {
+    [, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.manual_return_account_links', [(string) $pending->bank_account_link_id]);
+    config()->set('x-change.reserve_transfer.manual_return_operator_ids', ['treasury-fixture']);
+    config()->set('x-change.reserve_transfer.live_submission_enabled', false);
+    config()->set('x-change.reserve_transfer.returns_enabled', false);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferDebitVerifier::class);
+
+    $bank = Mockery::mock(AccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldNotReceive('submit');
+    $bank->shouldReceive('verifySettledDebit')->twice()->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
+            && $request->sourceAccountNumber === '111-111-11111-1'
+            && $request->destinationAccountNumber === '222-222-22222-2'
+            && $request->amountMinor === 1000,
+    ), '123456789')->andReturn(false, true);
+    app()->instance(AccountTransferDebitVerifier::class, $bank);
+
+    $action = app(ConfirmManualOutboundReserve::class);
+    expect(fn () => $action->confirm($pending->reference, '123456789', 'unauthorized'))->toThrow(RuntimeException::class, 'authorized Treasury operator')
+        ->and(fn () => $action->confirm($pending->reference, '987654321', 'treasury-fixture'))->toThrow(RuntimeException::class, 'unavailable')
+        ->and(fn () => $action->confirm($pending->reference, '123456789', 'treasury-fixture'))->toThrow(RuntimeException::class, 'source debit')
+        ->and($pending->refresh()->status)->toBe('pending')
+        ->and($pending->voucher_id)->toBeNull();
+
+    $args = ['reserve' => $pending->reference, 'transaction' => '123456789', '--operator' => 'treasury-fixture'];
+    $this->artisan('xchange:reserve:confirm-manual-outbound', $args)->assertExitCode(2);
+    $this->artisan('xchange:reserve:confirm-manual-outbound', [...$args, '--confirm-collect' => true])->assertExitCode(0);
+    $voucherId = $pending->refresh()->voucher_id;
+    $voucher = $action->confirm($pending->reference, '123456789', 'treasury-fixture');
+
+    expect($pending->status)->toBe('issued')
+        ->and($voucherId)->not->toBeNull()
+        ->and($voucher->id)->toBe($voucherId)
+        ->and(data_get($voucher->metadata, 'treasury.pay_code_reservation.amount_minor'))->toBe(1000)
+        ->and(app(VoucherBankSourceSnapshot::class)->forVoucher($voucher)['account_number'])->toBe('222-222-22222-2')
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.manual_outbound_confirmed')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+});
 
 it('issues exactly one Pay Code from a posted reserve using the real issuance service', function (): void {
     [$owner, $posted] = postedReserveForIssuance();
