@@ -346,7 +346,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
         $payment = CampaignPaymentRecognition::query()->findOrFail(data_get($collection->metadata, 'campaign_recognition_id'));
         $linkedVoucher = DB::table('x_change_collection_payment_pay_codes')->where('recognition_id', $payment->id)->value('voucher_id');
         if ((string) $linkedVoucher !== (string) $voucher->getKey()
-            || data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code') === null
+            || data_get($payment->paymentRules(), 'settlement_pay_code') === null
             || $payment->provider_code !== $collection->provider || $payment->currency !== $collection->currency
             || $payment->net_amount_minor !== $collection->amountMinor
             || $payment->canonicalObservation?->provider_transaction_id !== $collection->providerTransactionId
@@ -355,7 +355,7 @@ final readonly class ProviderWalletCollectionPosting implements VoucherCollectio
         }
 
         $destination = $this->valueFlows->destination($voucher);
-        if ($destination !== data_get($payment->binding->permitted_payment_rules, 'settlement_pay_code.destination')
+        if ($destination !== data_get($payment->paymentRules(), 'settlement_pay_code.destination')
             || ($destination !== null && ! $this->payouts->isExternal($voucher))) {
             throw new RuntimeException('The settlement payout destination does not match the frozen campaign.');
         }

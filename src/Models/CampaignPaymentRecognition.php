@@ -82,6 +82,12 @@ final class CampaignPaymentRecognition extends Model
         ];
     }
 
+    /** @return array<string, mixed> */
+    public function paymentRules(): array
+    {
+        return $this->rule_snapshot ?? $this->binding?->permitted_payment_rules ?? [];
+    }
+
     public function binding(): BelongsTo
     {
         return $this->belongsTo(CampaignPaymentQrBinding::class, 'campaign_payment_qr_binding_id');
