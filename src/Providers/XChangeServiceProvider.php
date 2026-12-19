@@ -209,6 +209,7 @@ use LBHurtado\XChange\Console\Commands\Provisioning\ProvisionCommissioningSeatsC
 use LBHurtado\XChange\Console\Commands\PublishXChangeCommand;
 use LBHurtado\XChange\Console\Commands\ReconcilePendingDisbursementsCommand;
 use LBHurtado\XChange\Console\Commands\RefreshCommissioningReleaseCommand;
+use LBHurtado\XChange\Console\Commands\Reserve\ConfirmManualOutboundReserveCommand;
 use LBHurtado\XChange\Console\Commands\Reserve\ConfirmManualReserveReturnCommand;
 use LBHurtado\XChange\Console\Commands\Reserve\DispatchReserveIssuancesCommand;
 use LBHurtado\XChange\Console\Commands\Revenue\CollectRevenueCommand;
@@ -1933,6 +1934,7 @@ class XChangeServiceProvider extends ServiceProvider
 
         if ($this->app->runningInConsole()) {
             $this->commands([
+                ConfirmManualOutboundReserveCommand::class,
                 ConfirmManualReserveReturnCommand::class,
                 DispatchReserveIssuancesCommand::class,
                 DeliverTreasuryPayoutOutboxCommand::class,

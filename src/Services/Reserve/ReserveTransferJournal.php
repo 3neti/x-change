@@ -91,8 +91,18 @@ final readonly class ReserveTransferJournal
 
     public function recordManualReturnConfirmation(ReserveTransfer $transfer, string $operatorId): void
     {
+        $this->recordManualCollectConfirmation($transfer, $operatorId, 'manual_return');
+    }
+
+    public function recordManualOutboundConfirmation(ReserveTransfer $transfer, string $operatorId): void
+    {
+        $this->recordManualCollectConfirmation($transfer, $operatorId, 'manual_outbound');
+    }
+
+    private function recordManualCollectConfirmation(ReserveTransfer $transfer, string $operatorId, string $kind): void
+    {
         $this->recorder->record(new ExecutionJournalEntryData(
-            eventType: 'reserve_transfer.manual_return_confirmed',
+            eventType: 'reserve_transfer.'.$kind.'_confirmed',
             occurredAt: CarbonImmutable::instance($transfer->provider_settled_at),
             actor: new ExecutionActorData(id: $operatorId, type: 'treasury_operator'),
             subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
@@ -100,14 +110,14 @@ final readonly class ReserveTransferJournal
                 correlationId: 'reserve-transfer:'.$transfer->reference,
                 externalReference: $transfer->provider_transaction_id,
             ),
-            idempotencyKey: 'x-change:reserve-transfer:manual-return-confirmed:'.$transfer->getKey(),
+            idempotencyKey: 'x-change:reserve-transfer:'.str_replace('_', '-', $kind).'-confirmed:'.$transfer->getKey(),
             payload: [
                 'source' => 'netbank_collect_operator_attestation',
                 'collect_record_url' => 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/'.$transfer->provider_transaction_id,
                 'source_debit_verified' => true,
             ],
             money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
-            metadata: ['schema' => 'x-change.reserve-transfer-manual-return-confirmation.v1'],
+            metadata: ['schema' => 'x-change.reserve-transfer-'.str_replace('_', '-', $kind).'-confirmation.v1'],
         ));
     }
 
