@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
@@ -48,22 +49,24 @@ use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
-use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
 use LBHurtado\XChange\Services\Reserve\BuildReserveReturnRequest;
+use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
+use LBHurtado\XChange\Services\Reserve\ConfirmManualReserveReturn;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\IssueReserveBackedPayCode;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
 use LBHurtado\XChange\Services\Reserve\ReserveIssuanceSnapshot;
+use LBHurtado\XChange\Services\Reserve\ReserveReturnTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferHold;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
-use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
-use LBHurtado\XChange\Services\Reserve\ReserveReturnTreasuryPosting;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryConfigurationValidator;
 use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
+use LBHurtado\XChange\Services\VoucherLifecycleService;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
 
@@ -763,6 +766,70 @@ it('returns cancelled dedicated-account escrow to its frozen originating account
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->value('balance_minor'))->toBe(1000)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:reserve')->value('balance_minor'))->toBe(0);
 });
+
+it('holds a terminal manual return and restores verified funds exactly once', function (string $terminalReason): void {
+    Queue::fake();
+    config()->set('x-change.reserve_transfer.returns_enabled', false);
+    config()->set('x-change.reserve_transfer.manual_return_operator_ids', ['treasury-fixture']);
+    [$owner, $posted] = postedReserveForIssuance();
+    $voucher = app(IssueReserveBackedPayCode::class)->issue($posted, $owner);
+    if ($terminalReason === 'expired') {
+        $posted->refresh()->forceFill(['manual_return' => true])->save();
+    } else {
+        config()->set('x-change.reserve_transfer.manual_return_account_links', [(string) $posted->bank_account_link_id]);
+    }
+    config()->set('payment-gateway.netbank.funding.corporate_account_name', 'Platform Reserve');
+    config()->set('x-change.reserve_transfer.destination_bank_code', 'NETBANK');
+    if ($terminalReason === 'expired') {
+        $voucher->forceFill(['expires_at' => now()->subMinute()])->save();
+    }
+    $lifecycle = app(VoucherLifecycleService::class);
+    $outcome = $terminalReason === 'expired' ? $lifecycle->expire($voucher->code) : $lifecycle->cancel($voucher->code);
+
+    $return = ReserveTransfer::query()->where('origin_reserve_transfer_id', $posted->id)->sole();
+    $balances = app(TreasuryAccountBalanceReadModel::class);
+    expect($outcome['status'])->toBe($terminalReason)
+        ->and($outcome['messages'][0])->toContain('awaiting operator confirmation')
+        ->and($return->manual_return)->toBeTrue()
+        ->and($return->status)->toBe('held')
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0)
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-reserve', 'PHP'))->toBe(0);
+    Queue::assertNotPushed(PrepareReserveReturnJob::class);
+
+    $bank = Mockery::mock(AccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldReceive('verifySettledDebit')->twice()->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $return->reference
+            && $request->sourceAccountNumber === '222-222-22222-2'
+            && $request->destinationAccountNumber === '111-111-11111-1'
+            && $request->amountMinor === 1000,
+    ), '123456789')->andReturn(false, true);
+    $bank->shouldNotReceive('submit');
+    app()->instance(AccountTransferDebitVerifier::class, $bank);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferDebitVerifier::class);
+    $action = app(ConfirmManualReserveReturn::class);
+
+    expect(fn () => $action->confirm($return->reference, '123456789', 'unauthorized'))->toThrow(RuntimeException::class, 'authorized Treasury operator')
+        ->and(fn () => $action->confirm($return->reference, '123456789', 'treasury-fixture'))->toThrow(RuntimeException::class, 'source debit')
+        ->and($return->refresh()->status)->toBe('held');
+    $args = ['return' => $return->reference, 'transaction' => '123456789', '--operator' => 'treasury-fixture'];
+    $this->artisan('xchange:reserve:confirm-manual-return', [
+        'return' => $return->reference, '--operator' => 'treasury-fixture',
+    ])->expectsOutputToContain('Awaiting operator confirmation')->assertExitCode(0);
+    $this->artisan('xchange:reserve:confirm-manual-return', $args)->assertExitCode(2);
+    $this->artisan('xchange:reserve:confirm-manual-return', [...$args, '--confirm-collect' => true])->assertExitCode(0);
+    $this->artisan('xchange:reserve:confirm-manual-return', [...$args, '--confirm-collect' => true])->assertExitCode(0);
+
+    $replayed = $terminalReason === 'expired' ? $lifecycle->expire($voucher->code) : $lifecycle->cancel($voucher->code);
+    expect($replayed['messages'][0])->toContain('returned to the originating Client Funds');
+    expect($return->refresh()->status)->toBe('returned')
+        ->and($return->provider_transaction_id)->toBe('123456789')
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(1000)
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-reserve', 'PHP'))->toBe(0)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.manual_return_confirmed')->count())->toBe(1)
+        ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->value('balance_minor'))->toBe(1000)
+        ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:reserve')->value('balance_minor'))->toBe(0);
+})->with(['cancelled', 'expired']);
 
 it('queues a terminal return only for a reserve-backed Pay Code when the feature is enabled', function (): void {
     Queue::fake();

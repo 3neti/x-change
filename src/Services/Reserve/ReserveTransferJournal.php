@@ -89,6 +89,28 @@ final readonly class ReserveTransferJournal
         ));
     }
 
+    public function recordManualReturnConfirmation(ReserveTransfer $transfer, string $operatorId): void
+    {
+        $this->recorder->record(new ExecutionJournalEntryData(
+            eventType: 'reserve_transfer.manual_return_confirmed',
+            occurredAt: CarbonImmutable::instance($transfer->provider_settled_at),
+            actor: new ExecutionActorData(id: $operatorId, type: 'treasury_operator'),
+            subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
+            references: new ExecutionReferenceData(
+                correlationId: 'reserve-transfer:'.$transfer->reference,
+                externalReference: $transfer->provider_transaction_id,
+            ),
+            idempotencyKey: 'x-change:reserve-transfer:manual-return-confirmed:'.$transfer->getKey(),
+            payload: [
+                'source' => 'netbank_collect_operator_attestation',
+                'collect_record_url' => 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/'.$transfer->provider_transaction_id,
+                'source_debit_verified' => true,
+            ],
+            money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
+            metadata: ['schema' => 'x-change.reserve-transfer-manual-return-confirmation.v1'],
+        ));
+    }
+
     public function recordTreasuryPosting(ReserveTransfer $transfer): void
     {
         $this->recorder->record(new ExecutionJournalEntryData(

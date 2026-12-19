@@ -19,7 +19,7 @@ final readonly class PrepareReserveReturn
         private ReserveReturnHold $holds,
     ) {}
 
-    public function prepare(Voucher $voucher, string $terminalReason): ?ReserveTransfer
+    public function prepare(Voucher $voucher, string $terminalReason, bool $manual = false): ?ReserveTransfer
     {
         if (! in_array($terminalReason, ['cancelled', 'expired'], true)) {
             throw new RuntimeException('An escrow return requires a terminal Pay Code state.');
@@ -40,9 +40,13 @@ final readonly class PrepareReserveReturn
             $built['destination_connection'],
         );
 
-        $return = DB::transaction(function () use ($return, $origin, $owner, $terminalReason): ReserveTransfer {
+        $return = DB::transaction(function () use ($return, $origin, $owner, $terminalReason, $manual): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($return->getKey());
             if ($locked->transfer_kind === 'return') {
+                if ($locked->manual_return !== $manual) {
+                    throw new RuntimeException('The terminal return already has a different submission mode.');
+                }
+
                 return $locked;
             }
             if ($locked->transfer_kind !== 'issuance' || $locked->status !== 'prepared') {
@@ -50,6 +54,7 @@ final readonly class PrepareReserveReturn
             }
             $locked->forceFill([
                 'transfer_kind' => 'return',
+                'manual_return' => $manual,
                 'origin_reserve_transfer_id' => $origin->getKey(),
                 'terminal_reason' => $terminalReason,
                 'owner_type' => $owner->getMorphClass(),

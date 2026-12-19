@@ -25,6 +25,7 @@ use LBHurtado\XChange\Contracts\VoucherOperationalStatusResolverContract;
 use LBHurtado\XChange\Data\PayCode\PayCodeOperationalStatusData;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\PayoutDestinationRevision;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Models\VoucherClaimEvidence;
 use LBHurtado\XChange\Models\VoucherSliceExecution;
@@ -221,6 +222,9 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
 
             $label = $terminalReason === 'cancelled' ? 'cancelled' : 'expired';
 
+            $manualReturn = data_get($metadata, 'treasury.terminal_release.manual_return_reference');
+            $manualReturnPosted = is_string($manualReturn) && ReserveTransfer::query()
+                ->where('reference', $manualReturn)->where('status', 'returned')->exists();
             $returnQueued = (bool) config('x-change.reserve_transfer.returns_enabled', false)
                 && is_string(data_get($metadata, 'treasury.pay_code_reservation.reserve_transfer_reference'));
 
@@ -231,9 +235,12 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
                 $label => true,
                 'reason' => $reason,
                 'treasury_release' => $release->toArray(),
-                'messages' => [$returnQueued
-                    ? "Pay Code {$label}. Escrow return to the originating bank account is being processed."
-                    : "Pay Code {$label}. Reserved principal returned to Client Funds."],
+                'messages' => [match (true) {
+                    $manualReturnPosted => "Pay Code {$label}. Escrow returned to the originating Client Funds.",
+                    is_string($manualReturn) => "Pay Code {$label}. Escrow return {$manualReturn} is awaiting operator confirmation.",
+                    $returnQueued => "Pay Code {$label}. Escrow return to the originating bank account is being processed.",
+                    default => "Pay Code {$label}. Reserved principal returned to Client Funds.",
+                }],
             ];
         }, attempts: 5);
     }
