@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services;
 
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Contracts\SettlementReadinessGateContract;
 use LBHurtado\XChange\Contracts\VoucherFlowCapabilityResolverContract;
 use LBHurtado\XChange\Exceptions\VoucherRequiresSettlementEnvelope;
+use LBHurtado\XChange\Models\CampaignPaymentRecognition;
 
 class SettlementCollectionGate
 {
@@ -30,6 +32,21 @@ class SettlementCollectionGate
         if (SettlementRepaymentPolicy::forVoucher($voucher)) {
             if (! SettlementRepaymentPolicy::disbursed($voucher)) {
                 throw new \RuntimeException('Repayments become available after the initial disbursement succeeds.');
+            }
+
+            return;
+        }
+
+        if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true) {
+            $recognitionId = DB::table('x_change_collection_payment_pay_codes')->where('voucher_id', $voucher->getKey())->value('recognition_id');
+            $payment = CampaignPaymentRecognition::query()->find($recognitionId);
+            $envelope = $voucher->envelope()->first();
+            if ($payment?->provider_status !== 'settled' || ! $payment->destination_verified
+                || ! is_array(data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code'))
+                || $envelope?->driver_id !== 'x-change.campaign-settlement'
+                || data_get($envelope->payload, 'campaign_payment.reference') !== $payment->reference
+                || (int) round((float) $voucher->target_amount * 100) !== $payment->net_amount_minor) {
+                throw new VoucherRequiresSettlementEnvelope(voucher: $voucher, capabilities: $capabilities, message: 'The confirmed campaign payment does not match the settlement envelope.');
             }
 
             return;

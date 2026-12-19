@@ -30,6 +30,10 @@ final readonly class SendCollectionPaymentClaimSms
 
     public function handle(CampaignPaymentRecognition $payment, Voucher $voucher): void
     {
+        if (data_get($payment->binding?->permitted_payment_rules, 'claim_delivery') === 'share_only') {
+            return;
+        }
+
         $process = SettledPaymentProcess::query()
             ->where('payment_type', 'campaign_payment_recognition')
             ->where('payment_id', $payment->getKey())

@@ -56,7 +56,14 @@ final class CockpitCampaignEndpointController extends Controller
         $collection = $amount === null ? [] : [
             'entry_mode' => CampaignEntryMode::ReusablePaymentQr->value,
             'collection_amount_minor' => (int) round((float) $amount * 100),
+            'claim_delivery' => $validated['claim_delivery'] ?? 'automatic_sms',
         ];
+
+        if ($request->boolean('settlement_pay_code')) {
+            $collection['settlement_pay_code'] = [
+                'destination' => $validated['settlement_destination'] ?? null,
+            ];
+        }
 
         if ($request->filled('qr_merchant_name')) {
             $collection['qr_merchant_name'] = $validated['qr_merchant_name'];

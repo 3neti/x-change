@@ -92,7 +92,21 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
                 $isPhilhealth = data_get($input, 'execution.schema') === 'voucher.execution.v2'
                     && data_get($input, 'execution.driver') === 'settlement_envelope'
                     && data_get($input, 'execution.settlement.driver') === 'philhealth-bst';
-                if ($isPhilhealth) {
+                if (data_get($input, 'metadata.custom.collection_payment.settlement') === true) {
+                    foreach ($generated as $voucher) {
+                        app(EnvelopeService::class)->create(
+                            referenceCode: (string) $voucher->code,
+                            driverId: 'x-change.campaign-settlement',
+                            driverVersion: '1.0.0',
+                            reference: $voucher,
+                            initialPayload: [
+                                'campaign_payment' => ['reference' => data_get($input, 'metadata.custom.collection_payment.reference')],
+                                'survey' => ['shirt' => data_get($input, 'metadata.custom.collection_payment.shirt_claim')],
+                            ],
+                            actor: $issuer instanceof Model ? $issuer : null,
+                        );
+                    }
+                } elseif ($isPhilhealth) {
                     foreach ($generated as $voucher) {
                         app(EnvelopeService::class)->create(
                             referenceCode: (string) $voucher->code,

@@ -56,6 +56,7 @@ final class CreditCollectionCampaignProceedsJob implements ShouldBeUnique, Shoul
         return $recognition->provider_code === 'netbank'
             && $recognition->currency === 'PHP'
             && $recognition->provider_status === 'settled'
+            && ! is_array(data_get($recognition->binding?->permitted_payment_rules, 'settlement_pay_code'))
             && $recognition->canonical_provider_funding_observation_id !== null
             && data_get($recognition->campaignRecord()->settings, 'collection_amount_minor') !== null;
     }

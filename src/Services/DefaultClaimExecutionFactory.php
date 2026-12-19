@@ -15,6 +15,7 @@ use LBHurtado\XChange\Contracts\VoucherFlowCapabilityResolverContract;
 use LBHurtado\XChange\Data\VoucherFlow\VoucherFlowCapabilitiesData;
 use LBHurtado\XChange\Exceptions\VoucherCannotDisburse;
 use LBHurtado\XChange\Services\Campaigns\CampaignWorksheetAuthorizationExecutionService;
+use LBHurtado\XChange\Services\Execution\CollectionPaymentCompletionExecutionDriver;
 use Mockery\Exception\BadMethodCallException;
 
 class DefaultClaimExecutionFactory implements ClaimExecutionFactoryContract
@@ -30,6 +31,13 @@ class DefaultClaimExecutionFactory implements ClaimExecutionFactoryContract
         $capabilities = $this->flowResolver->resolve($voucher);
 
         if ($capabilities->type->isSettlement() && ! SettlementRepaymentPolicy::forVoucher($voucher)) {
+            if ($this->executionDriver($voucher) === CollectionPaymentCompletionExecutionDriver::Key
+                && data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
+                && (float) data_get($voucher->instructions, 'cash.amount') === 0.0
+                && app(VoucherCollectionProgressService::class)->compute($voucher)->is_fully_collected) {
+                return $this->redeemExecutor;
+            }
+
             if ($this->executionDriver($voucher) === 'campaign_worksheet_authorization') {
                 return $this->container->make(CampaignWorksheetAuthorizationExecutionService::class);
             }
