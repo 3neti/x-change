@@ -42,7 +42,7 @@ class SettlementCollectionGate
             $payment = CampaignPaymentRecognition::query()->find($recognitionId);
             $envelope = $voucher->envelope()->first();
             if ($payment?->provider_status !== 'settled' || ! $payment->destination_verified
-                || ! is_array(data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code'))
+                || ! is_array(data_get($payment->paymentRules(), 'settlement_pay_code'))
                 || $envelope?->driver_id !== 'x-change.campaign-settlement'
                 || data_get($envelope->payload, 'campaign_payment.reference') !== $payment->reference
                 || (int) round((float) $voucher->target_amount * 100) !== $payment->net_amount_minor) {

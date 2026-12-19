@@ -90,6 +90,7 @@ use LBHurtado\XChange\Console\Commands\AdoptXChangeCommand;
 use LBHurtado\XChange\Console\Commands\Affiliation\EnrollAffiliationRootCommand;
 use LBHurtado\XChange\Console\Commands\Banking\CommissionAssignedPayableQrCommand;
 use LBHurtado\XChange\Console\Commands\BootstrapXChangeFromManifestCommand;
+use LBHurtado\XChange\Console\Commands\Campaigns\EnableCampaignSettlementPayCodesCommand;
 use LBHurtado\XChange\Console\Commands\Campaigns\ProcessCampaignBatchFulfillmentOutboxCommand;
 use LBHurtado\XChange\Console\Commands\Campaigns\ShowCampaignPayoutRecoveryDeliveriesCommand;
 use LBHurtado\XChange\Console\Commands\Campaigns\SyncCampaignPaymentAddressesCommand;
@@ -1993,6 +1994,7 @@ class XChangeServiceProvider extends ServiceProvider
                 ReleaseStandingFundingStaleLeaseCommand::class,
                 ReconcileAmbiguousStandingFundingCommand::class,
                 CreditCampaignProceedsCommand::class,
+                EnableCampaignSettlementPayCodesCommand::class,
                 ReconcileDedicatedNetbankFundingReceiptCommand::class,
                 RetryStandingFundingAddressCommand::class,
                 ReplaySettledPaymentPipelineCommand::class,

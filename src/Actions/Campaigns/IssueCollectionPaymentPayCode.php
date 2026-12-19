@@ -40,7 +40,7 @@ final readonly class IssueCollectionPaymentPayCode
             }
 
             $mobile = $this->payerMobiles->resolve($payment);
-            $shirt = data_get($payment->binding?->permitted_payment_rules, 'shirt_claim');
+            $shirt = data_get($payment->paymentRules(), 'shirt_claim');
             $instructions = CollectionShirtClaim::instructions($payment->currency, $mobile, [
                 'reference' => $payment->reference,
                 'amount_minor' => $payment->gross_amount_minor,
@@ -51,7 +51,7 @@ final readonly class IssueCollectionPaymentPayCode
                 CollectionShirtClaim::quote($instructions, $this->quotes);
             }
 
-            $settlement = data_get($payment->binding?->permitted_payment_rules, 'settlement_pay_code');
+            $settlement = data_get($payment->paymentRules(), 'settlement_pay_code');
             if (is_array($settlement)) {
                 $instructions['voucher_type'] = 'settlement';
                 $instructions['target_amount'] = $payment->net_amount_minor / 100;

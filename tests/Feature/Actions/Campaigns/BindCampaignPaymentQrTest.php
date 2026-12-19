@@ -546,6 +546,58 @@ it('recognizes one qualifying fixed campaign payment exactly once and emits a re
         ->toThrow(LogicException::class, 'cannot be deleted');
 });
 
+it('cuts over one existing QR without changing rules for recognized or in-flight payments', function (): void {
+    $owner = campaignPaymentQrOwner();
+    $campaign = campaignPaymentQrCampaign($owner, CampaignEntryMode::ReusablePaymentQr);
+    [$address, $artifact] = campaignPaymentQrAddress($owner);
+    $rules = ['shirt_claim' => CollectionShirtClaim::choices('White, Blue', 'M, XL', 'Blue', 'XL')];
+    $binding = app(BindCampaignPaymentQr::class)->handle(
+        owner: $owner,
+        campaign: $campaign,
+        address: $address,
+        artifact: $artifact,
+        amountMode: CampaignPaymentAmountMode::Fixed,
+        fixedAmountMinor: 12_200,
+        permittedPaymentRules: $rules,
+    );
+    $rules = $binding->fresh()->permitted_payment_rules;
+    $recognize = app(RecognizeQualifyingCampaignPayment::class);
+    Event::fake([CampaignPaymentRecognized::class]);
+    $this->travel(2)->minutes();
+    $priorTime = now()->toImmutable()->subMinute();
+    $prior = campaignPaymentObservation($address, 'before-cutover', 'settled');
+    $earlier = $recognize->handle($binding, $prior)->recognition;
+    $pending = campaignPaymentObservation($address, 'in-flight-cutover', 'pending', occurredAt: $priorTime);
+    expect($recognize->handle($binding, $pending)->recognized())->toBeFalse();
+
+    $command = 'xchange:campaigns:enable-settlement-pay-codes';
+    $arguments = ['binding' => $binding->reference, 'amount-minor' => '12200'];
+    $this->artisan($command, $arguments)->assertExitCode(2);
+    $this->artisan($command, [...$arguments, 'amount-minor' => '50000', '--confirm' => true])->assertExitCode(1);
+    $this->artisan($command, [...$arguments, '--confirm' => true])->assertExitCode(0);
+    $cutover = DB::table('x_change_campaign_settlement_cutovers')->where('binding_id', $binding->id)->value('effective_at');
+    $this->travel(2)->minutes();
+    $this->artisan($command, [...$arguments, '--confirm' => true])->assertExitCode(0);
+
+    $late = campaignPaymentObservation($address, 'in-flight-cutover', 'settled', occurredAt: $priorTime);
+    $lateUnseen = campaignPaymentObservation($address, 'unseen-before-cutover', 'settled', occurredAt: $priorTime);
+    $after = campaignPaymentObservation($address, 'after-cutover', 'settled');
+    $future = $recognize->handle($binding, $after)->recognition;
+
+    expect($earlier->paymentRules())->toBe($rules)
+        ->and($recognize->handle($binding, $prior)->recognition?->is($earlier))->toBeTrue()
+        ->and($recognize->handle($binding, $late)->recognition?->paymentRules())->toBe($rules)
+        ->and($recognize->handle($binding, $lateUnseen)->recognition?->paymentRules())->toBe($rules)
+        ->and($future?->paymentRules())->toBe([...$rules, 'settlement_pay_code' => ['destination' => null]])
+        ->and($recognize->handle($binding, $after)->recognition?->is($future))->toBeTrue()
+        ->and($binding->fresh()->permitted_payment_rules)->toBe($rules)
+        ->and($binding->fresh()->qrArtifact->is($artifact))->toBeTrue()
+        ->and($binding->fresh()->standingFundingAddress->is($address))->toBeTrue()
+        ->and(DB::table('x_change_campaign_settlement_cutovers')->sole()->effective_at)->toBe($cutover);
+
+    Event::assertDispatchedTimes(CampaignPaymentRecognized::class, 4);
+});
+
 it('waits for settlement and quarantines terminal payments that fail binding rules', function (): void {
     $owner = campaignPaymentQrOwner();
     $campaign = campaignPaymentQrCampaign($owner, CampaignEntryMode::ReusablePaymentQr);
@@ -1879,7 +1931,7 @@ it('projects exactly two paid Cockpit leads after two equal payments and webhook
         })->etc());
 })->with(['ordinary timestamps' => false, 'quarantined one-day timestamp skew' => true, 'conflicting live timestamp pairs' => [true, true]]);
 
-it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims, bool $shareOnly = false, bool $settlement = false, bool $external = false): void {
+it('automatically credits two equal payments from one mobile and sends one claim SMS per paid row', function (bool $shirtClaims, bool $shareOnly = false, bool $settlement = false, bool $external = false, bool $cutover = false): void {
     Queue::fake();
     enableNetbankTreasuryForTests();
     config()->set('x-change.payment.auto_close_collectible_vouchers', true);
@@ -1907,7 +1959,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
         'usage_key' => array_key_first(config('x-change.campaigns.usage_profiles')),
         'pay_code_template_id' => $template->id,
         'collection_amount' => '10.00',
-        ...($settlement ? ['settlement_pay_code' => true] : []),
+        ...($settlement && ! $cutover ? ['settlement_pay_code' => true] : []),
         ...($external ? ['settlement_destination' => 'instapay.gcash.mobile:09179999999'] : []),
         ...($shareOnly ? ['claim_delivery' => 'share_only'] : []),
         ...($shirtClaims ? [
@@ -1936,9 +1988,17 @@ it('automatically credits two equal payments from one mobile and sends one claim
         permittedPaymentRules: [
             ...($shirtClaims ? ['shirt_claim' => $campaign->settings['shirt_claim']] : []),
             ...($shareOnly ? ['claim_delivery' => $campaign->settings['claim_delivery']] : []),
-            ...($settlement ? ['settlement_pay_code' => $campaign->settings['settlement_pay_code']] : []),
+            ...($settlement && ! $cutover ? ['settlement_pay_code' => $campaign->settings['settlement_pay_code']] : []),
         ],
     );
+    if ($cutover) {
+        $this->artisan('xchange:campaigns:enable-settlement-pay-codes', [
+            'binding' => $binding->reference,
+            'amount-minor' => '1000',
+            '--confirm' => true,
+        ])->assertExitCode(0);
+        $this->travel(2)->minutes();
+    }
     $fixture = fn (string $id) => new ProviderFundingObservationData(
         provider: 'netbank',
         providerTransactionId: $id,
@@ -2109,7 +2169,7 @@ it('automatically credits two equal payments from one mobile and sends one claim
                 && array_column($row['collection_payments'], 'claim_url') === [null, null]
                 && (! $shirtClaims || array_column(array_column($row['collection_payments'], 'shirt_answers'), 'size') === ['XL', 'M']);
         })->etc());
-})->with(['name only' => false, 'shirt choices' => true, 'share only' => [true, true], 'settlement auto SMS' => [true, false, true], 'settlement share only' => [true, true, true], 'settlement GCash' => [true, false, true, true]]);
+})->with(['name only' => false, 'shirt choices' => true, 'share only' => [true, true], 'settlement auto SMS' => [true, false, true], 'settlement share only' => [true, true, true], 'settlement GCash' => [true, false, true, true], 'settlement cutover' => [true, false, true, false, true]]);
 
 it('keeps an in-flight legacy collection link usable during a replay', function (): void {
     Queue::fake();

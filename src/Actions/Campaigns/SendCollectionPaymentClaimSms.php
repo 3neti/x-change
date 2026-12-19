@@ -30,7 +30,7 @@ final readonly class SendCollectionPaymentClaimSms
 
     public function handle(CampaignPaymentRecognition $payment, Voucher $voucher): void
     {
-        if (data_get($payment->binding?->permitted_payment_rules, 'claim_delivery') === 'share_only') {
+        if (data_get($payment->paymentRules(), 'claim_delivery') === 'share_only') {
             return;
         }
 

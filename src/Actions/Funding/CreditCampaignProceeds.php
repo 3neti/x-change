@@ -41,7 +41,7 @@ final readonly class CreditCampaignProceeds
         return DB::transaction(function () use ($paymentReference, $transactionId, $amountMinor, $settlementVoucher): AccountFundingReceipt {
             $payment = CampaignPaymentRecognition::query()->where('reference', $paymentReference)->lockForUpdate()->sole();
             $binding = $payment->binding;
-            if (is_array(data_get($binding?->permitted_payment_rules, 'settlement_pay_code'))
+            if (is_array(data_get($payment->paymentRules(), 'settlement_pay_code'))
                 && ($settlementVoucher === null || (string) DB::table('x_change_collection_payment_pay_codes')
                     ->where('recognition_id', $payment->getKey())->value('voucher_id') !== (string) $settlementVoucher->getKey())) {
                 throw FundingSettlementDenied::because('the campaign proceeds must be applied through their settlement Pay Code');

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Actions\Payment;
 
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
@@ -107,7 +109,7 @@ final readonly class RecognizeQualifyingCampaignPayment
                 'evidence_observation_ids' => $canonical->evidenceObservationIds,
                 'evidence_fingerprint' => hash('sha256', implode('|', $canonical->evidenceObservationIds)),
                 'binding_configuration_hash' => $lockedBinding->configuration_hash,
-                'rule_snapshot' => $lockedBinding->permitted_payment_rules ?? [],
+                'rule_snapshot' => $this->paymentRules($lockedBinding, $canonical, $evidence),
                 'recognized_at' => $recognizedAt,
             ]);
 
@@ -169,6 +171,33 @@ final readonly class RecognizeQualifyingCampaignPayment
         }
 
         return new CampaignPaymentRecognitionResultData(recognition: $recognition);
+    }
+
+    /**
+     * @param  Collection<int, ProviderFundingObservation>  $evidence
+     * @return array<string, mixed>
+     */
+    private function paymentRules(
+        CampaignPaymentQrBinding $binding,
+        CanonicalProviderFundingTransactionData $canonical,
+        Collection $evidence,
+    ): array {
+        $rules = $binding->permitted_payment_rules ?? [];
+        $effectiveAt = DB::table('x_change_campaign_settlement_cutovers')
+            ->where('binding_id', $binding->getKey())->value('effective_at');
+
+        if ($effectiveAt === null || $canonical->occurredAt === null) {
+            return $rules;
+        }
+
+        $cutover = CarbonImmutable::parse((string) $effectiveAt, 'UTC');
+        if ($canonical->occurredAt->lessThanOrEqualTo($cutover)
+            || $evidence->contains(static fn (ProviderFundingObservation $row): bool => $row->created_at === null || $row->created_at->lessThanOrEqualTo($cutover)
+                || $row->occurredAtInstant()?->greaterThan($cutover) !== true)) {
+            return $rules;
+        }
+
+        return [...$rules, 'settlement_pay_code' => ['destination' => null]];
     }
 
     private function assertBoundObservation(
