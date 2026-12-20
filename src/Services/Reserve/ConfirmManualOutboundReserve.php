@@ -10,7 +10,9 @@ use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\Voucher\Models\Voucher;
+use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Services\Treasury\TreasuryOperatorAuthority;
 use RuntimeException;
 
 final readonly class ConfirmManualOutboundReserve
@@ -29,6 +31,27 @@ final readonly class ConfirmManualOutboundReserve
             throw new RuntimeException('An authorized Treasury operator and a NetBank transaction ID are required.');
         }
 
+        return $this->recover($reference, $transactionId, $operatorId);
+    }
+
+    public function confirmFromCockpit(ReserveTransfer $transfer, Model $operator, string $transactionId, int $amountMinor, string $destination): Voucher
+    {
+        $authority = app(TreasuryOperatorAuthority::class);
+        $authority->assertAllows($operator, TreasuryOperatorCapability::ViewReconciliation);
+        $authority->assertAllows($operator, TreasuryOperatorCapability::ConfirmOutboundEscrow);
+        $this->assertRecoverable($transfer, $transactionId);
+        $this->transfers->assertFrozen($transfer);
+        $request = AccountTransferRequestData::from($transfer->request_ciphertext);
+        if ($request->amountMinor !== $amountMinor
+            || preg_replace('/\D+/', '', $request->destinationAccountNumber) !== preg_replace('/\D+/', '', $destination)) {
+            throw new RuntimeException('The Collect credit amount and destination must match the frozen issuance.');
+        }
+
+        return $this->recover($transfer->reference, $transactionId, 'cockpit:'.$operator->getMorphClass().':'.$operator->getKey());
+    }
+
+    private function recover(string $reference, string $transactionId, string $operatorId): Voucher
+    {
         $transfer = ReserveTransfer::query()->where('reference', $reference)
             ->where('provider', 'netbank')->where('transfer_kind', 'issuance')->sole();
         $this->assertRecoverable($transfer, $transactionId);
@@ -84,7 +107,9 @@ final readonly class ConfirmManualOutboundReserve
 
     private function assertRecoverable(ReserveTransfer $transfer, string $transactionId): void
     {
-        if (! $transfer->manual_return || $transfer->funding_order_id !== null
+        if ($transfer->provider !== 'netbank' || $transfer->transfer_kind !== 'issuance'
+            || ! ctype_digit($transactionId) || strlen($transactionId) > 32
+            || ! $transfer->manual_return || $transfer->funding_order_id !== null
             || $transfer->provider_transaction_id !== $transactionId || $transfer->currency !== 'PHP'
             || ! in_array((string) $transfer->bank_account_link_id, config('x-change.reserve_transfer.manual_return_account_links', []), true)
             || config('x-change.reserve_transfer.live_submission_enabled', false)

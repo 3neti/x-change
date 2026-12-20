@@ -36,6 +36,7 @@ use LBHurtado\XChange\Contracts\TreasuryPrincipalReferenceResolverContract;
 use LBHurtado\XChange\Contracts\WalletAccessContract;
 use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
+use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Exceptions\CommercialPricingChanged;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
@@ -44,6 +45,7 @@ use LBHurtado\XChange\Models\CommercialSale;
 use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\Banking\VoucherBankSourceSnapshot;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
@@ -1618,4 +1620,64 @@ it('dispatches fast checks only for recent submitted issuance reserves', functio
     Bus::assertNotDispatched(AdvanceReserveIssuanceJob::class);
     $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
     Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
+});
+
+it('requires Treasury authority and matching Collect evidence to confirm the original escrow once', function (): void {
+    [$owner, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set([
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $pending->bank_account_link_id],
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => AccountTransferDebitVerifier::class,
+    ]);
+    $bank = Mockery::mock(AccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldReceive('verifySettledDebit')->twice()->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
+            && $request->sourceAccountNumber === '111-111-11111-1'
+            && $request->destinationAccountNumber === '222-222-22222-2'
+            && $request->amountMinor === 1000,
+    ), '123456789')->andReturn(false, true);
+    $bank->shouldNotReceive('submit');
+    app()->instance(AccountTransferDebitVerifier::class, $bank);
+
+    $url = route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $pending->reference]);
+    $page = route('x-change.cockpit.treasury.account-grants.index');
+    $evidence = ['transaction_id' => '123456789', 'amount' => '10.00', 'destination' => '222-222-22222-2', 'collect_confirmed' => true];
+    $this->actingAs($owner)->postJson($url, $evidence)->assertForbidden();
+    $operator = actingAsTestUser(0);
+    foreach ([
+        TreasuryOperatorCapability::ViewReconciliation,
+        TreasuryOperatorCapability::ConfirmOutboundEscrow,
+    ] as $capability) {
+        TreasuryOperatorAuthorization::query()->create([
+            'operator_type' => $operator->getMorphClass(), 'operator_id' => $operator->getKey(),
+            'capability' => $capability->value, 'authorization_reference' => 'escrow-fixture:'.$capability->value,
+            'valid_from' => now()->subMinute(),
+        ]);
+    }
+    $this->getJson($page, ['X-Inertia' => 'true'])->assertOk()
+        ->assertJsonPath('props.treasury_escrow.transfers.0.transaction_id', '123456789');
+    $this->postJson($url, [...$evidence, 'collect_confirmed' => false])->assertUnprocessable();
+    $this->postJson($url, [...$evidence, 'amount' => '9.99'])->assertUnprocessable();
+    $this->postJson($url, [...$evidence, 'destination' => '111-111-11111-1'])->assertUnprocessable();
+    config()->set('x-change.reserve_transfer.returns_enabled', true);
+    $this->postJson($url, $evidence)->assertUnprocessable();
+    config()->set('x-change.reserve_transfer.returns_enabled', false);
+    config()->set('x-change.reserve_transfer.live_submission_enabled', true);
+    $this->postJson($url, $evidence)->assertUnprocessable();
+    config()->set('x-change.reserve_transfer.live_submission_enabled', false);
+    $this->postJson($url, $evidence)->assertUnprocessable();
+    expect($pending->refresh()->status)->toBe('pending')->and($pending->voucher_id)->toBeNull();
+
+    $this->travel(61)->seconds();
+    $this->post($url, $evidence)->assertRedirect($page);
+    $voucherId = $pending->refresh()->voucher_id;
+    $this->travel(61)->seconds();
+    $this->post($url, $evidence)->assertRedirect($page);
+
+    expect($pending->refresh()->status)->toBe('issued')->and($pending->voucher_id)->toBe($voucherId);
+    $journal = ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.manual_outbound_confirmed')->sole();
+    expect($journal->actor_id)->toBe('cockpit:'.$operator->getMorphClass().':'.$operator->getKey())
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
 });

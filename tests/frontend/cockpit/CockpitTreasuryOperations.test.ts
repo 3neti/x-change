@@ -1,3 +1,4 @@
+import { router } from "@inertiajs/vue3";
 import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import TreasuryOperations from "../../../resources/js/cockpit/pages/TreasuryOperations.vue";
@@ -8,6 +9,47 @@ vi.mock("@inertiajs/vue3", () => ({
 }));
 
 describe("Cockpit Treasury Operations", () => {
+  it("requires a Collect attestation and submits the entered evidence for the chosen reserve", async () => {
+    const access = { can_view: false, can_request: false, can_approve: false, can_execute: false };
+    const confirmation = {
+      reference: "rsv-example",
+      transaction_id: "123456789",
+      amount: "10.00",
+      source: "111-111-11111-1",
+      destination: "222-222-22222-2",
+      collect_url: "https://virtual.netbank.ph/transactions/channel/live/collect/detail/123456789",
+      confirm_url: "/x/cockpit/treasury-operations/escrow/rsv-example/confirm-collect",
+    };
+    const wrapper = mount(TreasuryOperations, {
+      props: {
+        treasuryAccountGrantStoreUrl: "/grants",
+        treasuryAccountGrants: { ...access, test_allocations_available: false, connections: [], recipients: [], grants: [] },
+        treasuryInstitutionFundStoreUrl: "/institution",
+        treasuryInstitutionFunds: { ...access, balance: "", candidates: [], classifications: [] },
+        treasuryReconciliationStoreUrl: "/reconciliation",
+        treasuryReconciliation: { ...access, connections: [], runs: [] },
+        treasuryEscrow: { available: true, confirmed_code: null, transfers: [confirmation] },
+      },
+      global: { stubs: { CockpitLayout: { template: "<main><slot /></main>" } } },
+    });
+    const review = wrapper.findAll("button").find((button) => button.text() === "Review Collect credit")!;
+    await review.trigger("click");
+    const form = wrapper.get('form');
+    const [transaction, amount, destination, attestation] = form.findAll("input");
+    expect(form.get("button").attributes()).toHaveProperty("disabled");
+    await transaction.setValue(confirmation.transaction_id);
+    await amount.setValue(confirmation.amount);
+    await destination.setValue(confirmation.destination);
+    await attestation.setValue(true);
+    await form.trigger("submit");
+    expect(router.post).toHaveBeenCalledWith(confirmation.confirm_url, {
+      transaction_id: confirmation.transaction_id, amount: confirmation.amount,
+      destination: confirmation.destination, collect_confirmed: true,
+    }, expect.any(Object));
+    expect(form.get("button").attributes()).toHaveProperty("disabled");
+    wrapper.unmount();
+  });
+
   it("shows a compact maker-checker Account Grant workspace", () => {
     const wrapper = mount(TreasuryOperations, {
       props: {

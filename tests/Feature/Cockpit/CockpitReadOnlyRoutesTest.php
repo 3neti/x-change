@@ -1403,6 +1403,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.provisioning.offers.revocations.store',
         'x-change.cockpit.provisioning.offers.supersessions.store',
         'x-change.cockpit.provisioning.offers.deliveries.store',
+        'x-change.cockpit.treasury.escrow.confirm-collect',
         'x-change.cockpit.treasury.account-grants.store',
         'x-change.cockpit.treasury.account-grants.approvals.store',
         'x-change.cockpit.treasury.account-grants.executions.store',
