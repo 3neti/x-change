@@ -670,7 +670,7 @@ it('rejects unavailable claim capabilities before bank submission', function ():
     expect($held->refresh()->issuance_snapshot_fingerprint)->toBeNull();
 });
 
-function postedReserveForIssuance(bool $billable = false, bool $plain = false, bool $pendingManual = false): array
+function postedReserveForIssuance(bool $billable = false, bool $plain = false, bool $pendingManual = false, bool $immediatePilot = false): array
 {
     [$owner, $assignment] = setupReserveHoldFixture($billable ? 10000 : 1000);
     if (! $billable) {
@@ -705,6 +705,26 @@ function postedReserveForIssuance(bool $billable = false, bool $plain = false, b
         app()->instance(EstimatePayCodeCost::class, $estimate);
     }
     $bound = app(ReserveIssuanceSnapshot::class)->bind($held, $owner, $input);
+    if ($immediatePilot) {
+        config()->set([
+            'x-change.reserve_transfer.enabled' => true,
+            'x-change.reserve_transfer.live_submission_enabled' => false,
+            'x-change.reserve_transfer.returns_enabled' => false,
+            'x-change.reserve_transfer.manual_return_account_links' => [(string) $bound->bank_account_link_id],
+            'x-change.reserve_transfer.immediate_submission' => [
+                'enabled' => true,
+                'owner_id' => (string) $bound->owner_id,
+                'account_link_id' => (string) $bound->bank_account_link_id,
+                'source_account' => '111-111-11111-1',
+                'destination_account' => '222-222-22222-2',
+            ],
+            'x-change.reserve_transfer.provider_class' => AccountTransferProvider::class,
+        ]);
+        app()->instance(AccountTransferProvider::class, $provider);
+        (new AdvanceReserveIssuanceJob($bound->id))->handle(app(AdvanceReserveBackedIssuance::class));
+
+        return [$owner, $bound->refresh()];
+    }
     $submitted = $transfers->submit($bound, $provider);
     if ($pendingManual) {
         return [$owner, $submitted];
@@ -1436,7 +1456,49 @@ it('advances a reserve issuance job using the registered provider only when enab
     expect($transfer->refresh()->status)->toBe('pending')->and($transfer->provider_transaction_id)->toBe('job-bank-1');
 });
 
-it('hands a dedicated quick-generate issuance to the reserve flow without contacting the bank', function (): void {
+it('rechecks the immediate submission pilot in the worker and leaves an uncertain transfer for recovery', function (): void {
+    $transfer = bindReserveForTest(readyReserveTransfer(app(DurableReserveTransfer::class)));
+    $transfer->forceFill(['manual_return' => true])->save();
+    $key = 'x-change.reserve_transfer.';
+    config()->set([
+        $key.'enabled' => true,
+        $key.'live_submission_enabled' => false,
+        $key.'returns_enabled' => true,
+        $key.'manual_return_account_links' => [(string) $transfer->bank_account_link_id],
+        $key.'immediate_submission' => [
+            'enabled' => true,
+            'owner_id' => (string) $transfer->owner_id,
+            'account_link_id' => (string) $transfer->bank_account_link_id,
+            'source_account' => '111-111-11111-1',
+            'destination_account' => '222-222-22222-2',
+        ],
+        $key.'provider_class' => AccountTransferProvider::class,
+    ]);
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldReceive('submit')->once()->andThrow(new RuntimeException('network timeout'));
+    app()->instance(AccountTransferProvider::class, $provider);
+
+    $job = new AdvanceReserveIssuanceJob($transfer->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    $job->handle($advance);
+    expect($transfer->refresh()->status)->toBe('held');
+    config()->set($key.'returns_enabled', false);
+    config()->set($key.'immediate_submission.enabled', false);
+    $job->handle($advance);
+    expect($transfer->refresh()->status)->toBe('held');
+
+    config()->set($key.'immediate_submission.enabled', true);
+    $job->handle($advance);
+    $job->handle($advance);
+    expect($transfer->refresh()->status)->toBe('uncertain')
+        ->and($transfer->voucher_id)->toBeNull()
+        ->and(config($key.'live_submission_enabled'))->toBeFalse()
+        ->and(config($key.'returns_enabled'))->toBeFalse();
+});
+
+it('hands a dedicated quick-generate issuance to the reserve flow and immediately queues only the commissioned route', function (string $scenario): void {
+    Queue::fake();
     [$owner, $assignment] = setupReserveHoldFixture();
     FundingDestinationPreference::query()->create([
         'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
@@ -1450,13 +1512,32 @@ it('hands a dedicated quick-generate issuance to the reserve flow without contac
     $estimate = Mockery::mock(EstimatePayCodeCost::class);
     $estimate->shouldReceive('handle')->andReturn(new PricingEstimateData(currency: 'PHP', total: 0, customer_charge_minor: 0));
     app()->instance(EstimatePayCodeCost::class, $estimate);
+    config()->set([
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => $scenario !== 'disabled',
+            'owner_id' => (string) ($scenario === 'different owner' ? $owner->id + 1 : $owner->id),
+            'account_link_id' => (string) ($scenario === 'different link' ? $assignment->provider_account_link_id + 1 : $assignment->provider_account_link_id),
+            'source_account' => $scenario === 'different source' ? '333-333-33333-3' : '111111111111',
+            'destination_account' => $scenario === 'different destination' ? '333-333-33333-3' : '222-222-22222-2',
+        ],
+    ]);
     $payload = validPayCodePayload(10);
     $response = $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload);
     $response->assertStatus(202)->assertJsonPath('schema', 'x-change.cockpit.reserve-issuance.v1')->assertJsonPath('status', 'processing');
     $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload)
         ->assertStatus(202)->assertJsonPath('reference', $response->json('reference'));
-    expect(ReserveTransfer::query()->count())->toBe(1)->and(ReserveTransfer::query()->sole()->status)->toBe('held');
-});
+    $transfer = ReserveTransfer::query()->sole();
+    expect($transfer->status)->toBe('held');
+    if ($scenario === 'enabled') {
+        Queue::assertPushedOn('x-change-issuance', AdvanceReserveIssuanceJob::class, fn ($job) => $job->transferId === $transfer->id);
+        Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
+    } else {
+        Queue::assertNotPushed(AdvanceReserveIssuanceJob::class);
+    }
+})->with(['enabled', 'disabled', 'different owner', 'different link', 'different source', 'different destination']);
 
 it('does not bypass reserve-backed issuance for a dedicated account batch', function (): void {
     [$owner, $assignment] = setupReserveHoldFixture(2000);
@@ -1623,8 +1704,10 @@ it('dispatches fast checks only for recent submitted issuance reserves', functio
 });
 
 it('requires Treasury authority and matching Collect evidence to confirm the original escrow once', function (): void {
-    [$owner, $pending] = postedReserveForIssuance(pendingManual: true);
+    [$owner, $pending] = postedReserveForIssuance(pendingManual: true, immediatePilot: true);
+    expect($pending->status)->toBe('pending')->and($pending->provider_transaction_id)->toBe('123456789');
     config()->set([
+        'x-change.reserve_transfer.enabled' => true,
         'x-change.reserve_transfer.manual_return_account_links' => [(string) $pending->bank_account_link_id],
         'x-change.reserve_transfer.live_submission_enabled' => false,
         'x-change.reserve_transfer.returns_enabled' => false,
@@ -1673,6 +1756,7 @@ it('requires Treasury authority and matching Collect evidence to confirm the ori
     $this->travel(61)->seconds();
     $this->post($url, $evidence)->assertRedirect($page);
     $voucherId = $pending->refresh()->voucher_id;
+    (new AdvanceReserveIssuanceJob($pending->id))->handle(app(AdvanceReserveBackedIssuance::class));
     $this->travel(61)->seconds();
     $this->post($url, $evidence)->assertRedirect($page);
 

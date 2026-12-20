@@ -14,6 +14,7 @@ use Illuminate\Queue\SerializesModels;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
 use RuntimeException;
 
 final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
@@ -65,7 +66,9 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
 
             return;
         }
-        if ($transfer->status === 'held' && ! (bool) config('x-change.reserve_transfer.live_submission_enabled', false)) {
+        if ($transfer->status === 'held'
+            && ! (bool) config('x-change.reserve_transfer.live_submission_enabled', false)
+            && ! app(ImmediateReserveSubmission::class)->allows($transfer)) {
             return;
         }
         if (! in_array($transfer->status, ['held', 'pending', 'provider_settled', 'treasury_posted', 'rejected'], true)) {
