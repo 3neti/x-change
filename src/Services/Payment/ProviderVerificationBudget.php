@@ -11,8 +11,9 @@ use Illuminate\Support\Facades\RateLimiter;
 final class ProviderVerificationBudget
 {
     /** @return array{allowed: bool, retry_after: int, reason: string} */
-    public function acquire(string $provider, bool $priority = false): array
+    public function acquire(string $provider, bool $priority = false, int $units = 1): array
     {
+        $units = max(1, $units);
         $provider = strtolower(trim($provider));
         $total = max(1, min((int) config('x-change.funding.verification_provider_rate_limit_per_minute', 30), (int) config('x-change.payment.attempts.verification_provider_rate_limit_per_minute', 30)));
         $reserved = $provider === 'netbank' && config('x-change.machine_sales.fast_verification.dedicated_enabled', false)
@@ -22,16 +23,23 @@ final class ProviderVerificationBudget
         $store = Cache::store(config('cache.limiter'));
 
         try {
-            return $store->lock('x-change:provider-verification-budget:'.$provider, 5)->block(2, function () use ($globalKey, $backgroundKey, $total, $reserved, $priority): array {
-                if (RateLimiter::tooManyAttempts($globalKey, $total)) {
+            return $store->lock('x-change:provider-verification-budget:'.$provider, 5)->block(2, function () use ($globalKey, $backgroundKey, $total, $reserved, $priority, $units): array {
+                if ($units > $total) {
+                    return ['allowed' => false, 'retry_after' => 60, 'reason' => 'provider_limit'];
+                }
+                if (RateLimiter::tooManyAttempts($globalKey, $total) || ($units > 1 && RateLimiter::remaining($globalKey, $total) < $units)) {
                     return ['allowed' => false, 'retry_after' => max(1, RateLimiter::availableIn($globalKey) + 1), 'reason' => 'provider_limit'];
                 }
-                if (! $priority && $reserved > 0 && RateLimiter::tooManyAttempts($backgroundKey, $total - $reserved)) {
+                if (! $priority && $reserved > 0 && $units > $total - $reserved) {
+                    return ['allowed' => false, 'retry_after' => 60, 'reason' => 'reserved_capacity'];
+                }
+                if (! $priority && $reserved > 0 && (RateLimiter::tooManyAttempts($backgroundKey, $total - $reserved)
+                    || ($units > 1 && RateLimiter::remaining($backgroundKey, $total - $reserved) < $units))) {
                     return ['allowed' => false, 'retry_after' => max(1, RateLimiter::availableIn($backgroundKey) + 1), 'reason' => 'reserved_capacity'];
                 }
-                RateLimiter::hit($globalKey, 60);
+                RateLimiter::increment($globalKey, 60, $units);
                 if (! $priority && $reserved > 0) {
-                    RateLimiter::hit($backgroundKey, max(1, RateLimiter::availableIn($globalKey)));
+                    RateLimiter::increment($backgroundKey, max(1, RateLimiter::availableIn($globalKey)), $units);
                 }
 
                 return ['allowed' => true, 'retry_after' => 0, 'reason' => 'available'];

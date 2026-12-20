@@ -7486,6 +7486,27 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           </template>
           <template v-else-if="reserveProgress.issuance.value?.status === 'processing'">
             <p>Your Pay Code is being prepared. Please do not submit it again.</p>
+            <template v-if="reserveProgress.issuance.value.check_url">
+              <p v-if="reserveProgress.issuance.value.escrow_check?.outcome === 'deferred'">
+                The bank check was deferred. We’ll check again automatically.
+              </p>
+              <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'awaiting_evidence'">
+                Waiting for verified bank settlement evidence.
+              </p>
+              <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'verified'">
+                Escrow verified. Finishing issuance.
+              </p>
+              <p v-if="reserveProgress.issuance.value.escrow_check?.last_checked_at">
+                Last checked {{ new Date(reserveProgress.issuance.value.escrow_check.last_checked_at).toLocaleString() }}
+              </p>
+              <p v-if="reserveProgress.escrowError.value || reserveProgress.issuance.value.escrow_check?.outcome === 'check_failed'">
+                The escrow check is temporarily unavailable. Automatic checks continue.
+              </p>
+              <button type="button" class="mt-2 underline" data-testid="reserve-escrow-check"
+                :disabled="reserveProgress.checkingEscrow.value" @click="reserveProgress.checkEscrow(csrfHeader())">
+                {{ reserveProgress.checkingEscrow.value ? 'Checking escrow…' : 'Check escrow now' }}
+              </button>
+            </template>
           </template>
           <template v-else-if="reserveProgress.issuance.value?.status === 'needs_review'">
             <p>Your request needs review. Please do not submit it again.</p>

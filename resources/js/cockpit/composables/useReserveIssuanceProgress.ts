@@ -12,6 +12,8 @@ export type ReserveIssuance = {
   status_url: string;
   detail_url: string | null;
   voucher?: ReserveIssuedVoucher;
+  check_url?: string | null;
+  escrow_check?: { outcome: string; last_checked_at: string | null } | null;
 };
 
 function isIssuance(value: unknown): value is ReserveIssuance {
@@ -25,6 +27,9 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   const issuance = ref<ReserveIssuance | null>(null);
   const checking = ref(Boolean(indexUrl));
   const error = ref(false);
+  const checkingEscrow = ref(false);
+  const escrowError = ref(false);
+  let requestVersion = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
   const announced = new Set<string>();
@@ -47,25 +52,60 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   }
 
   async function refresh(): Promise<void> {
-    if (!issuance.value?.status_url || disposed) return;
+    if (!issuance.value?.status_url || disposed || checkingEscrow.value) return;
+    if (timer !== null) clearTimeout(timer);
+    const version = ++requestVersion;
     try {
       const response = await fetch(issuance.value.status_url, { credentials: "same-origin", headers: { Accept: "application/json" } });
       if (!response.ok) throw new Error("Status unavailable");
       const body: unknown = await response.json();
       if (!isIssuance(body) || body.reference !== issuance.value.reference || body.status_url !== issuance.value.status_url) throw new Error("Invalid status");
-      if (disposed) return;
+      if (disposed || version !== requestVersion) return;
       accept(body);
       error.value = false;
     } catch {
+      if (disposed || version !== requestVersion) return;
       error.value = true;
     }
     schedule();
   }
 
+  async function checkEscrow(headers: Record<string, string>): Promise<void> {
+    const current = issuance.value;
+    if (!current?.check_url || checkingEscrow.value || disposed) return;
+    if (timer !== null) clearTimeout(timer);
+    const version = ++requestVersion;
+    checkingEscrow.value = true;
+    escrowError.value = false;
+    try {
+      const response = await fetch(current.check_url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json", ...headers },
+      });
+      if (!response.ok) throw new Error("Escrow check unavailable");
+      const body: unknown = await response.json();
+      if (!isIssuance(body) || body.reference !== current.reference || body.status_url !== current.status_url) {
+        throw new Error("Invalid escrow check");
+      }
+      if (!disposed && version === requestVersion) {
+        accept(body);
+        error.value = false;
+      }
+    } catch {
+      if (!disposed && version === requestVersion) escrowError.value = true;
+    } finally {
+      checkingEscrow.value = false;
+      if (version === requestVersion) schedule();
+    }
+  }
+
   function track(value: ReserveIssuance, announce = true): void {
     if (timer !== null) clearTimeout(timer);
+    requestVersion++;
     accept(value, announce);
     error.value = false;
+    escrowError.value = false;
     schedule();
   }
 
@@ -91,5 +131,5 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   }
 
   onUnmounted(() => { disposed = true; if (timer !== null) clearTimeout(timer); });
-  return { issuance, checking, error, blocking, track, restore, refresh };
+  return { issuance, checking, error, blocking, track, restore, refresh, checkEscrow, checkingEscrow, escrowError };
 }

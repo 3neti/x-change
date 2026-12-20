@@ -10,9 +10,9 @@ use LBHurtado\XChange\Services\Cockpit\IssuedPayCodePresenter;
 
 final readonly class ReserveIssuanceStatusPresenter
 {
-    public function __construct(private IssuedPayCodePresenter $issuedPayCode) {}
+    public function __construct(private IssuedPayCodePresenter $issuedPayCode, private CheckReserveEscrow $escrow) {}
 
-    /** @return array{reference: string, status: string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string, voucher?: array<string, mixed>|null} */
+    /** @return array{reference: string, status: string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string, voucher?: array<string, mixed>, check_url: ?string, escrow_check?: array<string, mixed>|null} */
     public function present(ReserveTransfer $transfer, ?string $knownCode = null, bool $codeLoaded = false, bool $includeVoucher = false): array
     {
         $status = match ($transfer->status) {
@@ -30,7 +30,13 @@ final readonly class ReserveIssuanceStatusPresenter
             $status = 'needs_review';
         }
 
+        $canCheck = config('x-change.reserve_transfer.enabled', false) && $transfer->transfer_kind === 'issuance'
+            && $status === 'processing' && filled($transfer->provider_transaction_id)
+            && in_array($transfer->status, ['pending', 'provider_settled', 'treasury_posted'], true);
+
         return [
+            'check_url' => $canCheck ? route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $transfer->reference], false) : null,
+            ...($includeVoucher ? ['escrow_check' => $this->escrow->latest($transfer)] : []),
             'reference' => $transfer->reference, 'status' => $status,
             'amount_minor' => $transfer->amount_minor, 'currency' => $transfer->currency,
             'pay_code' => $status === 'issued' ? $code : null,
