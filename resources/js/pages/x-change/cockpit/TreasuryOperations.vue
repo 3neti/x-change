@@ -13,6 +13,7 @@ defineProps<{
   treasury_institution_fund_store_url: string;
   treasury_reconciliation: TreasuryOperationsProps["treasuryReconciliation"];
   treasury_reconciliation_store_url: string;
+  treasury_escrow?: TreasuryOperationsProps["treasuryEscrow"];
 }>();
 </script>
 
@@ -25,5 +26,6 @@ defineProps<{
     :treasury-institution-fund-store-url="treasury_institution_fund_store_url"
     :treasury-reconciliation="treasury_reconciliation"
     :treasury-reconciliation-store-url="treasury_reconciliation_store_url"
+    :treasury-escrow="treasury_escrow"
   />
 </template>

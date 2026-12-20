@@ -10,6 +10,16 @@ import {
 import { computed, reactive, ref } from "vue";
 import CockpitLayout from "../layouts/CockpitLayout.vue";
 
+type EscrowTransfer = {
+  reference: string;
+  transaction_id: string;
+  amount: string;
+  source: string;
+  destination: string;
+  collect_url: string;
+  confirm_url: string;
+};
+
 type Recipient = { id: string; name: string; identity: string };
 type Grant = {
   reference: string;
@@ -101,7 +111,35 @@ const props = defineProps<{
     runs: ReconciliationRun[];
   };
   treasuryReconciliationStoreUrl: string;
+  treasuryEscrow?: {
+    available: boolean;
+    confirmed_code: string | null;
+    transfers: EscrowTransfer[];
+  } | null;
 }>();
+
+const selectedEscrow = ref<EscrowTransfer | null>(null);
+const escrowForm = reactive({ transaction_id: "", amount: "", destination: "", collect_confirmed: false });
+const confirmingEscrow = ref(false);
+const escrowError = ref("");
+
+function selectEscrow(transfer: EscrowTransfer): void {
+  selectedEscrow.value = transfer;
+  Object.assign(escrowForm, { transaction_id: "", amount: "", destination: "", collect_confirmed: false });
+  escrowError.value = "";
+}
+
+function confirmEscrow(): void {
+  if (!selectedEscrow.value || !props.treasuryEscrow?.available || confirmingEscrow.value || !escrowForm.collect_confirmed) return;
+  confirmingEscrow.value = true;
+  escrowError.value = "";
+  router.post(selectedEscrow.value.confirm_url, { ...escrowForm }, {
+    preserveScroll: true,
+    onSuccess: () => { selectedEscrow.value = null; },
+    onError: (errors) => { escrowError.value = Object.values(errors).join(" "); },
+    onFinish: () => { confirmingEscrow.value = false; },
+  });
+}
 
 const form = reactive({
   recipient_id: props.treasuryAccountGrants.recipients[0]?.id ?? "",
@@ -295,6 +333,39 @@ function submitReconciliation(): void {
               <ShieldCheck class="size-4" /> Submit For Approval
             </button>
           </div>
+        </form>
+      </section>
+
+      <section v-if="treasuryEscrow" class="rounded-2xl border border-border bg-card p-5 shadow-sm">
+        <h2 class="text-lg font-semibold">Escrow credit confirmation</h2>
+        <p v-if="treasuryEscrow.confirmed_code" class="mt-2" role="status">
+          Pay Code {{ treasuryEscrow.confirmed_code }} is issued against verified escrow.
+        </p>
+        <p v-if="!treasuryEscrow.available" class="mt-2 text-sm text-muted-foreground">
+          Confirmation requires new escrow submissions and automatic returns to be paused.
+        </p>
+        <p v-else-if="!treasuryEscrow.transfers.length" class="mt-2 text-sm text-muted-foreground">No escrow transfers awaiting confirmation.</p>
+        <ul v-else class="mt-3 grid gap-2">
+          <li v-for="transfer in treasuryEscrow.transfers" :key="transfer.reference" class="flex flex-wrap items-center gap-3">
+            <span>NetBank {{ transfer.transaction_id }} · ₱{{ transfer.amount }} · {{ transfer.source }} → {{ transfer.destination }}</span>
+            <button type="button" class="underline" :disabled="confirmingEscrow" @click="selectEscrow(transfer)">Review Collect credit</button>
+          </li>
+        </ul>
+        <form v-if="selectedEscrow && treasuryEscrow.available" class="mt-4 grid gap-3 rounded-xl border border-border p-4" @submit.prevent="confirmEscrow">
+          <a class="underline" :href="selectedEscrow.collect_url" target="_blank" rel="noopener noreferrer">Open NetBank Collect record {{ selectedEscrow.transaction_id }}</a>
+          <p class="text-sm">Enter the values shown in Collect. x-change verifies the settled source debit before posting escrow and issuing the Pay Code.</p>
+          <label class="grid gap-1 text-sm">Collect transaction ID<input v-model="escrowForm.transaction_id" required inputmode="numeric" class="rounded border border-border bg-background p-2" /></label>
+          <label class="grid gap-1 text-sm">Credited amount (PHP)<input v-model="escrowForm.amount" required inputmode="decimal" class="rounded border border-border bg-background p-2" /></label>
+          <label class="grid gap-1 text-sm">Destination bank account<input v-model="escrowForm.destination" required class="rounded border border-border bg-background p-2" /></label>
+          <label class="flex items-start gap-2 text-sm">
+            <input v-model="escrowForm.collect_confirmed" type="checkbox" required />
+            I confirmed the settled DIRECT credit matches this transfer and the full amount reached escrow without a fee.
+          </label>
+          <p v-if="escrowError" role="alert" class="text-sm text-destructive">{{ escrowError }}</p>
+          <button type="submit" class="w-fit rounded bg-primary px-3 py-2 text-primary-foreground"
+            :disabled="confirmingEscrow || !escrowForm.collect_confirmed">
+            {{ confirmingEscrow ? "Verifying…" : "Confirm credit and issue Pay Code" }}
+          </button>
         </form>
       </section>
 

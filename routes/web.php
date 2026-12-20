@@ -147,6 +147,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantAp
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantExecutionController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantPageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryEscrowConfirmationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryInstitutionFundClassificationExecutionController;
@@ -629,6 +630,9 @@ Route::prefix('x')->middleware([
             ->name('x-change.cockpit.provisioning.offers.deliveries.store');
         Route::get('treasury-operations', CockpitTreasuryAccountGrantPageController::class)
             ->name('x-change.cockpit.treasury.account-grants.index');
+        Route::post('treasury-operations/escrow/{reference}/confirm-collect', CockpitTreasuryEscrowConfirmationController::class)
+            ->middleware('throttle:6,1,treasury-escrow-collect:')
+            ->name('x-change.cockpit.treasury.escrow.confirm-collect');
         Route::post('treasury-operations/account-grants', [CockpitTreasuryAccountGrantController::class, 'store'])
             ->middleware('throttle:6,1')
             ->name('x-change.cockpit.treasury.account-grants.store');
