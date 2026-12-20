@@ -326,7 +326,7 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                     $request->user(), null, (int) round((float) $amount * 100),
                     (string) data_get($payload, 'cash.currency', 'PHP'), $key, $payload,
                 );
-                $status = app(ReserveIssuanceStatusPresenter::class)->present($transfer);
+                $status = app(ReserveIssuanceStatusPresenter::class)->present($transfer, includeVoucher: true);
 
                 return response()->json([
                     'schema' => 'x-change.cockpit.reserve-issuance.v1',

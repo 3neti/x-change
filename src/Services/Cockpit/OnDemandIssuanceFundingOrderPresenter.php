@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Cockpit;
 
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\URL;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\Funding\RequestOnDemandPayCodeIssuanceRetry;
-use LBHurtado\XChange\Contracts\ClaimShareCardUrlResolverContract;
 use LBHurtado\XChange\Enums\FundingIntentStatus;
 use LBHurtado\XChange\Enums\IssuanceBatchStatus;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
@@ -16,17 +14,13 @@ use LBHurtado\XChange\Models\Checkout;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Models\ReserveTransfer;
-use LBHurtado\XChange\Services\QrArtifactFactory;
-use LBHurtado\XChange\Services\Stamp\StampProviderIdentity;
-use Throwable;
 
 final readonly class OnDemandIssuanceFundingOrderPresenter
 {
     public function __construct(
         private FundingInstructionPresenter $instructions,
         private FundingMethodSelectorCockpitReadModel $selectors,
-        private QrArtifactFactory $qrArtifacts,
-        private ClaimShareCardUrlResolverContract $shareCardUrls,
+        private IssuedPayCodePresenter $issuedPayCode,
         private RequestOnDemandPayCodeIssuanceRetry $retry,
         private ProviderFailureSupportBrief $supportBrief,
     ) {}
@@ -176,7 +170,11 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
                 'late_payment_detected_at' => $order->late_payment_detected_at?->toIso8601String(),
                 'voucher' => ! $order->voucher instanceof Voucher
                     ? null
-                    : $this->voucher($order->voucher, $order),
+                    : $this->issuedPayCode->present(
+                        $order->voucher,
+                        data_get($order->instructions_ciphertext, 'cash.amount', 0),
+                        (string) (data_get($order->instructions_ciphertext, 'cash.currency') ?: $order->currency),
+                    ),
                 'receipt' => $this->receipt($order),
             ],
             'monitor' => $this->monitor($order),
@@ -248,45 +246,6 @@ final readonly class OnDemandIssuanceFundingOrderPresenter
             && $order->fundingIntent?->status === FundingIntentStatus::PendingInstructions
             && ($order->reserved_client_funds_minor === 0 || $order->treasury_hold_reference !== null)
             && data_get($order->metadata, 'funding_instruction_failure.retryable') === true;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function voucher(Voucher $voucher, PayCodeIssuanceFundingOrder $order): array
-    {
-        $claimUrl = route('x-change.claim.show', ['code' => $voucher->code]);
-        $directClaimQr = $this->qrArtifacts->payCode((string) $voucher->code, $claimUrl);
-        $claimEntryQr = $this->qrArtifacts->claimEntry((string) $voucher->code);
-        $amount = data_get($order->instructions_ciphertext, 'cash.amount', 0);
-        $currency = data_get($order->instructions_ciphertext, 'cash.currency', $order->currency);
-
-        return [
-            'code' => $voucher->code,
-            'stamp_provider' => app(StampProviderIdentity::class)->forVoucher($voucher)['code'] ?? null,
-            'stamp_presentation' => data_get($voucher, 'metadata.instructions.metadata.custom.stamp_presentation'),
-            'amount' => is_numeric($amount) ? (float) $amount : 0.0,
-            'currency' => is_string($currency) && $currency !== '' ? $currency : $order->currency,
-            'claim_url' => $claimUrl,
-            'claim_qr' => $directClaimQr->image_data_uri,
-            'qr_artifacts' => [
-                'direct_claim' => $directClaimQr->toArray(),
-                'claim_entry' => $claimEntryQr->toArray(),
-            ],
-            'share_card_url' => $this->shareCardUrl($voucher),
-            'detail_url' => Route::has('x-change.cockpit.pay-codes.show')
-                ? route('x-change.cockpit.pay-codes.show', ['code' => $voucher->code], false)
-                : null,
-        ];
-    }
-
-    private function shareCardUrl(Voucher $voucher): string
-    {
-        try {
-            return $this->shareCardUrls->resolve($voucher);
-        } catch (Throwable) {
-            return route('x-change.claim.share-card', ['code' => $voucher->code]);
-        }
     }
 
     /**

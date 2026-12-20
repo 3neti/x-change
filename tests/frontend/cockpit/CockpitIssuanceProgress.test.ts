@@ -165,3 +165,38 @@ it("keeps QR Ph selected during real parent-owned status and verification pollin
   expect(fetch.mock.calls.some(([url]) => url === awaiting.actions.verify)).toBe(true);
   expect(qrTab().attributes("aria-selected")).toBe("true");
 });
+
+it("opens the existing stamp dialog when a restored escrow issuance settles", async () => {
+  const pending = {
+    reference: "rsv-1",
+    status: "processing",
+    amount_minor: 10000,
+    currency: "PHP",
+    pay_code: null,
+    status_url: "/reserve/rsv-1",
+    detail_url: null,
+  };
+  const voucher = issued().order.voucher!;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => ({
+    ok: true,
+    json: async () => String(url) === "/reserve"
+      ? { issuances: [pending] }
+      : { ...pending, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher },
+  }) as Response);
+  const wrapper = mount(Panel, {
+    props: { templates: cockpitQuickGenerateTemplates, reserveIssuanceIndexUrl: "/reserve" },
+    global: { stubs: { Teleport: true } },
+  });
+  wrappers.push(wrapper);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text()).toContain("being prepared");
+  expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(5000);
+
+  const dialog = wrapper.findComponent(IssuedDialog);
+  expect(dialog.props("open")).toBe(true);
+  expect(dialog.props("code")).toBe(voucher.code);
+  expect(dialog.props("claimUrl")).toBe(voucher.claim_url);
+  expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(1);
+});

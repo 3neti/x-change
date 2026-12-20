@@ -19,6 +19,6 @@ final class CockpitReserveIssuanceStatusController
         $transfer = ReserveTransfer::query()->whereMorphedTo('owner', $owner)
             ->where('reference', $reference)->firstOrFail();
 
-        return response()->json($presenter->present($transfer))->header('Cache-Control', 'no-store');
+        return response()->json($presenter->present($transfer, includeVoucher: true))->header('Cache-Control', 'no-store');
     }
 }

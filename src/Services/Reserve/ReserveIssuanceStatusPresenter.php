@@ -6,11 +6,14 @@ namespace LBHurtado\XChange\Services\Reserve;
 
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Services\Cockpit\IssuedPayCodePresenter;
 
-final class ReserveIssuanceStatusPresenter
+final readonly class ReserveIssuanceStatusPresenter
 {
-    /** @return array{reference: string, status: string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string} */
-    public function present(ReserveTransfer $transfer, ?string $knownCode = null, bool $codeLoaded = false): array
+    public function __construct(private IssuedPayCodePresenter $issuedPayCode) {}
+
+    /** @return array{reference: string, status: string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string, voucher?: array<string, mixed>|null} */
+    public function present(ReserveTransfer $transfer, ?string $knownCode = null, bool $codeLoaded = false, bool $includeVoucher = false): array
     {
         $status = match ($transfer->status) {
             'prepared', 'held', 'submitting', 'pending', 'provider_settled', 'treasury_posted' => 'processing',
@@ -19,8 +22,10 @@ final class ReserveIssuanceStatusPresenter
             'issued' => 'issued',
             default => 'needs_review',
         };
+        $voucher = $includeVoucher && $status === 'issued' && $transfer->voucher_id !== null
+            ? Voucher::query()->find($transfer->voucher_id) : null;
         $code = $status === 'issued' && $transfer->voucher_id !== null
-            ? ($codeLoaded ? $knownCode : Voucher::query()->whereKey($transfer->voucher_id)->value('code')) : null;
+            ? ($includeVoucher ? $voucher?->code : ($codeLoaded ? $knownCode : Voucher::query()->whereKey($transfer->voucher_id)->value('code'))) : null;
         if ($status === 'issued' && ! is_string($code)) {
             $status = 'needs_review';
         }
@@ -30,6 +35,9 @@ final class ReserveIssuanceStatusPresenter
             'amount_minor' => $transfer->amount_minor, 'currency' => $transfer->currency,
             'pay_code' => $status === 'issued' ? $code : null,
             'status_url' => route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $transfer->reference], false),
+            ...($voucher instanceof Voucher ? [
+                'voucher' => $this->issuedPayCode->present($voucher, $transfer->amount_minor / 100, $transfer->currency),
+            ] : []),
             'detail_url' => $status === 'issued' ? route('x-change.cockpit.pay-codes.show', ['code' => $code], false) : null,
         ];
     }
