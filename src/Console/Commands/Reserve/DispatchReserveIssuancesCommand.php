@@ -10,7 +10,7 @@ use LBHurtado\XChange\Models\ReserveTransfer;
 
 final class DispatchReserveIssuancesCommand extends Command
 {
-    protected $signature = 'xchange:reserve:dispatch-issuances {--limit=100}';
+    protected $signature = 'xchange:reserve:dispatch-issuances {--limit=100} {--fast : Check recently submitted reserves only}';
 
     protected $description = 'Dispatch safe advancement of pending reserve-backed issuances';
 
@@ -22,12 +22,18 @@ final class DispatchReserveIssuancesCommand extends Command
             return self::SUCCESS;
         }
         $count = 0;
-        ReserveTransfer::query()->where(function ($query): void {
-            $query->whereIn('status', ['held', 'pending', 'provider_settled', 'treasury_posted', 'rejected'])
-                ->orWhere(function ($query): void {
-                    $query->where('status', 'submitting')->where('submitted_at', '<=', now()->subMinutes(10));
-                });
-        })->oldest('updated_at')->limit(max(1, min(1000, (int) $this->option('limit'))))->get()
+        $query = ReserveTransfer::query()->where('transfer_kind', 'issuance');
+        if ($this->option('fast')) {
+            $query->where('status', 'pending')->whereNotNull('provider_transaction_id')->where('submitted_at', '>=', now()->subSeconds(90));
+        } else {
+            $query->where(function ($query): void {
+                $query->whereIn('status', ['held', 'pending', 'provider_settled', 'treasury_posted', 'rejected'])
+                    ->orWhere(function ($query): void {
+                        $query->where('status', 'submitting')->where('submitted_at', '<=', now()->subMinutes(10));
+                    });
+            });
+        }
+        $query->oldest('updated_at')->limit(max(1, min(1000, (int) $this->option('limit'))))->get()
             ->each(function (ReserveTransfer $transfer) use (&$count): void {
                 AdvanceReserveIssuanceJob::dispatch($transfer->getKey());
                 $count++;

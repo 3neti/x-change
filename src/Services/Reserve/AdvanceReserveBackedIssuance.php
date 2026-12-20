@@ -18,6 +18,7 @@ final readonly class AdvanceReserveBackedIssuance
         private ReserveTransferTreasuryPosting $posting,
         private IssueReserveBackedPayCode $issuance,
         private ReserveTransferRelease $release,
+        private CheckReserveEscrow $escrow,
     ) {}
 
     public function recoverInterrupted(ReserveTransfer $transfer, Model $owner): ReserveTransfer
@@ -30,7 +31,7 @@ final readonly class AdvanceReserveBackedIssuance
         return $this->transfers->markInterruptedUncertain($current);
     }
 
-    public function advance(ReserveTransfer $transfer, Model $owner, AccountTransferProvider $provider): ReserveTransfer
+    public function advance(ReserveTransfer $transfer, Model $owner, AccountTransferProvider $provider, ?int $queueDelayMs = null): ReserveTransfer
     {
         $current = $transfer->fresh();
         if ($current->owner_type !== $owner->getMorphClass() || (string) $current->owner_id !== (string) $owner->getKey()
@@ -40,8 +41,19 @@ final readonly class AdvanceReserveBackedIssuance
         if ($current->status === 'held') {
             return $this->transfers->submit($current, $provider);
         }
+
+        return $this->advanceSubmitted($current, $owner, $provider, queueDelayMs: $queueDelayMs);
+    }
+
+    public function advanceSubmitted(ReserveTransfer $transfer, Model $owner, AccountTransferProvider $provider, bool $operator = false, ?int $queueDelayMs = null): ReserveTransfer
+    {
+        $current = $transfer->fresh();
+        if ($current->transfer_kind !== 'issuance' || $current->owner_type !== $owner->getMorphClass()
+            || (string) $current->owner_id !== (string) $owner->getKey() || $current->provider !== $provider->providerCode()) {
+            throw new RuntimeException('The reserve transfer is unavailable for this account.');
+        }
         if ($current->status === 'pending') {
-            $current = $this->transfers->check($current, $provider);
+            $current = $this->escrow->check($current, $provider, $operator, $queueDelayMs);
         }
         if ($current->status === 'rejected') {
             if ($current->funding_order_id !== null) {

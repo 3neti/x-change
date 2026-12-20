@@ -200,3 +200,39 @@ it("opens the existing stamp dialog when a restored escrow issuance settles", as
   expect(dialog.props("claimUrl")).toBe(voucher.claim_url);
   expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(1);
 });
+
+it("checks escrow synchronously and opens the stamp for the same reserve", async () => {
+  const pending = {
+    reference: "rsv-existing",
+    status: "processing",
+    amount_minor: 10000,
+    currency: "PHP",
+    pay_code: null,
+    status_url: "/reserve/rsv-existing",
+    check_url: "/reserve/rsv-existing/check-escrow",
+    detail_url: null,
+  };
+  const voucher = issued().order.voucher!;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => ({
+    ok: true,
+    json: async () => String(url) === "/reserve"
+      ? { issuances: [pending] }
+      : { ...pending, check_url: null, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher },
+  }) as Response);
+  const wrapper = mount(Panel, {
+    props: { templates: cockpitQuickGenerateTemplates, reserveIssuanceIndexUrl: "/reserve" },
+    global: { stubs: { Teleport: true } },
+  });
+  wrappers.push(wrapper);
+  await vi.advanceTimersByTimeAsync(0);
+
+  await wrapper.get('[data-testid="reserve-escrow-check"]').trigger("click");
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(fetch.mock.calls.filter(([, options]) => options?.method === "POST")).toEqual([
+    [pending.check_url, expect.objectContaining({ credentials: "same-origin" })],
+  ]);
+  expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(true);
+  expect(wrapper.findComponent(IssuedDialog).props("code")).toBe(voucher.code);
+  expect(wrapper.find('[data-testid="reserve-escrow-check"]').exists()).toBe(false);
+});

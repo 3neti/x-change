@@ -132,6 +132,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateFundingPr
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateInterpretController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGenerateMutationRouteShellController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitQuickGeneratePageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveEscrowCheckController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceIndexController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceRecoveryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitReserveIssuanceStatusController;
@@ -1045,6 +1046,9 @@ Route::prefix('x')->middleware([
         Route::post('quick-generate/reserve-issuances/{reference}/recover', CockpitReserveIssuanceRecoveryController::class)
             ->middleware('throttle:6,1,quick-generate-reserve-recovery:')
             ->name('x-change.cockpit.quick-generate.reserve-issuances.recover');
+        Route::post('quick-generate/reserve-issuances/{reference}/check-escrow', CockpitReserveEscrowCheckController::class)
+            ->middleware('throttle:6,1,quick-generate-reserve-escrow:')
+            ->name('x-change.cockpit.quick-generate.reserve-issuances.check-escrow');
         Route::get('quick-generate/reserve-issuances/{reference}', CockpitReserveIssuanceStatusController::class)
             ->middleware('throttle:60,1,quick-generate-reserve-status:')
             ->name('x-change.cockpit.quick-generate.reserve-issuances.show');

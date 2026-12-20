@@ -26,8 +26,11 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
 
     public int $timeout = 60;
 
+    public ?int $queuedAt = null;
+
     public function __construct(public readonly int $transferId)
     {
+        $this->queuedAt = now()->timestamp;
         $this->onQueue((string) config('x-change.reserve_transfer.queue', 'x-change-issuance'));
     }
 
@@ -52,6 +55,9 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
         if (! $transfer || ! $owner instanceof Model) {
             throw new RuntimeException('The reserve issuance owner is unavailable.');
         }
+        if ($transfer->transfer_kind !== 'issuance') {
+            return;
+        }
         if ($transfer->status === 'submitting') {
             if ($transfer->submitted_at !== null && ! $transfer->submitted_at->isAfter(now()->subMinutes(10))) {
                 $advance->recoverInterrupted($transfer, $owner);
@@ -67,13 +73,13 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
         }
         $providerClass = config('x-change.reserve_transfer.provider_class')
             ?: config('emi.account_transfer_providers.'.$transfer->provider);
-        if (! is_string($providerClass) || ! class_exists($providerClass)) {
+        if (! is_string($providerClass) || (! class_exists($providerClass) && ! app()->bound($providerClass))) {
             throw new RuntimeException('The reserve transfer provider is unavailable.');
         }
         $provider = app($providerClass);
         if (! $provider instanceof AccountTransferProvider) {
             throw new RuntimeException('The reserve transfer provider is invalid.');
         }
-        $advance->advance($transfer, $owner, $provider);
+        $advance->advance($transfer, $owner, $provider, $this->queuedAt === null ? null : max(0, now()->timestamp - $this->queuedAt) * 1000);
     }
 }

@@ -6,6 +6,7 @@ use Bavix\Wallet\Exceptions\BalanceIsEmpty;
 use Bavix\Wallet\Exceptions\InsufficientFunds;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
@@ -48,6 +49,7 @@ use LBHurtado\XChange\Services\Banking\VoucherBankSourceSnapshot;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
+use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\BuildReserveReturnRequest;
 use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
@@ -1049,6 +1051,7 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
     expect($bound->refresh()->status)->toBe('pending');
     $job->handle($advance);
     expect($bound->refresh()->status)->toBe('pending');
+    $this->travel(10)->seconds();
     $job->handle($advance);
     $completed = $bound->refresh();
     expect($completed->status)->toBe('issued');
@@ -1519,4 +1522,100 @@ it('blocks dedicated-account disbursement while reserve issuance is disabled bef
         ->postJson(route('x-change.cockpit.quick-generate.store'), validPayCodePayload(10))
         ->assertUnprocessable()->assertJsonValidationErrors('submission');
     expect(ReserveTransfer::query()->count())->toBe(0);
+});
+
+it('checks only the existing submitted escrow and issues once when matching evidence arrives', function (): void {
+    [$owner, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.enabled', true);
+    config()->set('x-change.reserve_transfer.live_submission_enabled', false);
+    config()->set('x-change.reserve_transfer.returns_enabled', false);
+
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldNotReceive('submit');
+    $provider->shouldReceive('checkStatus')->with('123456789')->twice()->andReturn(
+        new AccountTransferResultData(AccountTransferStatus::Uncertain, '123456789'),
+        new AccountTransferResultData(AccountTransferStatus::Settled, '123456789', new AccountTransferEvidenceData(
+            $pending->reference, '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0,
+        )),
+    );
+    app()->instance(AccountTransferProvider::class, $provider);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferProvider::class);
+
+    $parameters = ['reference' => $pending->reference];
+    $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', $parameters);
+    $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', $parameters);
+    $this->getJson($status)->assertOk()->assertJsonPath('escrow_check', null);
+
+    actingAsTestUser(0);
+    $this->postJson($url)->assertNotFound();
+    $this->actingAs($owner);
+    $lock = Cache::lock('x-change:reserve-escrow-check:'.$pending->id.':lock', 120);
+    $lock->get(function () use ($url): void {
+        $this->postJson($url)->assertOk()->assertJsonPath('escrow_check', null);
+    });
+
+    $job = new AdvanceReserveIssuanceJob($pending->id);
+    $this->travel(2)->seconds();
+    $job->handle(app(AdvanceReserveBackedIssuance::class));
+    $this->postJson($url)->assertOk()->assertJsonPath('status', 'processing')
+        ->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
+        ->assertJsonPath('escrow_check.trigger', 'worker')
+        ->assertJsonPath('escrow_check.queue_delay_ms', 2000);
+    expect($pending->refresh()->voucher_id)->toBeNull();
+
+    $this->travel(10)->seconds();
+    $response = $this->postJson($url)->assertOk()->assertJsonPath('status', 'issued')
+        ->assertJsonPath('escrow_check.outcome', 'verified')
+        ->assertJsonPath('escrow_check.trigger', 'operator')
+        ->assertJsonPath('check_url', null);
+    $code = $response->json('voucher.code');
+    expect($code)->toBeString();
+    $this->postJson($url)->assertOk()->assertJsonPath('voucher.code', $code);
+    expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+});
+
+it('defers escrow checks under the shared budget without contacting the provider', function (): void {
+    [, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.enabled', true);
+    config()->set('x-change.funding.verification_provider_rate_limit_per_minute', 3);
+    $budget = app(ProviderVerificationBudget::class);
+    expect($budget->acquire('netbank')['allowed'])->toBeTrue();
+
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldNotReceive('checkStatus');
+    $provider->shouldNotReceive('submit');
+    app()->instance(AccountTransferProvider::class, $provider);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferProvider::class);
+
+    $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $pending->reference]);
+    $this->postJson($url)->assertOk()->assertJsonPath('status', 'processing')
+        ->assertJsonPath('escrow_check.outcome', 'deferred')
+        ->assertJsonPath('escrow_check.reason', 'provider_limit')
+        ->assertJsonPath('escrow_check.last_checked_at', null);
+    expect($pending->refresh()->voucher_id)->toBeNull();
+});
+
+it('never uses Check escrow now to submit a held transfer', function (): void {
+    $held = bindReserveForTest(readyReserveTransfer(app(DurableReserveTransfer::class)));
+    config()->set('x-change.reserve_transfer.enabled', true);
+    config()->set('x-change.reserve_transfer.live_submission_enabled', true);
+    $this->postJson(route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $held->reference]))->assertConflict();
+    expect($held->refresh()->status)->toBe('held')->and($held->provider_transaction_id)->toBeNull();
+});
+
+it('dispatches fast checks only for recent submitted issuance reserves', function (): void {
+    [, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.enabled', true);
+    Bus::fake();
+    $this->artisan('xchange:reserve:dispatch-issuances', ['--fast' => true])->assertSuccessful();
+    Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
+    Bus::assertDispatched(AdvanceReserveIssuanceJob::class, fn ($job) => $job->transferId === $pending->id);
+    $this->travel(121)->seconds();
+    Bus::fake();
+    $this->artisan('xchange:reserve:dispatch-issuances', ['--fast' => true])->assertSuccessful();
+    Bus::assertNotDispatched(AdvanceReserveIssuanceJob::class);
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
 });

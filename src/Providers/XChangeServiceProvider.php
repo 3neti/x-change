@@ -2339,6 +2339,8 @@ class XChangeServiceProvider extends ServiceProvider
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
                 $schedule->command('xchange:reserve:dispatch-issuances --limit=100')
                     ->name('xchange:reserve:dispatch-issuances')->everyMinute()->onOneServer()->withoutOverlapping(5);
+                $schedule->command('xchange:reserve:dispatch-issuances --fast --limit=10')
+                    ->name('xchange:reserve:dispatch-issuances:fast')->everyTenSeconds()->onOneServer()->withoutOverlapping(1)->runInBackground();
             });
         }
 
