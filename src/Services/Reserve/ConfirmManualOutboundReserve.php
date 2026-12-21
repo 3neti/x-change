@@ -9,10 +9,10 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
+use LBHurtado\EmiCore\Contracts\StructuredAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
-use LBHurtado\PaymentGateway\Contracts\ProvidesNetbankDebitVerification;
-use LBHurtado\PaymentGateway\Enums\NetbankDebitVerification;
+use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Models\ReserveTransfer;
@@ -56,7 +56,7 @@ final readonly class ConfirmManualOutboundReserve
         }
 
         $operatorReference = 'cockpit:'.$operator->getMorphClass().':'.$operator->getKey();
-        if (! ($this->provider() instanceof ProvidesNetbankDebitVerification) || $transfer->status !== 'pending') {
+        if (! ($this->provider() instanceof StructuredAccountTransferDebitVerifier) || $transfer->status !== 'pending') {
             return $this->recover($transfer->reference, $transactionId, $operatorReference);
         }
 
@@ -139,7 +139,7 @@ final readonly class ConfirmManualOutboundReserve
         }
 
         $provider = $this->provider();
-        if (! $provider instanceof ProvidesNetbankDebitVerification || $provider->providerCode() !== 'netbank') {
+        if (! $provider instanceof StructuredAccountTransferDebitVerifier || $provider->providerCode() !== 'netbank') {
             $this->recordConfirmation($transfer, $confirmation, 'review_required', 'structured_verifier_unavailable');
 
             return null;
@@ -157,9 +157,9 @@ final readonly class ConfirmManualOutboundReserve
         $confirmation['retry_at'] = now()->timestamp + self::RETRY_DELAYS[$attempt];
         $this->recordConfirmation($transfer, $confirmation, 'awaiting_debit', 'checking');
         $request = AccountTransferRequestData::from($transfer->request_ciphertext);
-        $result = $provider->inspectSettledDebit($request, $confirmation['transaction_id']);
+        $result = $provider->inspectAccountTransferDebit($request, $confirmation['transaction_id']);
 
-        if ($result === NetbankDebitVerification::Verified) {
+        if ($result === AccountTransferDebitVerification::Verified) {
             return $this->recover($transfer->reference, $confirmation['transaction_id'], $confirmation['operator'], $result);
         }
 
@@ -185,7 +185,7 @@ final readonly class ConfirmManualOutboundReserve
         return is_string($providerClass) && (class_exists($providerClass) || app()->bound($providerClass)) ? app($providerClass) : null;
     }
 
-    private function recover(string $reference, string $transactionId, string $operatorId, ?NetbankDebitVerification $verification = null): Voucher
+    private function recover(string $reference, string $transactionId, string $operatorId, ?AccountTransferDebitVerification $verification = null): Voucher
     {
         $transfer = ReserveTransfer::query()->where('reference', $reference)
             ->where('provider', 'netbank')->where('transfer_kind', 'issuance')->sole();
@@ -204,12 +204,12 @@ final readonly class ConfirmManualOutboundReserve
         return $this->issuance->issue($posted, $owner);
     }
 
-    private function confirmSettlement(ReserveTransfer $transfer, string $transactionId, string $operatorId, ?NetbankDebitVerification $verification): ReserveTransfer
+    private function confirmSettlement(ReserveTransfer $transfer, string $transactionId, string $operatorId, ?AccountTransferDebitVerification $verification): ReserveTransfer
     {
         $this->transfers->assertFrozen($transfer);
         $request = AccountTransferRequestData::from($transfer->request_ciphertext);
         $provider = $this->provider();
-        if ($verification !== NetbankDebitVerification::Verified
+        if ($verification !== AccountTransferDebitVerification::Verified
             && (! $provider instanceof AccountTransferDebitVerifier || $provider->providerCode() !== 'netbank'
                 || ! $provider->verifySettledDebit($request, $transactionId))) {
             throw new RuntimeException('The settled NetBank transfer and its source debit must match the frozen issuance.');

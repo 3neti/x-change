@@ -13,13 +13,13 @@ use Illuminate\Validation\ValidationException;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
+use LBHurtado\EmiCore\Contracts\StructuredAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
+use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
-use LBHurtado\PaymentGateway\Contracts\ProvidesNetbankDebitVerification;
-use LBHurtado\PaymentGateway\Enums\NetbankDebitVerification;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
@@ -1788,7 +1788,7 @@ it('recovers an audited Collect confirmation without another submission', functi
         'x-change.reserve_transfer.manual_return_account_links' => [(string) $transfer->bank_account_link_id],
         'x-change.reserve_transfer.live_submission_enabled' => false,
         'x-change.reserve_transfer.returns_enabled' => false,
-        'x-change.reserve_transfer.provider_class' => ProvidesNetbankDebitVerification::class,
+        'x-change.reserve_transfer.provider_class' => StructuredAccountTransferDebitVerifier::class,
     ]);
     $operator = actingAsTestUser(0);
     foreach ([TreasuryOperatorCapability::ViewReconciliation, TreasuryOperatorCapability::ConfirmOutboundEscrow] as $capability) {
@@ -1799,21 +1799,21 @@ it('recovers an audited Collect confirmation without another submission', functi
         ]);
     }
 
-    $bank = Mockery::mock(ProvidesNetbankDebitVerification::class);
+    $bank = Mockery::mock(StructuredAccountTransferDebitVerifier::class);
     $bank->shouldReceive('providerCode')->andReturn('netbank');
     $bank->shouldNotReceive('submit');
     $bank->shouldNotReceive('checkStatus');
     $bank->shouldNotReceive('verifySettledDebit');
     $outcomes = match ($scenario) {
-        'recovers' => [NetbankDebitVerification::DebitMissing, NetbankDebitVerification::ProviderUnavailable, NetbankDebitVerification::Verified],
-        'conflicting' => [NetbankDebitVerification::ConflictingEvidence],
-        default => array_fill(0, 4, NetbankDebitVerification::DebitMissing),
+        'recovers' => [AccountTransferDebitVerification::DebitMissing, AccountTransferDebitVerification::ProviderUnavailable, AccountTransferDebitVerification::Verified],
+        'conflicting' => [AccountTransferDebitVerification::ConflictingEvidence],
+        default => array_fill(0, 4, AccountTransferDebitVerification::DebitMissing),
     };
-    $bank->shouldReceive('inspectSettledDebit')->times(count($outcomes))->with(Mockery::on(
+    $bank->shouldReceive('inspectAccountTransferDebit')->times(count($outcomes))->with(Mockery::on(
         fn (AccountTransferRequestData $request): bool => $request->reference === $transfer->reference
             && $request->amountMinor === 1000 && $request->destinationAccountNumber === '222-222-22222-2',
     ), '123456789')->andReturn(...$outcomes);
-    app()->instance(ProvidesNetbankDebitVerification::class, $bank);
+    app()->instance(StructuredAccountTransferDebitVerifier::class, $bank);
 
     $url = route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]);
     $page = route('x-change.cockpit.treasury.account-grants.index');
