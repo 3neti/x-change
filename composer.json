@@ -168,6 +168,7 @@
     "scripts": {
         "test": "php -d memory_limit=2G vendor/bin/pest",
         "test:unit": "php -d memory_limit=2G vendor/bin/pest",
+        "lifecycle:escrow-sandbox": "APP_ENV=testing DB_CONNECTION=sqlite DB_DATABASE=:memory: CACHE_STORE=array QUEUE_CONNECTION=sync php vendor/bin/pest tests/Feature/Reserve/DurableReserveTransferTest.php --filter='isolated 0068' --compact",
         "test:coverage": "php -d memory_limit=2G vendor/bin/pest --coverage"
     }
 }

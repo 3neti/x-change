@@ -8,6 +8,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
@@ -20,6 +21,7 @@ use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
 use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
+use LBHurtado\PaymentGateway\Adapters\NetbankAccountTransferProvider;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
@@ -183,8 +185,11 @@ it('never submits before the treasury hold exists', function (): void {
     expect($service->submit(bindReserveForTest($transfer), $provider)->status)->toBe('prepared');
 });
 
-function setupReserveHoldFixture(int $funds = 1000): array
-{
+function setupReserveHoldFixture(
+    int $funds = 1000,
+    string $source = '111-111-11111-1',
+    string $destination = '222-222-22222-2',
+): array {
     enableNetbankTreasuryForTests();
     $owner = actingAsTestUser(0);
     if ($funds > 0) {
@@ -198,14 +203,14 @@ function setupReserveHoldFixture(int $funds = 1000): array
     ];
     config()->set('x-change.treasury.connections', $connections);
     config()->set('x-change.funding.providers.netbank.treasury', ['inventory_reference' => 'inventory:reserve', 'settlement_resource_reference' => 'resource:reserve']);
-    config()->set('payment-gateway.netbank.funding.corporate_account_number', '222-222-22222-2');
-    config()->set('omnipay.gateways.netbank.options.sourceAccountNumber', '222-222-22222-2');
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', $destination);
+    config()->set('omnipay.gateways.netbank.options.sourceAccountNumber', $destination);
     config()->set('omnipay.gateways.netbank.options.senderCustomerId', '9876');
     foreach ([TreasuryProviderConnectionCatalog::class, TreasuryPreflightService::class, TreasuryProvisioningService::class, TreasuryAccountPortfolioProvisioningContract::class, TreasuryConfigurationValidator::class] as $abstract) {
         app()->forgetInstance($abstract);
     }
     $assignment = app(AssignNetbankAccount::class)->handle($owner, [
-        'account_number' => '111-111-11111-1', 'account_name' => 'Example', 'customer_id' => '1234', 'vca_alias' => '54321',
+        'account_number' => $source, 'account_name' => 'Example', 'customer_id' => '1234', 'vca_alias' => '54321',
     ]);
     app(AssignedBankTreasuryConnection::class)->bind($owner, $assignment->id, 'netbank-primary');
     $assignment->providerAccountLink->forceFill(['status' => 'ready', 'ready_at' => now(), 'capabilities' => ['disbursement']])->save();
@@ -1857,3 +1862,116 @@ it('recovers an audited Collect confirmation without another submission', functi
             ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(0);
     }
 })->with(['recovers', 'conflicting', 'exhausted']);
+
+it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario): void {
+    expect(app()->environment('testing'))->toBeTrue()
+        ->and(DB::connection()->getDatabaseName())->toBe(':memory:');
+
+    Http::preventStrayRequests();
+    Queue::fake();
+    $source = '113-001-00006-8';
+    $escrow = '113-001-00001-9';
+    [$owner, $assignment] = setupReserveHoldFixture(15000, $source, $escrow);
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    config()->set([
+        'x-change.commercial.billing.mode' => 'informational',
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => NetbankAccountTransferProvider::class,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => true, 'owner_id' => (string) $owner->id,
+            'account_link_id' => (string) $assignment->provider_account_link_id,
+            'source_account' => $source, 'destination_account' => $escrow,
+        ],
+        'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'x-change.issuance_funding.on_demand.enabled' => false,
+        'x-change.provider_runtime.default_provider' => 'netbank',
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Shared Escrow',
+        'payment-gateway.netbank.funding.api_url' => 'https://netbank-escrow.test',
+        'payment-gateway.netbank.funding.token_url' => 'https://netbank-escrow.test/token',
+        'payment-gateway.netbank.funding.client_id' => 'fixture-0068',
+        'payment-gateway.netbank.funding.client_secret' => 'fixture-only-credentials',
+        'payment-gateway.netbank.funding.account_transactions_endpoint' => '/v1/accounts/{account_number}/transactions',
+    ]);
+    $estimate = Mockery::mock(EstimatePayCodeCost::class);
+    $estimate->shouldReceive('handle')->andReturn(new PricingEstimateData(currency: 'PHP', total: 0, customer_charge_minor: 0));
+    app()->instance(EstimatePayCodeCost::class, $estimate);
+
+    $inventory = app(TreasuryInventoryOperationContract::class);
+    $inventory->registerInventory(new TreasuryInventoryData(
+        'inventory:netbank:vca-cash', 'cash_at_bank', 'PHP', 0, 'requested', 'fixture-inventory-0068', 'resource:netbank:corporate-vca',
+    ));
+    $inventory->recognize(new TreasuryInventoryRecognitionData(
+        'fixture-funds-0068', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca',
+        15000, 'PHP', 'requested', 'fixture-funds-0068', externalReference: 'fixture-deposit-0068',
+    ));
+
+    $url = route('x-change.cockpit.quick-generate.store');
+    $payload = validPayCodePayload(150);
+    $response = $this->withHeader('Idempotency-Key', 'sandbox-0068-0019')->postJson($url, $payload)->assertAccepted();
+    $this->withHeader('Idempotency-Key', 'sandbox-0068-0019')->postJson($url, $payload)
+        ->assertAccepted()->assertJsonPath('reference', $response->json('reference'));
+    $transfer = ReserveTransfer::query()->sole();
+    Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
+
+    $transaction = '90000680019';
+    $detail = [
+        'transaction_id' => $transaction, 'status' => 'Settled', 'reference_id' => $transfer->reference,
+        'source_account' => ['account_number' => $source], 'customer_id' => '1234',
+        'destination_account' => ['account_number' => $escrow], 'settlement_rail' => 'DIRECT',
+        'amount' => ['cur' => 'PHP', 'num' => '15000'],
+        'fees' => [['amount' => ['cur' => 'PHP', 'num' => '15000']]],
+    ];
+    $recovered = false;
+    Http::fake([
+        'https://netbank-escrow.test/token' => Http::response(['access_token' => 'fixture-access-token']),
+        'https://netbank-escrow.test/v1/transactions' => Http::response(['status' => 'Pending', 'transaction_id' => $transaction]),
+        'https://netbank-escrow.test/v1/transactions/'.$transaction => fn () => Http::response($detail),
+        'https://netbank-escrow.test/v1/accounts/'.$source.'/transactions?*' => Http::response(['result' => [[...$detail, 'type' => 'Debit']]]),
+        'https://netbank-escrow.test/v1/accounts/'.$escrow.'/transactions?*' => function () use ($scenario, &$recovered, $detail) {
+            $credit = [...$detail, 'type' => 'Credit'];
+
+            return match (true) {
+                $scenario === 'outage' && ! $recovered => Http::response([], 503),
+                $scenario === 'debit only' || ($scenario === 'delayed credit' && ! $recovered) => Http::response(['result' => []]),
+                $scenario === 'conflicting credit' => Http::response(['result' => [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '14999']]]]),
+                $scenario === 'duplicate credit' => Http::response(['result' => [$credit, $credit]]),
+                default => Http::response(['result' => [$credit]]),
+            };
+        },
+    ]);
+
+    $job = new AdvanceReserveIssuanceJob($transfer->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    $job->handle($advance);
+    expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull();
+    $job->handle($advance);
+    if ($scenario !== 'exact settlement') {
+        expect($transfer->refresh()->status)->toBe('pending')
+            ->and($transfer->treasury_posted_at)->toBeNull()->and($transfer->voucher_id)->toBeNull();
+    }
+    $recovered = true;
+    $this->travel(61)->seconds();
+    $job->handle($advance);
+    $job->handle($advance);
+
+    $issued = in_array($scenario, ['exact settlement', 'delayed credit', 'outage'], true);
+    expect($transfer->refresh()->status)->toBe($issued ? 'issued' : 'pending')
+        ->and($transfer->collect_confirmation)->toBeNull()
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe((int) $issued)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe((int) $issued);
+    if ($issued) {
+        expect(app(VoucherBankSourceSnapshot::class)->forVoucher(Voucher::query()->findOrFail($transfer->voucher_id))['account_number'])->toBe($escrow);
+    }
+    $submissions = Http::recorded(fn ($request) => $request->method() === 'POST' && $request->url() === 'https://netbank-escrow.test/v1/transactions');
+    expect($submissions)->toHaveCount(1)
+        ->and($submissions->first()[0]['source_account_number'])->toBe($source)
+        ->and($submissions->first()[0]['destination_account']['account_number'])->toBe($escrow)
+        ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
+        ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
+})->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
