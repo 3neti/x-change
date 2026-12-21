@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Actions\Funding;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\XChange\Contracts\AuditLoggerContract;
 use LBHurtado\XChange\Data\Funding\NetbankReusableFundingAddressData;
@@ -36,14 +37,15 @@ final class GenerateNetbankReusableFundingAddress
     {
         $this->assertEnabled();
         $accountReference = $this->accounts->resolve($owner, 'netbank', 'PHP');
-        $existingAddress = $this->existingAddress($owner);
+        $destination = $this->destinations->resolve($owner, $accountReference);
+        $existingAddress = $this->existingAddress($owner, $destination);
 
         if ($existingAddress instanceof StandingFundingAddress
             && ! hash_equals(
                 $this->bindings->current($existingAddress)->accountReference,
                 $accountReference,
             )
-            && $existingAddress->receipts()->exists()) {
+            && ($destination->mode === 'dedicated' || $existingAddress->receipts()->exists())) {
             throw StandingFundingAddressConflict::migrationRequired(
                 $existingAddress->reference,
             );
@@ -60,7 +62,7 @@ final class GenerateNetbankReusableFundingAddress
             purpose: FundingAddressPurpose::AccountFunding,
             recognitionMode: $mode,
             currency: 'PHP',
-            destination: $this->destinations->resolve($owner, $accountReference),
+            destination: $destination,
             routingReference: $this->routingReference(
                 $owner,
                 $accountReference,
@@ -140,7 +142,7 @@ final class GenerateNetbankReusableFundingAddress
         return $profile->routingReference;
     }
 
-    private function existingAddress(Model $owner): ?StandingFundingAddress
+    private function existingAddress(Model $owner, FundingDestinationData $destination): ?StandingFundingAddress
     {
         $addresses = StandingFundingAddress::query()
             ->whereMorphedTo('owner', $owner)
@@ -148,9 +150,17 @@ final class GenerateNetbankReusableFundingAddress
             ->where('purpose', FundingAddressPurpose::AccountFunding)
             ->where('currency', 'PHP')
             ->where('status', FundingAddressStatus::Active)
-            ->where('derivation_scheme', 'netbank-mobile-v1')
-            ->limit(2)
-            ->get();
+            ->when($destination->mode !== 'dedicated', fn ($query) => $query->where('derivation_scheme', 'netbank-mobile-v1'))
+            ->get()
+            ->filter(function (StandingFundingAddress $address) use ($destination): bool {
+                $snapshot = $this->bindings->current($address)->destinationSnapshot;
+                if ($destination->mode !== 'dedicated') {
+                    return data_get($snapshot, 'mode', 'shared') !== 'dedicated';
+                }
+
+                return data_get($snapshot, 'mode') === 'dedicated'
+                    && data_get($snapshot, 'metadata.assigned_bank_account_link_id') === data_get($destination->metadata, 'assigned_bank_account_link_id');
+            });
 
         if ($addresses->count() > 1) {
             throw StandingFundingAddressConflict::alreadyBound();

@@ -9,21 +9,41 @@ use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\XChange\Contracts\FundingAccountCreditContract;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
+use LBHurtado\XChange\Models\FundingDestinationPreference;
+use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
+use LBHurtado\XChange\Services\Banking\SharedBankTreasuryConnection;
+use RuntimeException;
 
 final readonly class StandingFundingAccountReferenceResolver
 {
     public function __construct(
         private FundingAccountCreditContract $accounts,
+        private AssignedBankTreasuryConnection $assigned,
+        private SharedBankTreasuryConnection $shared,
     ) {}
 
     public function resolve(Model $owner, string $provider, string $currency): string
     {
+        $provider = mb_strtolower(trim($provider));
+        $currency = mb_strtoupper(trim($currency));
+        $preference = $provider === 'netbank' ? FundingDestinationPreference::query()
+            ->whereMorphedTo('owner', $owner)->where('provider_code', $provider)->first() : null;
+        $dedicated = $preference?->mode === 'dedicated';
+        try {
+            $connection = $dedicated
+                ? $this->assigned->resolve($owner, (int) $preference->provider_account_link_id)
+                : $this->shared->resolveIfAccountsAssigned($provider, $currency);
+        } catch (RuntimeException $exception) {
+            throw new FundingDestinationUnavailable('The selected funding account Treasury connection is unavailable.', previous: $exception);
+        }
+
         $positions = TreasuryPosition::query()
             ->whereMorphedTo('principal', $owner)
-            ->where('provider', mb_strtolower(trim($provider)))
-            ->where('currency', mb_strtoupper(trim($currency)))
+            ->where('provider', $provider)
+            ->where('currency', $currency)
             ->where('purpose', TreasuryPositionPurpose::ClientFunds)
             ->where('status', 'active')
+            ->when($connection, fn ($query) => $query->where('connection_reference', $connection->reference))
             ->get();
 
         if ($positions->count() > 1) {
@@ -45,6 +65,10 @@ final readonly class StandingFundingAccountReferenceResolver
             }
 
             return $reference;
+        }
+
+        if ($dedicated) {
+            throw new FundingDestinationUnavailable('The selected funding account has no active Client Funds Position.');
         }
 
         if (method_exists($owner, 'wallets')) {
