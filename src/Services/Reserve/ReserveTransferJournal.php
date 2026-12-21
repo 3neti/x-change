@@ -94,6 +94,24 @@ final readonly class ReserveTransferJournal
         $this->recordManualCollectConfirmation($transfer, $operatorId, 'manual_return');
     }
 
+    public function recordCollectAttestation(ReserveTransfer $transfer, string $operatorId): void
+    {
+        $this->recorder->record(new ExecutionJournalEntryData(
+            eventType: 'reserve_transfer.collect_attested',
+            occurredAt: CarbonImmutable::parse($transfer->collect_confirmation['confirmed_at']),
+            actor: new ExecutionActorData(id: $operatorId, type: 'treasury_operator'),
+            subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
+            references: new ExecutionReferenceData(
+                correlationId: 'reserve-transfer:'.$transfer->reference,
+                externalReference: $transfer->provider_transaction_id,
+            ),
+            idempotencyKey: 'x-change:reserve-transfer:collect-attested:'.$transfer->getKey(),
+            payload: ['request_fingerprint' => $transfer->request_fingerprint],
+            money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
+            metadata: ['schema' => 'x-change.reserve-transfer-collect-attestation.v1'],
+        ));
+    }
+
     public function recordManualOutboundConfirmation(ReserveTransfer $transfer, string $operatorId): void
     {
         $this->recordManualCollectConfirmation($transfer, $operatorId, 'manual_outbound');

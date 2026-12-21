@@ -52,6 +52,17 @@ describe("Cockpit Treasury Operations", () => {
       destination: confirmation.destination, collect_confirmed: true,
     }, expect.any(Object));
     expect(form.get("button").attributes()).toHaveProperty("disabled");
+    for (const [state, message] of [
+      ["awaiting_debit", "Collect confirmed · waiting for NetBank debit verification"],
+      ["review_required", "Collect recorded · debit verification needs review"],
+    ] as const) {
+      await wrapper.setProps({ treasuryEscrow: { available: true, confirmed_code: null, transfers: [
+        { ...confirmation, debit_verified: true, collect_confirmation_state: state },
+      ] } });
+      expect(wrapper.text()).toContain(message);
+      expect(wrapper.text()).not.toContain("Review Collect credit");
+      expect(wrapper.text()).not.toContain("Debit verified · Collect confirmation needed");
+    }
     wrapper.unmount();
   });
 

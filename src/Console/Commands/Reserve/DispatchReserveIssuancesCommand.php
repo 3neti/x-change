@@ -33,6 +33,10 @@ final class DispatchReserveIssuancesCommand extends Command
                     });
             });
         }
+        $query->where(function ($query): void {
+            $query->whereNull('collect_confirmation->state')
+                ->orWhere('collect_confirmation->state', '!=', 'review_required');
+        });
         $query->oldest('updated_at')->limit(max(1, min(1000, (int) $this->option('limit'))))->get()
             ->each(function (ReserveTransfer $transfer) use (&$count): void {
                 AdvanceReserveIssuanceJob::dispatch($transfer->getKey());

@@ -76,6 +76,7 @@ final class CockpitTreasuryAccountGrantPageController extends Controller
                     'amount' => number_format($transfer->amount_minor / 100, 2, '.', ''),
                     'source' => $request->sourceAccountNumber,
                     'destination' => $request->destinationAccountNumber,
+                    'collect_confirmation_state' => data_get($transfer->collect_confirmation, 'state'),
                     'debit_verified' => $this->escrowChecks->debitVerifiedForCollect($transfer),
                     'collect_url' => 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/'.$transfer->provider_transaction_id,
                     'confirm_url' => route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]),

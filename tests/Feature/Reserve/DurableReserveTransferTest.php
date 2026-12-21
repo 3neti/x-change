@@ -13,9 +13,11 @@ use Illuminate\Validation\ValidationException;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
+use LBHurtado\EmiCore\Contracts\StructuredAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
+use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\Voucher\Models\Voucher;
@@ -1778,3 +1780,80 @@ it('requires Treasury authority and matching Collect evidence to confirm the ori
     expect($journal->actor_id)->toBe('cockpit:'.$operator->getMorphClass().':'.$operator->getKey())
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
 });
+
+it('recovers an audited Collect confirmation without another submission', function (string $scenario): void {
+    [, $transfer] = postedReserveForIssuance(pendingManual: true);
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $transfer->bank_account_link_id],
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => StructuredAccountTransferDebitVerifier::class,
+    ]);
+    $operator = actingAsTestUser(0);
+    foreach ([TreasuryOperatorCapability::ViewReconciliation, TreasuryOperatorCapability::ConfirmOutboundEscrow] as $capability) {
+        TreasuryOperatorAuthorization::query()->create([
+            'operator_type' => $operator->getMorphClass(), 'operator_id' => $operator->getKey(),
+            'capability' => $capability->value, 'authorization_reference' => 'collect-recovery:'.$capability->value,
+            'valid_from' => now()->subMinute(),
+        ]);
+    }
+
+    $bank = Mockery::mock(StructuredAccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldNotReceive('submit');
+    $bank->shouldNotReceive('checkStatus');
+    $bank->shouldNotReceive('verifySettledDebit');
+    $outcomes = match ($scenario) {
+        'recovers' => [AccountTransferDebitVerification::DebitMissing, AccountTransferDebitVerification::ProviderUnavailable, AccountTransferDebitVerification::Verified],
+        'conflicting' => [AccountTransferDebitVerification::ConflictingEvidence],
+        default => array_fill(0, 4, AccountTransferDebitVerification::DebitMissing),
+    };
+    $bank->shouldReceive('inspectAccountTransferDebit')->times(count($outcomes))->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $transfer->reference
+            && $request->amountMinor === 1000 && $request->destinationAccountNumber === '222-222-22222-2',
+    ), '123456789')->andReturn(...$outcomes);
+    app()->instance(StructuredAccountTransferDebitVerifier::class, $bank);
+
+    $url = route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]);
+    $page = route('x-change.cockpit.treasury.account-grants.index');
+    $evidence = ['transaction_id' => '123456789', 'amount' => '10.00', 'destination' => '222-222-22222-2', 'collect_confirmed' => true];
+    $this->post($url, $evidence)->assertRedirect($page);
+    $this->getJson($page, ['X-Inertia' => 'true'])->assertOk()->assertJsonPath(
+        'props.treasury_escrow.transfers.0.collect_confirmation_state',
+        $scenario === 'conflicting' ? 'review_required' : 'awaiting_debit',
+    );
+    $this->post($url, $evidence)->assertRedirect($page);
+    expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull()
+        ->and($transfer->collect_confirmation['attempts'])->toBe(1);
+    expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.collect_attested')->count())->toBe(1);
+
+    $job = new AdvanceReserveIssuanceJob($transfer->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    $job->handle($advance);
+    $this->travel(10)->seconds();
+    foreach (['live_submission_enabled', 'returns_enabled'] as $switch) {
+        config()->set('x-change.reserve_transfer.'.$switch, true);
+        $job->handle($advance);
+        expect($transfer->refresh()->collect_confirmation['attempts'])->toBe(1);
+        config()->set('x-change.reserve_transfer.'.$switch, false);
+    }
+    foreach ([0, 30, 60, 120] as $delay) {
+        $this->travel($delay)->seconds();
+        $job->handle($advance);
+    }
+
+    $transfer->refresh();
+    expect($transfer->collect_confirmation['attempts'])->toBe(count($outcomes));
+    if ($scenario === 'recovers') {
+        expect($transfer->status)->toBe('issued')
+            ->and($transfer->voucher_id)->not->toBeNull()
+            ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.manual_outbound_confirmed')->sole()->actor_id)
+            ->toBe('cockpit:'.$operator->getMorphClass().':'.$operator->getKey())
+            ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+    } else {
+        expect($transfer->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull()
+            ->and($transfer->collect_confirmation['state'])->toBe('review_required')
+            ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(0);
+    }
+})->with(['recovers', 'conflicting', 'exhausted']);

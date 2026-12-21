@@ -17,6 +17,7 @@ type EscrowTransfer = {
   source: string;
   destination: string;
   debit_verified: boolean;
+  collect_confirmation_state?: 'awaiting_debit' | 'review_required' | 'verified' | null;
   collect_url: string;
   confirm_url: string;
 };
@@ -349,9 +350,12 @@ function submitReconciliation(): void {
         <ul v-else class="mt-3 grid gap-2">
           <li v-for="transfer in treasuryEscrow.transfers" :key="transfer.reference" class="flex flex-wrap items-center gap-3">
             <span>NetBank {{ transfer.transaction_id }} · ₱{{ transfer.amount }} · {{ transfer.source }} → {{ transfer.destination }}</span>
-            <span v-if="transfer.debit_verified" class="text-sm font-medium">Debit verified · Collect confirmation needed</span>
+            <span v-if="transfer.collect_confirmation_state === 'awaiting_debit'" class="text-sm font-medium">Collect confirmed · waiting for NetBank debit verification</span>
+            <span v-else-if="transfer.collect_confirmation_state === 'review_required'" class="text-sm font-medium">Collect recorded · debit verification needs review</span>
+            <span v-else-if="transfer.collect_confirmation_state === 'verified'" class="text-sm font-medium">Escrow verified · completing issuance</span>
+            <span v-else-if="transfer.debit_verified" class="text-sm font-medium">Debit verified · Collect confirmation needed</span>
             <a v-if="transfer.debit_verified" class="underline" :href="transfer.collect_url" target="_blank" rel="noopener noreferrer">Open NetBank Collect record {{ transfer.transaction_id }}</a>
-            <button type="button" class="underline" :disabled="confirmingEscrow" @click="selectEscrow(transfer)">Review Collect credit</button>
+            <button v-if="!transfer.collect_confirmation_state" type="button" class="underline" :disabled="confirmingEscrow" @click="selectEscrow(transfer)">Review Collect credit</button>
           </li>
         </ul>
         <form v-if="selectedEscrow && treasuryEscrow.available" class="mt-4 grid gap-3 rounded-xl border border-border p-4" @submit.prevent="confirmEscrow">

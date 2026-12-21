@@ -42,6 +42,6 @@ final class CockpitTreasuryEscrowConfirmationController
         }
 
         return redirect()->route('x-change.cockpit.treasury.account-grants.index')
-            ->with('treasury_escrow_confirmed_code', (string) $voucher->code);
+            ->with('treasury_escrow_confirmed_code', $voucher?->code);
     }
 }
