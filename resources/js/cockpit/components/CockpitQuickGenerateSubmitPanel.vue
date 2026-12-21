@@ -5813,6 +5813,8 @@ function handleReserveIssued(voucher: ReserveIssuedVoucher): void {
   setIssuedVoucherResult(voucher);
   lastStatus.value = "issued";
   lastMessage.value = "Escrow verified and Pay Code issued.";
+  liveFundingPreflight.value = null;
+  void refreshLiveFundingPreflight();
   issuedPayCodeDialogOpen.value = true;
 }
 
