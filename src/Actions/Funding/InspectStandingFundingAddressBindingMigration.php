@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Actions\Funding;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
+use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
 use LBHurtado\EmiCore\Enums\FundingAddressPurpose;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\XChange\Contracts\FundingAccountCreditContract;
@@ -50,7 +51,7 @@ final readonly class InspectStandingFundingAddressBindingMigration
         $targetReference = $this->accounts->resolve($owner, $address->provider_code, $address->currency);
         $targetDestination = $this->destinations->resolve($owner, $targetReference);
         $targetSnapshot = FundingDestinationSnapshot::fromData($targetDestination);
-        $targetBindingKey = $this->bindingKey($owner, $targetReference, $address);
+        $targetBindingKey = $this->bindingKey($owner, $targetReference, $address, $targetDestination);
         $receiptCounts = AccountFundingReceipt::query()
             ->whereBelongsTo($address)
             ->selectRaw('status, COUNT(*) AS aggregate')
@@ -130,6 +131,11 @@ final readonly class InspectStandingFundingAddressBindingMigration
             'no_open_suspense_cases' => $openSuspenseCount === 0,
             'no_competing_binding_migration' => $competingRequestCount === 0,
             'binding_requires_migration' => ! $alreadyCurrent,
+            'dedicated_destination_unchanged' => data_get($current->destinationSnapshot, 'mode') !== 'dedicated'
+                ? $targetDestination->mode !== 'dedicated'
+                : $targetDestination->mode === 'dedicated'
+                    && data_get($current->destinationSnapshot, 'fingerprint') === $targetDestination->fingerprint
+                    && data_get($current->destinationSnapshot, 'metadata.assigned_bank_account_link_id') === data_get($targetSnapshot, 'metadata.assigned_bank_account_link_id'),
         ];
         $effectiveAt ??= now()->addHour();
         $evidence = [
@@ -175,14 +181,20 @@ final readonly class InspectStandingFundingAddressBindingMigration
         Model $owner,
         string $accountReference,
         StandingFundingAddress $address,
+        FundingDestinationData $destination,
     ): string {
-        return hash('sha256', implode("\0", [
+        $parts = [
             $owner::class.':'.$owner->getKey(),
             $accountReference,
             $address->provider_code,
             $address->purpose->value,
             $address->currency,
-        ]));
+        ];
+        if ($destination->mode === 'dedicated' && $address->provider_code === 'netbank') {
+            $parts[] = 'dedicated:'.$destination->fingerprint;
+        }
+
+        return hash('sha256', implode("\0", $parts));
     }
 
     private function belongsTo(string $accountReference, Model $owner): bool

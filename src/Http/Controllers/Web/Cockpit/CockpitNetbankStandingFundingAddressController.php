@@ -11,6 +11,7 @@ use LBHurtado\XChange\Actions\Funding\GenerateNetbankReusableFundingAddress;
 use LBHurtado\XChange\Actions\Funding\InspectNetbankReusableFundingAddressHistory;
 use LBHurtado\XChange\Actions\Funding\ReadNetbankReusableFundingReceiptHistory;
 use LBHurtado\XChange\Data\Funding\NetbankReusableFundingObservationData;
+use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
 use LBHurtado\XChange\Exceptions\StandingFundingAddressConflict;
 use LBHurtado\XChange\Http\Requests\Web\Cockpit\AccessCockpitStandingFundingAddressRequest;
 
@@ -31,6 +32,13 @@ final class CockpitNetbankStandingFundingAddressController extends Controller
                 'retryable' => false,
                 'operator_reference' => $exception->operatorReference,
             ], 409)->withHeaders($this->sensitiveHeaders());
+        } catch (FundingDestinationUnavailable $exception) {
+            return response()->json([
+                'schema' => 'x-change.cockpit.standing-funding-address-error.v1',
+                'code' => 'funding_destination_unavailable',
+                'message' => $exception->getMessage(),
+                'retryable' => false,
+            ], 422)->withHeaders($this->sensitiveHeaders());
         }
 
         $history = $receipts->handle($request->user(), $address->reference);
