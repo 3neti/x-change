@@ -14,7 +14,7 @@ final class ReserveTransfer extends Model
 
     protected $guarded = [];
 
-    protected $hidden = ['request_ciphertext', 'bank_evidence_ciphertext', 'treasury_binding_ciphertext', 'issuance_snapshot_ciphertext', 'issuance_snapshot_fingerprint', 'idempotency_hash', 'request_fingerprint', 'submission_fingerprint'];
+    protected $hidden = ['collect_confirmation', 'request_ciphertext', 'bank_evidence_ciphertext', 'treasury_binding_ciphertext', 'issuance_snapshot_ciphertext', 'issuance_snapshot_fingerprint', 'idempotency_hash', 'request_fingerprint', 'submission_fingerprint'];
 
     protected function casts(): array
     {
@@ -24,6 +24,7 @@ final class ReserveTransfer extends Model
             'treasury_binding_ciphertext' => 'encrypted:array',
             'issuance_snapshot_ciphertext' => 'encrypted:array',
             'manual_return' => 'boolean',
+            'collect_confirmation' => 'array',
             'amount_minor' => 'integer',
             'fee_minor' => 'integer',
             'voucher_id' => 'integer',

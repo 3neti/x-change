@@ -14,6 +14,7 @@ use Illuminate\Queue\SerializesModels;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
 use RuntimeException;
 
@@ -57,6 +58,11 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
             throw new RuntimeException('The reserve issuance owner is unavailable.');
         }
         if ($transfer->transfer_kind !== 'issuance') {
+            return;
+        }
+        if ($transfer->status === 'pending' && $transfer->collect_confirmation !== null) {
+            app(ConfirmManualOutboundReserve::class)->resumeCollectConfirmation($transfer);
+
             return;
         }
         if ($transfer->status === 'submitting') {
