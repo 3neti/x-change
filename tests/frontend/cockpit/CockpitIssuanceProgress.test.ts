@@ -1,3 +1,5 @@
+import { ref } from "vue";
+import { balanceVisibilityKey } from "../../../resources/js/cockpit/balanceVisibility";
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Panel from "../../../resources/js/cockpit/components/CockpitQuickGenerateSubmitPanel.vue";
@@ -166,38 +168,58 @@ it("keeps QR Ph selected during real parent-owned status and verification pollin
   expect(qrTab().attributes("aria-selected")).toBe("true");
 });
 
-it("opens the existing stamp dialog when a restored escrow issuance settles", async () => {
+it("opens the escrow stamp and refreshes the selected account balance without reloading", async () => {
   const pending = {
     reference: "rsv-1",
     status: "processing",
-    amount_minor: 10000,
+    amount_minor: 1000,
     currency: "PHP",
     pay_code: null,
     status_url: "/reserve/rsv-1",
     detail_url: null,
   };
-  const voucher = issued().order.voucher!;
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => ({
-    ok: true,
-    json: async () => String(url) === "/reserve"
-      ? { issuances: [pending] }
-      : { ...pending, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher },
-  }) as Response);
+  const voucher = { ...issued().order.voucher!, amount: 10 };
+  const preflightUrl = "/x/cockpit/quick-generate/funding-preflight";
+  let preflightReads = 0;
+  let returnFreshBalance!: (value: Response) => void;
+  const freshBalance = new Promise<Response>((resolve) => { returnFreshBalance = resolve; });
+  const response = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (String(url) === preflightUrl) {
+      return ++preflightReads === 1
+        ? response({ funding: { available_client_funds_minor: 1649, account_shortfall_minor: 0 } })
+        : freshBalance;
+    }
+    if (String(url) === "/reserve") return response({ issuances: [pending] });
+    if (String(url) === pending.status_url) {
+      return response({ ...pending, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher });
+    }
+    return response({});
+  });
   const wrapper = mount(Panel, {
     props: { templates: cockpitQuickGenerateTemplates, reserveIssuanceIndexUrl: "/reserve" },
-    global: { stubs: { Teleport: true } },
+    global: { stubs: { Teleport: true }, provide: { [balanceVisibilityKey as symbol]: ref(true) } },
   });
   wrappers.push(wrapper);
-  await vi.advanceTimersByTimeAsync(0);
+  await wrapper.get('[data-testid="cockpit-quick-generate-primary-amount"]').setValue("10");
+  await vi.advanceTimersByTimeAsync(500);
   expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text()).toContain("being prepared");
+  expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱16.49");
   expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
 
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(4500);
 
   const dialog = wrapper.findComponent(IssuedDialog);
   expect(dialog.props("open")).toBe(true);
   expect(dialog.props("code")).toBe(voucher.code);
   expect(dialog.props("claimUrl")).toBe(voucher.claim_url);
+  expect(wrapper.text()).toContain("Checking funding…");
+  expect(wrapper.text()).not.toContain("₱16.49");
+  returnFreshBalance(response({ funding: { available_client_funds_minor: 149, account_shortfall_minor: 1351 } }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱1.49");
+  expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱13.51");
+  expect(preflightReads).toBe(2);
   expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(1);
 });
 
