@@ -31,6 +31,7 @@ final class GenerateNetbankReusableFundingAddress
         private readonly FundingQrMerchantProfileResolver $merchantProfiles,
         private readonly AuditLoggerContract $audit,
         private readonly StandingFundingAddressBindingResolver $bindings,
+        private readonly ActivateStandingFundingAddressBindingMigration $bindingMigration,
     ) {}
 
     public function handle(Model $owner): NetbankReusableFundingAddressData
@@ -46,9 +47,11 @@ final class GenerateNetbankReusableFundingAddress
                 $accountReference,
             )
             && ($destination->mode === 'dedicated' || $existingAddress->receipts()->exists())) {
-            throw StandingFundingAddressConflict::migrationRequired(
-                $existingAddress->reference,
-            );
+            if ($destination->mode !== 'dedicated') {
+                throw StandingFundingAddressConflict::migrationRequired($existingAddress->reference);
+            }
+
+            $this->bindingMigration->forDedicatedOwner($existingAddress, $owner, $accountReference);
         }
 
         $mode = FundingRecognitionMode::tryFrom((string) config(

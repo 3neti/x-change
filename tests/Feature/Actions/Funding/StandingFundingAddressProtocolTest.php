@@ -2004,28 +2004,65 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
             ->where('purpose', TreasuryPositionPurpose::ClientFunds)->where('connection_reference', 'netbank-primary')->sole();
         $formerReference = 'wallet:'.$sharedPosition->internal_ledger_uuid;
         $legacy = $action->handle($user, $formerReference, 'netbank', FundingAddressPurpose::AccountFunding, FundingRecognitionMode::Automatic,
-            destination: app(StandingFundingDestinationResolver::class)->resolve($user, $formerReference))->address;
-        expect(fn () => $generate->handle($user))->toThrow(StandingFundingAddressConflict::class, 'requires an approved ledger-binding migration');
-        $maker = actingAsTestUser(0);
-        $checker = actingAsTestUser(0);
-        grantFundingBindingCapability($maker, TreasuryOperatorCapability::RequestFundingBindings);
-        grantFundingBindingCapability($checker, TreasuryOperatorCapability::ApproveFundingBindings);
-        grantFundingBindingCapability($checker, TreasuryOperatorCapability::ExecuteFundingBindings);
-        $migration = app(RequestStandingFundingAddressBindingMigration::class)->handle(
-            $legacy, $maker, 'dedicated-qr-ledger-cutover', CarbonImmutable::now()->addMinute(),
-        );
-        $approved = app(ApproveStandingFundingAddressBindingMigration::class)->handle($migration, $checker, 'approval:dedicated-qr-ledger-cutover');
-        app(ActivateStandingFundingAddressBindingMigration::class)->handle($approved, $checker);
-        $this->travel(61)->seconds();
+            destination: app(StandingFundingDestinationResolver::class)->resolve($user, $formerReference),
+            qrMerchant: app(FundingQrMerchantProfileResolver::class)->resolve($user))->address;
+        $historicalObservation = ProviderFundingObservation::query()->create([
+            'provider_code' => 'netbank',
+            'provider_transaction_id' => 'historical-0068-receipt',
+            'observation_key' => hash('sha256', 'historical-0068-observation'),
+            'funding_address' => 'sha256:'.$legacy->funding_address_hash,
+            'gross_amount_minor' => 100,
+            'fee_amount_minor' => 0,
+            'net_amount_minor' => 100,
+            'currency' => 'PHP',
+            'provider_status' => 'settled',
+            'occurred_at' => now(),
+            'settled_at' => now(),
+            'verification_source' => 'test',
+            'payload_hash' => hash('sha256', 'historical-0068-evidence'),
+        ]);
+        $historicalReceipt = $legacy->receipts()->create([
+            'provider_funding_observation_id' => $historicalObservation->id,
+            'provider_transaction_key' => hash('sha256', "netbank\0historical-0068-receipt"),
+            'provider_code' => 'netbank',
+            'account_reference' => $formerReference,
+            'purpose' => FundingAddressPurpose::AccountFunding,
+            'recognition_mode_snapshot' => FundingRecognitionMode::Automatic,
+            'status' => AccountFundingReceiptStatus::Observed,
+            'gross_amount_minor' => 100,
+            'fee_amount_minor' => 0,
+            'net_amount_minor' => 100,
+            'currency' => 'PHP',
+            'observed_at' => now(),
+        ]);
+        $this->travel(2)->seconds();
+        $originalQr = $legacy->qrArtifacts()->sole()->getRawOriginal();
+        $providerRequestCount = count($provider->requests);
+
+        $anotherUser = actingAsTestUser(0);
+        expect(fn () => app(ActivateStandingFundingAddressBindingMigration::class)
+            ->forDedicatedOwner($legacy, $anotherUser, $reference))->toThrow(StandingFundingAddressConflict::class);
+        expect(fn () => $generate->handle($user))->toThrow(StandingFundingAddressConflict::class);
+        $historicalReceipt->forceFill(['status' => AccountFundingReceiptStatus::Settled])->saveQuietly();
+        $originalReceipt = $historicalReceipt->refresh()->getRawOriginal();
     }
 
-    $qr = $generate->handle($user);
-    if ($legacy !== null) {
-        expect($qr->reference)->toBe($legacy->reference);
-    }
-    $this->actingAs($user)->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), [
+    $response = $this->actingAs($user)->postJson(route('x-change.cockpit.funding.standing-addresses.netbank.store'), [
         'confirm_account_funding_address' => true,
-    ])->assertOk()->assertJsonPath('address.reference', $qr->reference);
+    ])->assertOk();
+    $qr = $generate->handle($user);
+    $response->assertJsonPath('address.reference', $qr->reference);
+
+    if ($legacy !== null) {
+        $migration = StandingFundingAddressBindingMigration::query()->whereBelongsTo($legacy)->sole();
+
+        expect($qr->reference)->toBe($legacy->reference)
+            ->and($legacy->qrArtifacts()->sole()->getRawOriginal())->toBe($originalQr)
+            ->and($historicalReceipt->refresh()->getRawOriginal())->toBe($originalReceipt)
+            ->and($migration->activatedBy->is($user))->toBeTrue()
+            ->and($migration->checker_id)->toBeNull()
+            ->and($provider->requests)->toHaveCount($providerRequestCount);
+    }
     $personal = StandingFundingAddress::query()->where('reference', $qr->reference)->sole();
     expect($personal->is($shared->address))->toBeFalse()
         ->and($qr->fundingAddress)->toBe('5432112345678901')
@@ -2041,7 +2078,7 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
         occurredAt: $personal->activated_at->subMinute()->toDateTimeImmutable(),
     )];
     expect(app(SyncStandingFundingAddress::class)->handle($personal->refresh())->applied)->toBe(0)
-        ->and(AccountFundingReceipt::query()->count())->toBe(0);
+        ->and(AccountFundingReceipt::query()->count())->toBe($migrateExisting ? 1 : 0);
     $metadata['ledger_watermark'] = ['status' => 'captured'];
     $personal->forceFill(['metadata' => $metadata])->saveQuietly();
 
@@ -2065,8 +2102,8 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
     $first = app(SyncStandingFundingAddress::class)->handle($personal);
     $second = app(SyncStandingFundingAddress::class)->handle($personal->refresh());
     expect($first->applied)->toBe(1)->and($second->applied)->toBe(0)
-        ->and(AccountFundingReceipt::query()->sole()->treasury_inventory_reference)->toBe('inventory:personal')
-        ->and((bool) data_get(AccountFundingReceipt::query()->sole()->metadata, 'ledger_watermark_timestamp_anomaly_accepted'))->toBe(! $migrateExisting)
+        ->and(AccountFundingReceipt::query()->where('account_reference', $reference)->sole()->treasury_inventory_reference)->toBe('inventory:personal')
+        ->and((bool) data_get(AccountFundingReceipt::query()->where('account_reference', $reference)->sole()->metadata, 'ledger_watermark_timestamp_anomaly_accepted'))->toBe(! $migrateExisting)
         ->and($personal->ledgerWatermarks()->count())->toBe(1)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:personal')->sole()->balance_minor)->toBe(24_950)
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($user, 'netbank', 'personal', 'PHP'))->toBe(24_950)
@@ -2112,7 +2149,7 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
     expect($job->recognitionReference)->toBe($payment->reference);
     expect(fn () => app()->call([$job, 'handle']))
         ->toThrow(FundingSettlementDenied::class, 'bank balance');
-    expect(AccountFundingReceipt::query()->count())->toBe(1);
+    expect(AccountFundingReceipt::query()->count())->toBe($migrateExisting ? 2 : 1);
     app()->call([$job, 'handle']);
     $receipt = AccountFundingReceipt::query()->where('provider_transaction_key', $payment->provider_transaction_key)->sole();
     app()->call([$job, 'handle']);
@@ -2121,7 +2158,7 @@ it('keeps shared and dedicated standing addresses separate for the same wallet',
     expect($replayed->is($receipt))->toBeTrue()
         ->and($receipt->wallet_transaction_id)->not->toBeNull()
         ->and($payment->fresh()->getRawOriginal())->toBe($before)
-        ->and(AccountFundingReceipt::query()->count())->toBe(2)
+        ->and(AccountFundingReceipt::query()->count())->toBe($migrateExisting ? 3 : 2)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:personal')->sole()->balance_minor)->toBe(49_900)
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($user, 'netbank', 'personal', 'PHP'))->toBe(49_900)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->exists())->toBeFalse();
