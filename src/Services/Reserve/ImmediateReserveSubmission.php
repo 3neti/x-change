@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LBHurtado\XChange\Services\Reserve;
+
+use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
+use LBHurtado\XChange\Models\ReserveTransfer;
+
+final class ImmediateReserveSubmission
+{
+    public function allows(ReserveTransfer $transfer): bool
+    {
+        $pilot = config('x-change.reserve_transfer.immediate_submission', []);
+        $accountLink = (string) $transfer->bank_account_link_id;
+        $ownerModel = config('auth.providers.users.model');
+        if (! ($pilot['enabled'] ?? false)
+            || config('x-change.reserve_transfer.live_submission_enabled', false)
+            || config('x-change.reserve_transfer.returns_enabled', false)
+            || $transfer->status !== 'held'
+            || $transfer->transfer_kind !== 'issuance'
+            || $transfer->provider !== 'netbank'
+            || $transfer->currency !== 'PHP'
+            || ! $transfer->manual_return
+            || $transfer->funding_order_id !== null
+            || ! in_array($accountLink, config('x-change.reserve_transfer.manual_return_account_links', []), true)
+            || $accountLink !== ($pilot['account_link_id'] ?? null)
+            || (string) $transfer->owner_id !== ($pilot['owner_id'] ?? null)
+            || ! is_string($ownerModel)
+            || ! ($transfer->owner instanceof $ownerModel)) {
+            return false;
+        }
+
+        $request = AccountTransferRequestData::from($transfer->request_ciphertext);
+        $source = preg_replace('/\D+/', '', $pilot['source_account'] ?? '');
+        $destination = preg_replace('/\D+/', '', $pilot['destination_account'] ?? '');
+
+        return $source !== '' && $destination !== ''
+            && $source === preg_replace('/\D+/', '', $request->sourceAccountNumber)
+            && $destination === preg_replace('/\D+/', '', $request->destinationAccountNumber);
+    }
+}

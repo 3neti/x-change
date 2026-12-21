@@ -29,6 +29,7 @@ use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Http\Requests\GeneratePayCodeRequest;
+use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Services\BuildBalanceOverview;
@@ -48,6 +49,7 @@ use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceInstructionPolicy;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceOrderAccess;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceTurnstileVerifier;
 use LBHurtado\XChange\Services\QrArtifactFactory;
+use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\ReserveIssuanceStatusPresenter;
 use LBHurtado\XChange\Services\Settlement\IssuerInvoiceDrafts;
@@ -326,6 +328,9 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                     $request->user(), null, (int) round((float) $amount * 100),
                     (string) data_get($payload, 'cash.currency', 'PHP'), $key, $payload,
                 );
+                if (app(ImmediateReserveSubmission::class)->allows($transfer)) {
+                    AdvanceReserveIssuanceJob::dispatch($transfer->getKey())->afterCommit();
+                }
                 $status = app(ReserveIssuanceStatusPresenter::class)->present($transfer, includeVoucher: true);
 
                 return response()->json([
