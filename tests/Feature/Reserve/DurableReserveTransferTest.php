@@ -1715,12 +1715,14 @@ it('requires Treasury authority and matching Collect evidence to confirm the ori
     ]);
     $bank = Mockery::mock(AccountTransferDebitVerifier::class);
     $bank->shouldReceive('providerCode')->andReturn('netbank');
-    $bank->shouldReceive('verifySettledDebit')->twice()->with(Mockery::on(
+    $bank->shouldReceive('checkStatus')->twice()->with('123456789')
+        ->andReturn(new AccountTransferResultData(AccountTransferStatus::Uncertain, '123456789'));
+    $bank->shouldReceive('verifySettledDebit')->times(4)->with(Mockery::on(
         fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
             && $request->sourceAccountNumber === '111-111-11111-1'
             && $request->destinationAccountNumber === '222-222-22222-2'
             && $request->amountMinor === 1000,
-    ), '123456789')->andReturn(false, true);
+    ), '123456789')->andReturn(false, true, false, true);
     $bank->shouldNotReceive('submit');
     app()->instance(AccountTransferDebitVerifier::class, $bank);
 
@@ -1739,8 +1741,19 @@ it('requires Treasury authority and matching Collect evidence to confirm the ori
             'valid_from' => now()->subMinute(),
         ]);
     }
+    $job = new AdvanceReserveIssuanceJob($pending->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    $job->handle($advance);
     $this->getJson($page, ['X-Inertia' => 'true'])->assertOk()
-        ->assertJsonPath('props.treasury_escrow.transfers.0.transaction_id', '123456789');
+        ->assertJsonPath('props.treasury_escrow.transfers.0.debit_verified', false);
+
+    $this->travel(61)->seconds();
+    $job->handle($advance);
+    $this->getJson($page, ['X-Inertia' => 'true'])->assertOk()
+        ->assertJsonPath('props.treasury_escrow.transfers.0.transaction_id', '123456789')
+        ->assertJsonPath('props.treasury_escrow.transfers.0.debit_verified', true)
+        ->assertJsonPath('props.treasury_escrow.transfers.0.collect_url', 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/123456789');
+    expect($pending->refresh()->status)->toBe('pending')->and($pending->voucher_id)->toBeNull();
     $this->postJson($url, [...$evidence, 'collect_confirmed' => false])->assertUnprocessable();
     $this->postJson($url, [...$evidence, 'amount' => '9.99'])->assertUnprocessable();
     $this->postJson($url, [...$evidence, 'destination' => '111-111-11111-1'])->assertUnprocessable();

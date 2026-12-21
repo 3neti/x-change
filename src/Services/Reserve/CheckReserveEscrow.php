@@ -6,7 +6,9 @@ namespace LBHurtado\XChange\Services\Reserve;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
+use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use Throwable;
@@ -59,6 +61,8 @@ final readonly class CheckReserveEscrow
                 default => 'awaiting_evidence',
             }, $this->elapsed($started));
 
+            $this->checkDebitForCollect($checked, $provider);
+
             return $checked;
         }) ?: $transfer->fresh();
     }
@@ -67,6 +71,39 @@ final readonly class CheckReserveEscrow
     public function latest(ReserveTransfer $transfer): ?array
     {
         return Cache::get($this->key($transfer));
+    }
+
+    public function debitVerifiedForCollect(ReserveTransfer $transfer): bool
+    {
+        return $transfer->status === 'pending' && Cache::get($this->collectDebitKey($transfer)) === true;
+    }
+
+    private function checkDebitForCollect(ReserveTransfer $transfer, AccountTransferProvider $provider): void
+    {
+        if ($transfer->status !== 'pending' || $transfer->provider !== 'netbank'
+            || ! ctype_digit((string) $transfer->provider_transaction_id)
+            || ! $transfer->manual_return || $transfer->funding_order_id !== null
+            || $transfer->currency !== 'PHP'
+            || ! in_array((string) $transfer->bank_account_link_id, config('x-change.reserve_transfer.manual_return_account_links', []), true)
+            || config('x-change.reserve_transfer.live_submission_enabled', false)
+            || config('x-change.reserve_transfer.returns_enabled', false)
+            || ! ($provider instanceof AccountTransferDebitVerifier)) {
+            return;
+        }
+
+        $key = $this->collectDebitKey($transfer);
+        if (Cache::get($key) !== null || ! $this->budget->acquire('netbank', units: 2)['allowed']) {
+            return;
+        }
+
+        $request = AccountTransferRequestData::from($transfer->request_ciphertext);
+        $verified = rescue(fn () => $provider->verifySettledDebit($request, $transfer->provider_transaction_id), false);
+        Cache::put($key, $verified, $verified ? now()->addDay() : now()->addMinute());
+    }
+
+    private function collectDebitKey(ReserveTransfer $transfer): string
+    {
+        return $this->key($transfer).':collect-debit:'.hash('sha256', $transfer->provider_transaction_id.':'.$transfer->request_fingerprint);
     }
 
     private function key(ReserveTransfer $transfer): string
