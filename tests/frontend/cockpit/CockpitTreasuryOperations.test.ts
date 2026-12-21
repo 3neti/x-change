@@ -17,6 +17,7 @@ describe("Cockpit Treasury Operations", () => {
       amount: "10.00",
       source: "111-111-11111-1",
       destination: "222-222-22222-2",
+      debit_verified: false,
       collect_url: "https://virtual.netbank.ph/transactions/channel/live/collect/detail/123456789",
       confirm_url: "/x/cockpit/treasury-operations/escrow/rsv-example/confirm-collect",
     };
@@ -32,6 +33,10 @@ describe("Cockpit Treasury Operations", () => {
       },
       global: { stubs: { CockpitLayout: { template: "<main><slot /></main>" } } },
     });
+    expect(wrapper.text()).not.toContain("Debit verified · Collect confirmation needed");
+    await wrapper.setProps({ treasuryEscrow: { available: true, confirmed_code: null, transfers: [{ ...confirmation, debit_verified: true }] } });
+    expect(wrapper.text()).toContain("Debit verified · Collect confirmation needed");
+    expect(wrapper.get(`a[href="${confirmation.collect_url}"]`).text()).toContain(confirmation.transaction_id);
     const review = wrapper.findAll("button").find((button) => button.text() === "Review Collect credit")!;
     await review.trigger("click");
     const form = wrapper.get('form');
