@@ -172,6 +172,8 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   const pending = {
     reference: "rsv-1",
     status: "processing",
+    submitted_at: "2026-12-22T13:58:38+00:00",
+    last_checked_at: "2026-12-22T14:00:23+00:00",
     amount_minor: 1000,
     currency: "PHP",
     pay_code: null,
@@ -203,7 +205,11 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   wrappers.push(wrapper);
   await wrapper.get('[data-testid="cockpit-quick-generate-primary-amount"]').setValue("10");
   await vi.advanceTimersByTimeAsync(500);
-  expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text()).toContain("being prepared");
+  const progress = wrapper.get('[data-testid="reserve-issuance-progress"]');
+  expect(progress.text()).toContain("Transfer submitted");
+  expect(progress.text()).toContain("Escrow last checked");
+  expect(progress.findAll("time").map((time) => time.attributes("datetime")))
+    .toEqual([pending.submitted_at, pending.last_checked_at]);
   expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱16.49");
   expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
 
@@ -223,7 +229,7 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(1);
 });
 
-it("checks escrow synchronously and opens the stamp for the same reserve", async () => {
+it("checks immediately when polling first discovers the transaction and opens its stamp before a worker tick", async () => {
   const pending = {
     reference: "rsv-existing",
     status: "processing",
@@ -235,12 +241,15 @@ it("checks escrow synchronously and opens the stamp for the same reserve", async
     detail_url: null,
   };
   const voucher = issued().order.voucher!;
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => ({
-    ok: true,
-    json: async () => String(url) === "/reserve"
-      ? { issuances: [pending] }
-      : { ...pending, check_url: null, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher },
-  }) as Response);
+  const reply = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+  let finishCheck!: (result: Response) => void;
+  const check = new Promise<Response>((resolve) => { finishCheck = resolve; });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (String(url) === "/reserve") return reply({ issuances: [{ ...pending, check_url: null }] });
+    if (String(url) === pending.status_url) return reply(pending);
+    if (String(url) === pending.check_url) return check;
+    return reply({});
+  });
   const wrapper = mount(Panel, {
     props: { templates: cockpitQuickGenerateTemplates, reserveIssuanceIndexUrl: "/reserve" },
     global: { stubs: { Teleport: true } },
@@ -248,10 +257,15 @@ it("checks escrow synchronously and opens the stamp for the same reserve", async
   wrappers.push(wrapper);
   await vi.advanceTimersByTimeAsync(0);
 
+  expect(wrapper.find('[data-testid="reserve-escrow-check"]').exists()).toBe(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch.mock.calls.filter(([url, init]) => url === pending.check_url && init?.method === "POST")).toHaveLength(1);
+  expect(wrapper.get('[data-testid="reserve-escrow-check"]').attributes("disabled")).toBeDefined();
   await wrapper.get('[data-testid="reserve-escrow-check"]').trigger("click");
+  finishCheck(reply({ ...pending, check_url: null, status: "issued", pay_code: voucher.code, voucher }));
   await vi.advanceTimersByTimeAsync(0);
 
-  expect(fetch.mock.calls.filter(([, options]) => options?.method === "POST")).toEqual([
+  expect(fetch.mock.calls.filter(([url]) => url === pending.check_url)).toEqual([
     [pending.check_url, expect.objectContaining({ credentials: "same-origin" })],
   ]);
   expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(true);

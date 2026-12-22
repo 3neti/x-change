@@ -9,7 +9,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 function createProgress(onIssued = vi.fn()) {
   let progress!: ReturnType<typeof useReserveIssuanceProgress>;
-  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued); return () => null; } }));
+  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued, () => ({ "X-CSRF-TOKEN": "fixture" })); return () => null; } }));
   return { progress, wrapper, onIssued };
 }
 
@@ -33,6 +33,28 @@ describe("reserve issuance progress", () => {
     wrapper.unmount();
   });
 
+  it("keeps polling the tracked issuance when an older restore finishes late", async () => {
+    vi.useFakeTimers();
+    let resolveIndex!: (response: Response) => void;
+    const index = new Promise<Response>((resolve) => { resolveIndex = resolve; });
+    const voucher = { code: "FIX45", amount: 45, currency: "PHP" };
+    const fetch = vi.fn().mockReturnValueOnce(index).mockResolvedValue({
+      ok: true, json: async () => ({ ...pending, status: "issued", pay_code: voucher.code, voucher }),
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { progress, wrapper, onIssued } = createProgress();
+    const restoring = progress.restore();
+    progress.track({ ...pending, status: "processing" });
+    resolveIndex({ ok: true, json: async () => ({ issuances: [
+      { ...pending, reference: "historical", status: "issued", pay_code: "OLDER" },
+    ] }) } as Response);
+    await restoring;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/reserve", pending.status_url]);
+    wrapper.unmount();
+  });
+
   it("fails closed on a malformed recovery response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
     const { progress, wrapper } = createProgress();
@@ -48,6 +70,35 @@ describe("reserve issuance progress", () => {
     await progress.restore();
     expect(progress.error.value).toBe(true);
     expect(progress.blocking.value).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("bounds an unanswered automatic check and resumes status polling without repeating the POST", async () => {
+    vi.useFakeTimers();
+    const eligible = { ...pending, status: "processing" as const, check_url: "/reserve/1/check" };
+    const voucher = { code: "FIX25", amount: 25, currency: "PHP" };
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === eligible.check_url) {
+        expect(init.headers).toMatchObject({ "X-CSRF-TOKEN": "fixture" });
+        return new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener("abort", () => reject(new Error("deadline")));
+        });
+      }
+      return { ok: true, json: async () => eligible };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { progress, wrapper, onIssued } = createProgress();
+    progress.track(eligible);
+    await progress.checkEscrow();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(progress.escrowError.value).toBe(true);
+    expect(onIssued).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([eligible.check_url, eligible.status_url]);
+
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...eligible, status: "issued", pay_code: voucher.code, voucher }) });
+    await progress.checkEscrow();
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
     wrapper.unmount();
   });
 

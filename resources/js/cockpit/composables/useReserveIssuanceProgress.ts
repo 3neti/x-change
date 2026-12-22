@@ -9,6 +9,8 @@ export type ReserveIssuance = {
   amount_minor: number;
   currency: string;
   pay_code: string | null;
+  submitted_at?: string | null;
+  last_checked_at?: string | null;
   status_url: string;
   detail_url: string | null;
   voucher?: ReserveIssuedVoucher;
@@ -23,7 +25,11 @@ function isIssuance(value: unknown): value is ReserveIssuance {
     ["processing", "needs_review", "failed", "issued"].includes(String(item.status));
 }
 
-export function useReserveIssuanceProgress(indexUrl: string | null | undefined, onIssued?: (voucher: ReserveIssuedVoucher) => void) {
+export function useReserveIssuanceProgress(
+  indexUrl: string | null | undefined,
+  onIssued?: (voucher: ReserveIssuedVoucher) => void,
+  csrfHeaders?: () => Record<string, string>,
+) {
   const issuance = ref<ReserveIssuance | null>(null);
   const checking = ref(Boolean(indexUrl));
   const error = ref(false);
@@ -32,6 +38,7 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   let requestVersion = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  const attemptedEscrowCheck = new Set<string>();
   const announced = new Set<string>();
   const blocking = computed(() => checking.value || error.value ||
     issuance.value?.status === "processing" || issuance.value?.status === "needs_review");
@@ -46,9 +53,14 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   }
 
   function schedule(): void {
-    if (!disposed && issuance.value?.status === "processing") {
-      timer = setTimeout(() => { void refresh(); }, 5000);
+    if (timer !== null) clearTimeout(timer);
+    const current = issuance.value;
+    if (disposed || checkingEscrow.value || current?.status !== "processing") return;
+    if (csrfHeaders && current.check_url && !attemptedEscrowCheck.has(current.reference)) {
+      void checkEscrow();
+      return;
     }
+    timer = setTimeout(() => { void refresh(); }, 5000);
   }
 
   async function refresh(): Promise<void> {
@@ -70,17 +82,23 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
     schedule();
   }
 
-  async function checkEscrow(headers: Record<string, string>): Promise<void> {
+  async function checkEscrow(headers = csrfHeaders?.() ?? {}): Promise<void> {
     const current = issuance.value;
-    if (!current?.check_url || checkingEscrow.value || disposed) return;
+    if (current?.status !== "processing" || !current.check_url || checkingEscrow.value || disposed) return;
+    attemptedEscrowCheck.add(current.reference);
     if (timer !== null) clearTimeout(timer);
     const version = ++requestVersion;
     checkingEscrow.value = true;
     escrowError.value = false;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetch(current.check_url, {
         method: "POST",
         credentials: "same-origin",
+        mode: "same-origin",
+        redirect: "error",
+        signal: controller.signal,
         headers: { Accept: "application/json", ...headers },
       });
       if (!response.ok) throw new Error("Escrow check unavailable");
@@ -95,8 +113,9 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
     } catch {
       if (!disposed && version === requestVersion) escrowError.value = true;
     } finally {
+      clearTimeout(deadline);
       checkingEscrow.value = false;
-      if (version === requestVersion) schedule();
+      schedule();
     }
   }
 
@@ -123,20 +142,22 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
 
   async function restore(): Promise<void> {
     if (!indexUrl) return;
+    const version = requestVersion;
     checking.value = true;
     try {
       const response = await fetch(indexUrl, { credentials: "same-origin", headers: { Accept: "application/json" } });
       if (!response.ok) throw new Error("Status unavailable");
       const body: unknown = await response.json();
       if (!body || typeof body !== "object" || !Array.isArray((body as { issuances?: unknown }).issuances)) throw new Error("Invalid status list");
+      if (disposed || version !== requestVersion) return;
       const items = (body as { issuances: unknown[] }).issuances;
       if (!items.every(isIssuance)) throw new Error("Invalid status list");
       const active = items.find((item) => item.status === "processing" || item.status === "needs_review");
       const latest = active ?? items.find((item) => item.status === "issued");
-      if (latest && !disposed) track(latest, Boolean(active));
+      if (latest) track(latest, Boolean(active));
       error.value = false;
     } catch {
-      error.value = true;
+      if (!disposed && version === requestVersion) error.value = true;
     } finally {
       checking.value = false;
     }

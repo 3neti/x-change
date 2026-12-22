@@ -1642,7 +1642,9 @@ it('checks only the existing submitted escrow and issues once when matching evid
     $parameters = ['reference' => $pending->reference];
     $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', $parameters);
     $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', $parameters);
-    $this->getJson($status)->assertOk()->assertJsonPath('escrow_check', null);
+    $this->getJson($status)->assertOk()->assertJsonPath('escrow_check', null)
+        ->assertJsonPath('submitted_at', $pending->submitted_at->toIso8601String())
+        ->assertJsonStructure(['last_checked_at'])->assertJsonPath('last_checked_at', null);
 
     actingAsTestUser(0);
     $this->postJson($url)->assertNotFound();
@@ -1659,6 +1661,8 @@ it('checks only the existing submitted escrow and issues once when matching evid
         ->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
         ->assertJsonPath('escrow_check.trigger', 'worker')
         ->assertJsonPath('escrow_check.queue_delay_ms', 2000);
+    $progress = $this->getJson($status)->assertOk();
+    expect($progress->json('last_checked_at'))->toBeString()->toBe($progress->json('escrow_check.last_checked_at'));
     expect($pending->refresh()->voucher_id)->toBeNull();
 
     $this->travel(10)->seconds();
@@ -1670,6 +1674,32 @@ it('checks only the existing submitted escrow and issues once when matching evid
     expect($code)->toBeString();
     $this->postJson($url)->assertOk()->assertJsonPath('voucher.code', $code);
     expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+});
+
+it('issues before a worker tick when a second escrow check arrives during the provider lookup', function (): void {
+    [, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.enabled', true);
+    $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $pending->reference]);
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldNotReceive('submit');
+    $provider->shouldReceive('checkStatus')->once()->with('123456789')->andReturnUsing(function () use ($pending, $url) {
+        $this->postJson($url)->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('pay_code', null);
+
+        return new AccountTransferResultData(AccountTransferStatus::Settled, '123456789', new AccountTransferEvidenceData(
+            $pending->reference, '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0,
+        ));
+    });
+    app()->instance(AccountTransferProvider::class, $provider);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferProvider::class);
+
+    $issued = $this->postJson($url)->assertOk()->assertJsonPath('status', 'issued');
+    (new AdvanceReserveIssuanceJob($pending->id))->handle(app(AdvanceReserveBackedIssuance::class));
+    $this->postJson($url)->assertOk()->assertJsonPath('voucher.code', $issued->json('voucher.code'));
+    expect(ReserveTransfer::query()->count())->toBe(1)
+        ->and(Voucher::query()->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
 });
 
 it('defers escrow checks under the shared budget without contacting the provider', function (): void {
@@ -1983,6 +2013,33 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
 })->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
 
+it('proxies only a check for the commissioned owner and current sandbox allocation', function (): void {
+    Http::preventStrayRequests();
+    $owner = actingAsTestUser();
+    $reference = 'rsv-'.str_repeat('a', 32);
+    $endpoint = 'https://payout-escrow.test/api/x/v1/sandbox-escrow';
+    $path = '/x/cockpit/quick-generate/sandbox-escrow';
+    $check = $path.'/'.$reference.'/check-escrow';
+    $upstream = $endpoint.'/'.$reference.'/check-escrow';
+    config()->set('x-change.reserve_transfer.sandbox_client', [
+        'owner_id' => (string) $owner->id, 'reference' => $reference, 'endpoint' => $endpoint,
+        'credential' => str_repeat('b', 64), 'capability' => str_repeat('c', 64),
+    ]);
+    Http::fake([$upstream => Http::response([
+        'reference' => $reference, 'status' => 'processing', 'can_check_escrow' => true,
+    ])]);
+
+    $this->postJson(str_replace($reference, 'rsv-'.str_repeat('d', 32), $check))->assertNotFound();
+    $this->actingAs(actingAsTestUser())->postJson($check)->assertNotFound();
+    Http::assertNothingSent();
+
+    $this->actingAs($owner)->postJson($check)->assertOk()
+        ->assertJsonPath('check_url', $check)->assertJsonPath('status_url', $path)
+        ->assertJsonMissingPath('can_check_escrow');
+    Http::assertSentCount(1);
+    Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->url() === $upstream);
+});
+
 it('runs the authenticated two-ledger sandbox escrow lifecycle', function (string $scenario): void {
     expect(app()->environment('testing'))->toBeTrue()
         ->and(DB::connection()->getDatabaseName())->toBe(':memory:');
@@ -2066,7 +2123,10 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $this->postJson($url)->assertNotFound();
     $this->postJson($url, [], [...$headers, 'X-Escrow-Allocation' => str_repeat('a', 64)])->assertNotFound();
     $this->postJson($submit, [], $headers)->assertNotFound();
+    $check = substr($url, 0, -strlen('claim')).'check-escrow';
+    $this->postJson($check, [], $headers)->assertNotFound();
     $claim = $this->postJson($url, [], $headers)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->json();
+    $this->postJson($check, [], $headers)->assertConflict();
     $sandbox->table('allocation_receipts')->insert(['reference' => $transfer->reference, 'claimed_at' => $claim['claimed_at']]);
     $this->postJson($url, [], $headers)->assertOk()->assertExactJson($claim);
     $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
@@ -2164,7 +2224,10 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         (new AdvanceReserveIssuanceJob($transfer->id))->handle($advance);
     }
     expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull();
-    $job->handle($advance);
+    $this->postJson($status, [], $headers)->assertOk()->assertJsonPath('can_check_escrow', true)->assertJsonMissingPath('check_url');
+    $this->postJson($check, [], [...$headers, 'X-Escrow-Allocation' => str_repeat('a', 64)])->assertNotFound();
+    $this->postJson($check, [], $headers)->assertOk();
+
     if (in_array($scenario, ['delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage'], true)) {
         expect($transfer->refresh()->status)->toBe('pending')
             ->and($transfer->treasury_posted_at)->toBeNull()->and($transfer->voucher_id)->toBeNull();

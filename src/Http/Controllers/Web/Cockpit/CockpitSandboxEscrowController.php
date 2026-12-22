@@ -19,11 +19,13 @@ final class CockpitSandboxEscrowController
             && (string) $request->user()?->getAuthIdentifier() === $owner;
     }
 
-    public function __invoke(Request $request): JsonResponse
+    public function __invoke(Request $request, ?string $reference = null): JsonResponse
     {
         abort_unless(self::available($request), 404);
         $client = config('x-change.reserve_transfer.sandbox_client');
         $upstream = $client['endpoint'] ?? '';
+        $checking = $reference !== null;
+        abort_if($checking && $reference !== ($client['reference'] ?? null), 404);
         $reference = $client['reference'] ?? '';
         $credential = $client['credential'] ?? '';
         $capability = $client['capability'] ?? '';
@@ -40,14 +42,15 @@ final class CockpitSandboxEscrowController
             ->withoutRedirecting()->connectTimeout(3)->timeout(10);
         $url = rtrim($upstream, '/').'/'.$reference;
         try {
-            if ($request->isMethod('POST')) {
+            if (! $checking && $request->isMethod('POST')) {
                 $claim = $http->post($url.'/claim');
                 if (! $claim->successful() || $claim->json('reference') !== $reference) {
                     return response()->json(['message' => 'The escrow allocation could not be claimed.'], 409)->header('Cache-Control', 'no-store');
                 }
             }
 
-            $response = $http->post($url.($request->isMethod('POST') ? '/submit' : '/status'));
+            $operation = $checking ? '/check-escrow' : ($request->isMethod('POST') ? '/submit' : '/status');
+            $response = $http->post($url.$operation);
             $result = $response->json();
         } catch (Throwable) {
             return response()->json(['message' => 'Escrow status is temporarily unavailable.'], 503)->header('Cache-Control', 'no-store');
@@ -55,6 +58,9 @@ final class CockpitSandboxEscrowController
         abort_unless($response->successful() && is_array($result) && ($result['reference'] ?? null) === $reference, 409);
 
         $result['status_url'] = route('x-change.cockpit.quick-generate.sandbox-escrow', [], false);
+        $result['check_url'] = ($result['can_check_escrow'] ?? false) === true
+            ? route('x-change.cockpit.quick-generate.sandbox-escrow.check', ['reference' => $reference], false) : null;
+        unset($result['can_check_escrow']);
         $result['detail_url'] = null;
         if (is_array($result['voucher'] ?? null)) {
             // The voucher remains in Payout. The sandbox only displays its issued stamp.

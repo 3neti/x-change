@@ -1505,6 +1505,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.instance-keepsakes.download',
         'x-change.cockpit.quick-generate.store',
         'x-change.cockpit.quick-generate.sandbox-escrow',
+        'x-change.cockpit.quick-generate.sandbox-escrow.check',
         'x-change.cockpit.quick-generate.reserve-issuances.recover',
         'x-change.cockpit.quick-generate.reserve-issuances.check-escrow',
         'x-change.cockpit.quick-generate.invoice-drafts.store',

@@ -1118,7 +1118,10 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
-const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader);
+const reserveLastCheckedAt = computed(() =>
+  reserveProgress.issuance.value?.last_checked_at ?? reserveProgress.issuance.value?.escrow_check?.last_checked_at,
+);
 const sandboxEscrowBusy = ref(false);
 const sandboxEscrowError = ref(false);
 
@@ -7511,13 +7514,25 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
           </div>
         </div>
         <div v-if="reserveProgress.checking.value || reserveProgress.error.value || reserveProgress.issuance.value" class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-slate-900" role="status" data-testid="reserve-issuance-progress">
+          <p v-if="reserveProgress.issuance.value?.submitted_at">
+            Transfer submitted · {{ formatSettlementRailMoney(reserveProgress.issuance.value.amount_minor / 100, reserveProgress.issuance.value.currency) }} ·
+            <time :datetime="reserveProgress.issuance.value.submitted_at">{{ new Date(reserveProgress.issuance.value.submitted_at).toLocaleString() }}</time>
+          </p>
+          <p v-if="reserveLastCheckedAt">
+            Escrow last checked
+            <time :datetime="reserveLastCheckedAt">{{ new Date(reserveLastCheckedAt).toLocaleString() }}</time>
+          </p>
+          <p v-else-if="reserveProgress.issuance.value?.submitted_at && reserveProgress.issuance.value.status === 'processing'">
+            No escrow check recorded yet.
+          </p>
           <p v-if="reserveProgress.checking.value">Checking your Pay Code request…</p>
           <template v-else-if="reserveProgress.error.value">
             <p>We could not check your existing request. Please check again before issuing another Pay Code.</p>
             <button type="button" class="mt-2 underline" @click="reserveProgress.issuance.value ? reserveProgress.refresh() : reserveProgress.restore()">Check again</button>
           </template>
           <template v-else-if="reserveProgress.issuance.value?.status === 'processing'">
-            <p>Your Pay Code is being prepared. Please do not submit it again.</p>
+            <p v-if="!reserveProgress.issuance.value.submitted_at">Your Pay Code is being prepared.</p>
+            <p>Please do not submit it again. The stamp opens automatically once your Pay Code is issued.</p>
             <template v-if="reserveProgress.issuance.value.check_url">
               <p v-if="reserveProgress.issuance.value.escrow_check?.outcome === 'deferred'">
                 The bank check was deferred. We’ll check again automatically.
@@ -7528,14 +7543,11 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'verified'">
                 Escrow verified. Finishing issuance.
               </p>
-              <p v-if="reserveProgress.issuance.value.escrow_check?.last_checked_at">
-                Last checked {{ new Date(reserveProgress.issuance.value.escrow_check.last_checked_at).toLocaleString() }}
-              </p>
               <p v-if="reserveProgress.escrowError.value || reserveProgress.issuance.value.escrow_check?.outcome === 'check_failed'">
                 The escrow check is temporarily unavailable. Automatic checks continue.
               </p>
               <button type="button" class="mt-2 underline" data-testid="reserve-escrow-check"
-                :disabled="reserveProgress.checkingEscrow.value" @click="reserveProgress.checkEscrow(csrfHeader())">
+                :disabled="reserveProgress.checkingEscrow.value" @click="reserveProgress.checkEscrow()">
                 {{ reserveProgress.checkingEscrow.value ? 'Checking escrow…' : 'Check escrow now' }}
               </button>
             </template>
