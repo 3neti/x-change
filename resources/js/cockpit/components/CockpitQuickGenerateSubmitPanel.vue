@@ -160,6 +160,7 @@ const props = withDefaults(
     instructionCapabilities?: CockpitInstructionCapabilityReadinessMap;
     settlementRailCapabilities?: CockpitSettlementRailCapabilities;
     activeOnDemandFundingOrder?: CockpitOnDemandIssuanceFundingProjection | null;
+    sandboxEscrowUrl?: string | null;
     reserveIssuanceIndexUrl?: string | null;
     onDemandIssuancePolicy?: {
       enabled: boolean;
@@ -1118,6 +1119,22 @@ const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
 const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued);
+const sandboxEscrowBusy = ref(false);
+const sandboxEscrowError = ref(false);
+
+async function startSandboxEscrow(): Promise<void> {
+  if (!props.sandboxEscrowUrl || sandboxEscrowBusy.value) return;
+  sandboxEscrowBusy.value = true;
+  sandboxEscrowError.value = false;
+  try {
+    await reserveProgress.startEscrow(props.sandboxEscrowUrl, csrfHeader());
+  } catch {
+    sandboxEscrowError.value = true;
+  } finally {
+    sandboxEscrowBusy.value = false;
+  }
+}
+
 let retryAttempt: { signature: string; key: string } | null = null;
 const lastStatus = ref("ready");
 const lastMessage = ref("Ready to issue when the design is complete.");
@@ -7187,6 +7204,19 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
     data-testid="cockpit-quick-generate-submit-panel"
     @submit.prevent="submit"
   >
+    <div v-if="sandboxEscrowUrl" class="space-y-2">
+      <button
+        type="button"
+        class="rounded-md border px-3 py-2 text-sm"
+        data-testid="cockpit-start-sandbox-escrow"
+        :disabled="sandboxEscrowBusy || reserveProgress.issuance.value?.status === 'processing'"
+        @click="startSandboxEscrow"
+      >
+        {{ sandboxEscrowBusy ? "Starting escrow…" : "Issue ₱25 from sandbox escrow" }}
+      </button>
+      <p v-if="sandboxEscrowError" role="alert" class="text-sm">Escrow could not be started. You can check again using this button.</p>
+    </div>
+
     <div
       v-if="templatePickerOpen"
       class="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-6"

@@ -38,7 +38,10 @@ final readonly class AdvanceReserveBackedIssuance
             || $current->provider !== $provider->providerCode()) {
             throw new RuntimeException('The reserve transfer is unavailable for this account.');
         }
-        if ($current->status === 'held') {
+        if ($current->status === AllocateSandboxEscrow::RETRY_READY) {
+            return $this->transfers->retryUncertain($current, $provider);
+        }
+        if (in_array($current->status, ['held', AllocateSandboxEscrow::SUBMISSION_READY], true)) {
             return $this->transfers->submit($current, $provider);
         }
 

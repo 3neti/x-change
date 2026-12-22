@@ -51,6 +51,29 @@ describe("reserve issuance progress", () => {
     wrapper.unmount();
   });
 
+  it("starts the sandbox allocation once and passes the settled voucher to the stamp callback", async () => {
+    vi.useFakeTimers();
+    const url = "/x/cockpit/quick-generate/sandbox-escrow";
+    const initial = { ...pending, amount_minor: 2500, status_url: url };
+    const voucher = { code: "ESC25", amount: 25, currency: "PHP", claim_url: "https://payout-escrow.test/x/claim/ESC25", share_card_url: "https://payout-escrow.test/stamp/ESC25" };
+    const issued = { ...initial, status: "issued", pay_code: voucher.code, voucher };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => initial })
+      .mockResolvedValue({ ok: true, json: async () => issued });
+    vi.stubGlobal("fetch", fetchMock);
+    const { progress, wrapper, onIssued } = createProgress();
+    await progress.startEscrow(url, { "X-CSRF-TOKEN": "fixture" });
+    expect(onIssued).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+    await vi.advanceTimersByTimeAsync(5000);
+    await flushPromises();
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
+    await progress.refresh();
+    expect(onIssued).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.slice(1).every(([, options]) => options.method === undefined)).toBe(true);
+    wrapper.unmount();
+  });
+
   it("checks a pending request and shows the issued code without submitting again", async () => {
     vi.useFakeTimers();
     const voucher = { code: "AA317", amount: 10, currency: "PHP", claim_url: "/claim/AA317", share_card_url: "/stamp/AA317" };

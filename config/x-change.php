@@ -184,6 +184,17 @@ return [
 
     'reserve_transfer' => [
         'enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_ENABLED', false),
+        'sandbox_client' => [
+            'owner_id' => env('XCHANGE_ESCROW_SANDBOX_OWNER_ID'),
+            'endpoint' => env('XCHANGE_ESCROW_SANDBOX_ENDPOINT'),
+            'reference' => env('XCHANGE_ESCROW_SANDBOX_REFERENCE'),
+            'credential' => env('XCHANGE_ESCROW_SANDBOX_CREDENTIAL'),
+            'capability' => env('XCHANGE_ESCROW_SANDBOX_CAPABILITY'),
+        ],
+        'sandbox_peer' => [
+            'identity' => env('XCHANGE_ESCROW_SANDBOX_PEER'),
+            'credential_digest' => env('XCHANGE_ESCROW_SANDBOX_CREDENTIAL_DIGEST'),
+        ],
         'live_submission_enabled' => (bool) env('XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED', false),
         'returns_enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED', false),
         'immediate_submission' => [

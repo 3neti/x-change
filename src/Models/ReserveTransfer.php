@@ -14,11 +14,12 @@ final class ReserveTransfer extends Model
 
     protected $guarded = [];
 
-    protected $hidden = ['collect_confirmation', 'request_ciphertext', 'bank_evidence_ciphertext', 'treasury_binding_ciphertext', 'issuance_snapshot_ciphertext', 'issuance_snapshot_fingerprint', 'idempotency_hash', 'request_fingerprint', 'submission_fingerprint'];
+    protected $hidden = ['sandbox_allocation', 'collect_confirmation', 'request_ciphertext', 'bank_evidence_ciphertext', 'treasury_binding_ciphertext', 'issuance_snapshot_ciphertext', 'issuance_snapshot_fingerprint', 'idempotency_hash', 'request_fingerprint', 'submission_fingerprint'];
 
     protected function casts(): array
     {
         return [
+            'sandbox_allocation' => 'encrypted:array',
             'request_ciphertext' => 'encrypted:array',
             'bank_evidence_ciphertext' => 'encrypted:array',
             'treasury_binding_ciphertext' => 'encrypted:array',

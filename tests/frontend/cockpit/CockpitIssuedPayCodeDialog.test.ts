@@ -20,6 +20,43 @@ afterEach(() => {
 });
 
 describe('issued Pay Code dialog', () => {
+    it('opens the finalized stamp on the original Quick Generate view after sandbox escrow settles', async () => {
+        vi.useFakeTimers();
+        const url = '/x/cockpit/quick-generate/sandbox-escrow';
+        const pending = { reference: 'rsv-fixture', status: 'processing', amount_minor: 2500, currency: 'PHP', pay_code: null, status_url: url, detail_url: null };
+        const voucher = {
+            code: 'ESC25', amount: 25, currency: 'PHP',
+            claim_url: 'https://payout-escrow.test/x/claim/ESC25',
+            share_card_url: 'https://payout-escrow.test/x/claim/ESC25/share-card.png',
+        };
+        const fetchMock = vi.fn(async (target: unknown, options?: RequestInit) => {
+            const result = target === url && options?.method === 'POST'
+                ? pending
+                : target === url ? { ...pending, status: 'issued', pay_code: voucher.code, voucher } : {};
+            return { ok: true, json: async () => result };
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        const wrapper = mount(CockpitQuickGenerateSubmitPanel, {
+            props: { templates: cockpitQuickGenerateTemplates, sandboxEscrowUrl: url },
+            global: { stubs: { Teleport: true } },
+        });
+        try {
+            await wrapper.get('[data-testid="cockpit-start-sandbox-escrow"]').trigger('click');
+            await flushPromises();
+            expect(wrapper.getComponent(CockpitIssuedPayCodeDialog).props('open')).toBe(false);
+            await vi.advanceTimersByTimeAsync(5000);
+            await flushPromises();
+            const dialog = wrapper.getComponent(CockpitIssuedPayCodeDialog);
+            expect(dialog.props('open')).toBe(true);
+            expect(dialog.props('code')).toBe('ESC25');
+            expect(dialog.props('shareCardUrl')).toBe(voucher.share_card_url);
+            expect(fetchMock.mock.calls.filter(([target, options]) => target === url && options?.method === 'POST')).toHaveLength(1);
+        } finally {
+            wrapper.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it('falls back to the Pay Code canvas if the finalized stamp image fails', async () => {
         const wrapper = mount(CockpitIssuedPayCodeDialog, {
             props: {

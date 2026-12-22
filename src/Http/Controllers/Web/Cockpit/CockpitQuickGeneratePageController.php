@@ -93,6 +93,8 @@ class CockpitQuickGeneratePageController extends Controller
             'selected_account_funds' => app(SelectedAccountClientFunds::class)->forOwner($request->user()),
             'pos_voucher' => $this->posVoucher($request),
             'active_on_demand_funding_order' => $this->activeOnDemandFundingOrder($request),
+            'sandbox_escrow_url' => CockpitSandboxEscrowController::available($request)
+                ? route('x-change.cockpit.quick-generate.sandbox-escrow', [], false) : null,
             'reserve_issuance_index_url' => (bool) config('x-change.reserve_transfer.enabled', false)
                 ? route('x-change.cockpit.quick-generate.reserve-issuances.index', [], false) : null,
             'on_demand_issuance_policy' => [

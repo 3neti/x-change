@@ -24,8 +24,9 @@ final class CockpitReserveEscrowCheckController
             && in_array($transfer->status, ['pending', 'provider_settled', 'treasury_posted', 'issued'], true), 409);
 
         if ($transfer->status !== 'issued') {
-            $providerClass = config('x-change.reserve_transfer.provider_class')
-                ?: config('emi.account_transfer_providers.'.$transfer->provider);
+            $providerClass = $transfer->sandbox_allocation !== null
+                ? 'emi.account-transfer.two-ledger.netbank'
+                : (config('x-change.reserve_transfer.provider_class') ?: config('emi.account_transfer_providers.'.$transfer->provider));
             $provider = is_string($providerClass) && (class_exists($providerClass) || app()->bound($providerClass)) ? app($providerClass) : null;
             abort_unless($provider instanceof AccountTransferProvider && $provider->providerCode() === $transfer->provider, 503);
             $transfer = $advance->advanceSubmitted($transfer, $owner, $provider, operator: true);
