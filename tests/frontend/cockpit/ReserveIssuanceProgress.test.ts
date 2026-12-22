@@ -33,6 +33,28 @@ describe("reserve issuance progress", () => {
     wrapper.unmount();
   });
 
+  it("keeps polling the tracked issuance when an older restore finishes late", async () => {
+    vi.useFakeTimers();
+    let resolveIndex!: (response: Response) => void;
+    const index = new Promise<Response>((resolve) => { resolveIndex = resolve; });
+    const voucher = { code: "FIX45", amount: 45, currency: "PHP" };
+    const fetch = vi.fn().mockReturnValueOnce(index).mockResolvedValue({
+      ok: true, json: async () => ({ ...pending, status: "issued", pay_code: voucher.code, voucher }),
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { progress, wrapper, onIssued } = createProgress();
+    const restoring = progress.restore();
+    progress.track({ ...pending, status: "processing" });
+    resolveIndex({ ok: true, json: async () => ({ issuances: [
+      { ...pending, reference: "historical", status: "issued", pay_code: "OLDER" },
+    ] }) } as Response);
+    await restoring;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/reserve", pending.status_url]);
+    wrapper.unmount();
+  });
+
   it("fails closed on a malformed recovery response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
     const { progress, wrapper } = createProgress();

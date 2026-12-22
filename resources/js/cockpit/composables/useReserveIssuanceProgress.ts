@@ -9,6 +9,8 @@ export type ReserveIssuance = {
   amount_minor: number;
   currency: string;
   pay_code: string | null;
+  submitted_at?: string | null;
+  last_checked_at?: string | null;
   status_url: string;
   detail_url: string | null;
   voucher?: ReserveIssuedVoucher;
@@ -123,20 +125,22 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
 
   async function restore(): Promise<void> {
     if (!indexUrl) return;
+    const version = requestVersion;
     checking.value = true;
     try {
       const response = await fetch(indexUrl, { credentials: "same-origin", headers: { Accept: "application/json" } });
       if (!response.ok) throw new Error("Status unavailable");
       const body: unknown = await response.json();
       if (!body || typeof body !== "object" || !Array.isArray((body as { issuances?: unknown }).issuances)) throw new Error("Invalid status list");
+      if (disposed || version !== requestVersion) return;
       const items = (body as { issuances: unknown[] }).issuances;
       if (!items.every(isIssuance)) throw new Error("Invalid status list");
       const active = items.find((item) => item.status === "processing" || item.status === "needs_review");
       const latest = active ?? items.find((item) => item.status === "issued");
-      if (latest && !disposed) track(latest, Boolean(active));
+      if (latest) track(latest, Boolean(active));
       error.value = false;
     } catch {
-      error.value = true;
+      if (!disposed && version === requestVersion) error.value = true;
     } finally {
       checking.value = false;
     }

@@ -172,6 +172,8 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   const pending = {
     reference: "rsv-1",
     status: "processing",
+    submitted_at: "2026-12-22T13:58:38+00:00",
+    last_checked_at: "2026-12-22T14:00:23+00:00",
     amount_minor: 1000,
     currency: "PHP",
     pay_code: null,
@@ -203,7 +205,11 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   wrappers.push(wrapper);
   await wrapper.get('[data-testid="cockpit-quick-generate-primary-amount"]').setValue("10");
   await vi.advanceTimersByTimeAsync(500);
-  expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text()).toContain("being prepared");
+  const progress = wrapper.get('[data-testid="reserve-issuance-progress"]');
+  expect(progress.text()).toContain("Transfer submitted");
+  expect(progress.text()).toContain("Escrow last checked");
+  expect(progress.findAll("time").map((time) => time.attributes("datetime")))
+    .toEqual([pending.submitted_at, pending.last_checked_at]);
   expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱16.49");
   expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
 

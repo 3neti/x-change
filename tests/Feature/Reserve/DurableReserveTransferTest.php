@@ -1642,7 +1642,9 @@ it('checks only the existing submitted escrow and issues once when matching evid
     $parameters = ['reference' => $pending->reference];
     $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', $parameters);
     $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', $parameters);
-    $this->getJson($status)->assertOk()->assertJsonPath('escrow_check', null);
+    $this->getJson($status)->assertOk()->assertJsonPath('escrow_check', null)
+        ->assertJsonPath('submitted_at', $pending->submitted_at->toIso8601String())
+        ->assertJsonStructure(['last_checked_at'])->assertJsonPath('last_checked_at', null);
 
     actingAsTestUser(0);
     $this->postJson($url)->assertNotFound();
@@ -1659,6 +1661,8 @@ it('checks only the existing submitted escrow and issues once when matching evid
         ->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
         ->assertJsonPath('escrow_check.trigger', 'worker')
         ->assertJsonPath('escrow_check.queue_delay_ms', 2000);
+    $progress = $this->getJson($status)->assertOk();
+    expect($progress->json('last_checked_at'))->toBeString()->toBe($progress->json('escrow_check.last_checked_at'));
     expect($pending->refresh()->voucher_id)->toBeNull();
 
     $this->travel(10)->seconds();

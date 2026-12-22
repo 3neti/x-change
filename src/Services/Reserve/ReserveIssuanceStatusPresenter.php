@@ -12,7 +12,7 @@ final readonly class ReserveIssuanceStatusPresenter
 {
     public function __construct(private IssuedPayCodePresenter $issuedPayCode, private CheckReserveEscrow $escrow) {}
 
-    /** @return array{reference: string, status: string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string, voucher?: array<string, mixed>, check_url: ?string, escrow_check?: array<string, mixed>|null} */
+    /** @return array{reference: string, status: string, submitted_at: ?string, last_checked_at: ?string, amount_minor: int, currency: string, pay_code: ?string, status_url: string, detail_url: ?string, voucher?: array<string, mixed>, check_url: ?string, escrow_check?: array<string, mixed>|null} */
     public function present(ReserveTransfer $transfer, ?string $knownCode = null, bool $codeLoaded = false, bool $includeVoucher = false): array
     {
         $status = match ($transfer->status) {
@@ -34,9 +34,15 @@ final readonly class ReserveIssuanceStatusPresenter
             && $status === 'processing' && filled($transfer->provider_transaction_id)
             && in_array($transfer->status, ['pending', 'provider_settled', 'treasury_posted'], true);
 
+        $check = $includeVoucher || ($status === 'processing' && $transfer->submitted_at !== null)
+            ? $this->escrow->latest($transfer)
+            : null;
+
         return [
+            'submitted_at' => $transfer->submitted_at?->toIso8601String(),
+            'last_checked_at' => $check['last_checked_at'] ?? null,
             'check_url' => $canCheck ? route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $transfer->reference], false) : null,
-            ...($includeVoucher ? ['escrow_check' => $this->escrow->latest($transfer)] : []),
+            ...($includeVoucher ? ['escrow_check' => $check] : []),
             'reference' => $transfer->reference, 'status' => $status,
             'amount_minor' => $transfer->amount_minor, 'currency' => $transfer->currency,
             'pay_code' => $status === 'issued' ? $code : null,
