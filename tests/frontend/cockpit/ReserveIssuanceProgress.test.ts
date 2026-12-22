@@ -9,7 +9,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 function createProgress(onIssued = vi.fn()) {
   let progress!: ReturnType<typeof useReserveIssuanceProgress>;
-  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued); return () => null; } }));
+  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued, () => ({ "X-CSRF-TOKEN": "fixture" })); return () => null; } }));
   return { progress, wrapper, onIssued };
 }
 
@@ -70,6 +70,35 @@ describe("reserve issuance progress", () => {
     await progress.restore();
     expect(progress.error.value).toBe(true);
     expect(progress.blocking.value).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("bounds an unanswered automatic check and resumes status polling without repeating the POST", async () => {
+    vi.useFakeTimers();
+    const eligible = { ...pending, status: "processing" as const, check_url: "/reserve/1/check" };
+    const voucher = { code: "FIX25", amount: 25, currency: "PHP" };
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === eligible.check_url) {
+        expect(init.headers).toMatchObject({ "X-CSRF-TOKEN": "fixture" });
+        return new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener("abort", () => reject(new Error("deadline")));
+        });
+      }
+      return { ok: true, json: async () => eligible };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const { progress, wrapper, onIssued } = createProgress();
+    progress.track(eligible);
+    await progress.checkEscrow();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(progress.escrowError.value).toBe(true);
+    expect(onIssued).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([eligible.check_url, eligible.status_url]);
+
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...eligible, status: "issued", pay_code: voucher.code, voucher }) });
+    await progress.checkEscrow();
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
     wrapper.unmount();
   });
 

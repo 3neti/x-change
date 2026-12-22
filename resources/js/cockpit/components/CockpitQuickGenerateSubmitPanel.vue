@@ -1118,7 +1118,7 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
-const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader);
 const reserveLastCheckedAt = computed(() =>
   reserveProgress.issuance.value?.last_checked_at ?? reserveProgress.issuance.value?.escrow_check?.last_checked_at,
 );
@@ -7547,7 +7547,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
                 The escrow check is temporarily unavailable. Automatic checks continue.
               </p>
               <button type="button" class="mt-2 underline" data-testid="reserve-escrow-check"
-                :disabled="reserveProgress.checkingEscrow.value" @click="reserveProgress.checkEscrow(csrfHeader())">
+                :disabled="reserveProgress.checkingEscrow.value" @click="reserveProgress.checkEscrow()">
                 {{ reserveProgress.checkingEscrow.value ? 'Checking escrow…' : 'Check escrow now' }}
               </button>
             </template>

@@ -1676,6 +1676,32 @@ it('checks only the existing submitted escrow and issues once when matching evid
     expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
 });
 
+it('issues before a worker tick when a second escrow check arrives during the provider lookup', function (): void {
+    [, $pending] = postedReserveForIssuance(pendingManual: true);
+    config()->set('x-change.reserve_transfer.enabled', true);
+    $url = route('x-change.cockpit.quick-generate.reserve-issuances.check-escrow', ['reference' => $pending->reference]);
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldNotReceive('submit');
+    $provider->shouldReceive('checkStatus')->once()->with('123456789')->andReturnUsing(function () use ($pending, $url) {
+        $this->postJson($url)->assertOk()->assertJsonPath('status', 'processing')->assertJsonPath('pay_code', null);
+
+        return new AccountTransferResultData(AccountTransferStatus::Settled, '123456789', new AccountTransferEvidenceData(
+            $pending->reference, '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0,
+        ));
+    });
+    app()->instance(AccountTransferProvider::class, $provider);
+    config()->set('x-change.reserve_transfer.provider_class', AccountTransferProvider::class);
+
+    $issued = $this->postJson($url)->assertOk()->assertJsonPath('status', 'issued');
+    (new AdvanceReserveIssuanceJob($pending->id))->handle(app(AdvanceReserveBackedIssuance::class));
+    $this->postJson($url)->assertOk()->assertJsonPath('voucher.code', $issued->json('voucher.code'));
+    expect(ReserveTransfer::query()->count())->toBe(1)
+        ->and(Voucher::query()->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+});
+
 it('defers escrow checks under the shared budget without contacting the provider', function (): void {
     [, $pending] = postedReserveForIssuance(pendingManual: true);
     config()->set('x-change.reserve_transfer.enabled', true);
