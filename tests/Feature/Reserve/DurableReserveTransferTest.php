@@ -57,6 +57,7 @@ use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 use LBHurtado\XChange\Services\Reserve\BuildReserveReturnRequest;
 use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
@@ -1975,3 +1976,93 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
 })->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
+
+it('allocates one 0068 sandbox authorization across two isolated ledgers', function (string $scenario): void {
+    Http::preventStrayRequests();
+    Queue::fake();
+    [$owner, $assignment] = setupReserveHoldFixture($scenario === 'insufficient fee' ? 2999 : 3000, '113-001-00006-8', '113-001-00001-9');
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => true, 'owner_id' => (string) $owner->id,
+            'account_link_id' => (string) $assignment->provider_account_link_id,
+            'source_account' => '113-001-00006-8', 'destination_account' => '113-001-00001-9',
+        ],
+        'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Shared Escrow',
+        'database.connections.sandbox_fixture' => [
+            'driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '',
+        ],
+    ]);
+    $estimate = Mockery::mock(EstimatePayCodeCost::class);
+    $estimate->shouldReceive('handle')->andReturn(new PricingEstimateData(currency: 'PHP', total: 30, customer_charge_minor: 500));
+    app()->instance(EstimatePayCodeCost::class, $estimate);
+    $sandbox = DB::connection('sandbox_fixture');
+    $sandbox->statement('create table client_funds (amount_minor integer not null)');
+    $sandbox->statement('create table allocation_receipts (reference varchar(80) primary key, claimed_at integer not null)');
+
+    $action = app(AllocateSandboxEscrow::class);
+    $capability = str_repeat('a', 64);
+    $allocate = fn () => $action->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, 500, validPayCodePayload(25));
+    $balances = app(TreasuryAccountBalanceReadModel::class);
+    $payoutFunds = fn () => $balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP');
+
+    if ($scenario === 'insufficient fee') {
+        expect($allocate)->toThrow(InsufficientFunds::class);
+        expect($payoutFunds())->toBe(2999)->and(ReserveTransfer::query()->count())->toBe(0);
+        Http::assertNothingSent();
+
+        return;
+    }
+
+    expect(fn () => $action->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, 499, validPayCodePayload(25)))
+        ->toThrow(RuntimeException::class, 'fee has changed');
+    expect($payoutFunds())->toBe(3000)->and(ReserveTransfer::query()->count())->toBe(0);
+
+    $reserve = $allocate();
+    expect(fn () => app(PrepareReserveBackedIssuance::class)->prepareSelected(
+        $owner, $assignment->provider_account_link_id, 2500, 'PHP', 'competing-payout-issuance', validPayCodePayload(25),
+    ))->toThrow(BalanceIsEmpty::class);
+    expect($allocate()->id)->toBe($reserve->id)
+        ->and($reserve->status)->toBe('sandbox_allocated')
+        ->and($reserve->amount_minor)->toBe(2500)
+        ->and($reserve->fee_minor)->toBe(500)
+        ->and($payoutFunds())->toBe(0);
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Queue::assertNotPushed(AdvanceReserveIssuanceJob::class);
+    $bank = Mockery::mock(AccountTransferProvider::class);
+    $bank->shouldNotReceive('submit');
+    (new AdvanceReserveIssuanceJob($reserve->id))->handle(app(AdvanceReserveBackedIssuance::class));
+
+    if ($scenario === 'expired unclaimed') {
+        $this->travel(11)->minutes();
+        expect(fn () => $action->claim($reserve->reference, 'isolated-sandbox', $capability))->toThrow(RuntimeException::class);
+        expect($action->releaseExpiredUnclaimed($reserve->reference)->status)->toBe('released')
+            ->and($action->releaseExpiredUnclaimed($reserve->reference)->status)->toBe('released')
+            ->and($payoutFunds())->toBe(3000);
+    } else {
+        expect(fn () => $action->claim($reserve->reference, 'different-sandbox', $capability))->toThrow(RuntimeException::class);
+        expect(fn () => $action->claim($reserve->reference, 'isolated-sandbox', str_repeat('b', 64)))->toThrow(RuntimeException::class);
+        $receipt = $action->claim($reserve->reference, 'isolated-sandbox', $capability);
+        $sandbox->table('allocation_receipts')->insertOrIgnore(['reference' => $receipt['reference'], 'claimed_at' => $receipt['claimed_at']]);
+        $this->travel(11)->minutes();
+        $replay = $action->claim($reserve->reference, 'isolated-sandbox', $capability);
+        $sandbox->table('allocation_receipts')->insertOrIgnore(['reference' => $replay['reference'], 'claimed_at' => $replay['claimed_at']]);
+        expect($replay)->toBe($receipt)->and($sandbox->table('allocation_receipts')->count())->toBe(1)
+            ->and($payoutFunds())->toBe(0);
+        expect(fn () => $action->releaseExpiredUnclaimed($reserve->reference))->toThrow(RuntimeException::class);
+    }
+    expect($sandbox->table('client_funds')->sum('amount_minor'))->toBe(0)
+        ->and($reserve->refresh()->submitted_at)->toBeNull()
+        ->and($reserve->voucher_id)->toBeNull()
+        ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
+        ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
+    Http::assertNothingSent();
+})->with(['claimed', 'expired unclaimed', 'insufficient fee']);
