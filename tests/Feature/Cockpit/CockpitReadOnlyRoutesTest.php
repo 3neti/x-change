@@ -30,6 +30,13 @@ it('registers read-only cockpit routes under the x cockpit namespace', function 
         ->and(route('x-change.cockpit.pay-codes.distribution', ['code' => 'PC-READY-001']))->toBe('http://localhost/x/cockpit/pay-codes/PC-READY-001/distribution');
 });
 
+it('requires authentication before starting or polling a sandbox escrow issuance', function (): void {
+    $url = route('x-change.cockpit.quick-generate.sandbox-escrow');
+
+    $this->getJson($url)->assertUnauthorized();
+    $this->postJson($url)->assertUnauthorized();
+});
+
 it('requires authentication before accepting a Pay Code payout correction', function (): void {
     $this->postJson(route(
         'x-change.cockpit.pay-codes.payout-corrections.store',
@@ -1497,6 +1504,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.display-sessions.reset',
         'x-change.cockpit.instance-keepsakes.download',
         'x-change.cockpit.quick-generate.store',
+        'x-change.cockpit.quick-generate.sandbox-escrow',
         'x-change.cockpit.quick-generate.reserve-issuances.recover',
         'x-change.cockpit.quick-generate.reserve-issuances.check-escrow',
         'x-change.cockpit.quick-generate.invoice-drafts.store',
