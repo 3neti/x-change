@@ -52,7 +52,7 @@ final class DurableReserveTransfer
 
     public function submit(ReserveTransfer $transfer, AccountTransferProvider $provider): ReserveTransfer
     {
-        return $this->submitFromStatus($transfer, $provider, 'held');
+        return $this->submitFromStatus($transfer, $provider, $transfer->sandbox_allocation === null ? 'held' : AllocateSandboxEscrow::SUBMISSION_READY);
     }
 
     public function retryUncertain(ReserveTransfer $transfer, AccountTransferProvider $provider): ReserveTransfer
@@ -61,7 +61,7 @@ final class DurableReserveTransfer
             throw new RuntimeException('The provider does not guarantee safe transfer replay.');
         }
 
-        return $this->submitFromStatus($transfer, $provider, 'uncertain');
+        return $this->submitFromStatus($transfer, $provider, $transfer->sandbox_allocation === null ? 'uncertain' : AllocateSandboxEscrow::RETRY_READY);
     }
 
     private function submitFromStatus(ReserveTransfer $transfer, AccountTransferProvider $provider, string $expectedStatus): ReserveTransfer
@@ -78,6 +78,12 @@ final class DurableReserveTransfer
                 throw new RuntimeException('The transfer provider does not match.');
             }
             if ($locked->status !== $expectedStatus || ! is_string($locked->hold_operation_reference)) {
+                return null;
+            }
+            $this->assertSandboxProvider($locked, $provider);
+            if ($expectedStatus === AllocateSandboxEscrow::RETRY_READY && ! $locked->submitted_at?->isAfter(now()->subMinutes(15))) {
+                $locked->forceFill(['status' => 'uncertain'])->save();
+
                 return null;
             }
             $this->assertFrozen($locked);
@@ -145,6 +151,7 @@ final class DurableReserveTransfer
         if ($current->provider !== $provider->providerCode() || $current->status !== 'pending' || ! is_string($current->provider_transaction_id)) {
             throw new RuntimeException('The transfer is not ready for a provider status check.');
         }
+        $this->assertSandboxProvider($current, $provider);
         try {
             $result = $provider->checkStatus($current->provider_transaction_id);
         } catch (Throwable) {
@@ -183,6 +190,24 @@ final class DurableReserveTransfer
 
             return $locked;
         }, attempts: 3);
+    }
+
+    private function assertSandboxProvider(ReserveTransfer $transfer, AccountTransferProvider $provider): void
+    {
+        if ($transfer->sandbox_allocation !== null && (
+            ! isset($transfer->sandbox_allocation['submission_authorized_at'])
+            || ! config('x-change.reserve_transfer.enabled', false)
+            || ($transfer->sandbox_allocation['account_link_id'] ?? null) !== $transfer->bank_account_link_id
+            || ($transfer->sandbox_allocation['fee_minor'] ?? null) !== $transfer->fee_minor
+            || ($transfer->sandbox_allocation['request_fingerprint'] ?? null) !== $transfer->request_fingerprint
+            || ($transfer->sandbox_allocation['issuance_fingerprint'] ?? null) !== $transfer->issuance_snapshot_fingerprint
+            || config('x-change.reserve_transfer.live_submission_enabled', false)
+            || config('x-change.reserve_transfer.returns_enabled', false)
+            || ! app()->bound('emi.account-transfer.two-ledger.netbank')
+            || app('emi.account-transfer.two-ledger.netbank') !== $provider
+        )) {
+            throw new RuntimeException('The scoped two-ledger transfer provider is unavailable.');
+        }
     }
 
     private function evidenceMatches(AccountTransferRequestData $request, AccountTransferEvidenceData $evidence): bool

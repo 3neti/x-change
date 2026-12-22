@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Console\Commands\Reserve;
 use Illuminate\Console\Command;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 
 final class DispatchReserveIssuancesCommand extends Command
 {
@@ -27,7 +28,7 @@ final class DispatchReserveIssuancesCommand extends Command
             $query->where('status', 'pending')->whereNotNull('provider_transaction_id')->where('submitted_at', '>=', now()->subSeconds(90));
         } else {
             $query->where(function ($query): void {
-                $query->whereIn('status', ['held', 'pending', 'provider_settled', 'treasury_posted', 'rejected'])
+                $query->whereIn('status', ['held', AllocateSandboxEscrow::SUBMISSION_READY, AllocateSandboxEscrow::RETRY_READY, 'pending', 'provider_settled', 'treasury_posted', 'rejected'])
                     ->orWhere(function ($query): void {
                         $query->where('status', 'submitting')->where('submitted_at', '<=', now()->subMinutes(10));
                     });

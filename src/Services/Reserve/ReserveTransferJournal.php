@@ -18,6 +18,27 @@ final readonly class ReserveTransferJournal
 {
     public function __construct(private ExecutionJournalRecorder $recorder) {}
 
+    public function recordSandboxHandoff(ReserveTransfer $transfer, string $step, string $peer, int $timestamp): void
+    {
+        $allocation = $transfer->sandbox_allocation;
+        $this->recorder->record(new ExecutionJournalEntryData(
+            eventType: 'reserve_transfer.sandbox_'.$step,
+            occurredAt: CarbonImmutable::createFromTimestampUTC($timestamp),
+            actor: new ExecutionActorData(id: $peer, type: 'sandbox_peer'),
+            subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
+            references: new ExecutionReferenceData(correlationId: 'reserve-transfer:'.$transfer->reference,
+                executionId: (string) $transfer->getKey()),
+            idempotencyKey: 'x-change:reserve-transfer:sandbox-'.$step.':'.$transfer->getKey(),
+            payload: [
+                'fee_minor' => $transfer->fee_minor,
+                'operator_type' => $allocation['operator_type'] ?? $transfer->owner_type,
+                'operator_id' => $allocation['operator_id'] ?? (string) $transfer->owner_id,
+            ],
+            money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
+            metadata: ['schema' => 'x-change.reserve-transfer-sandbox-handoff.v1'],
+        ));
+    }
+
     public function recordHold(ReserveTransfer $transfer): void
     {
         $this->recorder->record(new ExecutionJournalEntryData(
@@ -85,7 +106,10 @@ final readonly class ReserveTransferJournal
                 'treasury_posted' => false,
             ],
             money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
-            metadata: ['schema' => 'x-change.reserve-transfer-bank-settlement.v1', 'source' => 'provider_status_check'],
+            metadata: [
+                'schema' => 'x-change.reserve-transfer-bank-settlement.v1',
+                'source' => $transfer->sandbox_allocation === null ? 'provider_status_check' : 'provider_two_ledger_check',
+            ],
         ));
     }
 

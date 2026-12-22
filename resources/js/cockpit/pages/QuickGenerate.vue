@@ -1325,6 +1325,7 @@ function stringValue(value: unknown): string | null {
           :instruction-capabilities="props.instruction_capabilities ?? {}"
           :settlement-rail-capabilities="props.settlement_rail_capabilities"
           :active-on-demand-funding-order="props.active_on_demand_funding_order"
+          :sandbox-escrow-url="props.sandbox_escrow_url"
           :reserve-issuance-index-url="props.reserve_issuance_index_url"
           :on-demand-issuance-policy="props.on_demand_issuance_policy"
           :public-mode="publicAutoGenerate"

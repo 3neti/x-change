@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Bavix\Wallet\Exceptions\BalanceIsEmpty;
 use Bavix\Wallet\Exceptions\InsufficientFunds;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -22,11 +23,14 @@ use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\PaymentGateway\Adapters\NetbankAccountTransferProvider;
+use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
@@ -43,6 +47,8 @@ use LBHurtado\XChange\Enums\FundingIntentStatus;
 use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Exceptions\CommercialPricingChanged;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
+use LBHurtado\XChange\Http\Controllers\SandboxEscrowController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitSandboxEscrowController;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Jobs\Reserve\PrepareReserveReturnJob;
 use LBHurtado\XChange\Models\CommercialSale;
@@ -1977,6 +1983,223 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
 })->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
 
+it('runs the authenticated two-ledger sandbox escrow lifecycle', function (string $scenario): void {
+    expect(app()->environment('testing'))->toBeTrue()
+        ->and(DB::connection()->getDatabaseName())->toBe(':memory:');
+
+    app()->singleton('emi.account-transfer.two-ledger.netbank', fn () => new NetbankAccountTransferProvider(
+        app(NetbankFundingApiClient::class), requireBothLedgers: true,
+    ));
+    Http::preventStrayRequests();
+    Queue::fake();
+    $source = '113-001-00006-8';
+    $escrow = '113-001-00001-9';
+    [$owner, $assignment] = setupReserveHoldFixture(0, $source, $escrow);
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    config()->set([
+        'x-change.commercial.enabled' => true,
+        'x-change.commercial.billing.mode' => 'billable',
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => NetbankAccountTransferProvider::class,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => true, 'owner_id' => (string) $owner->id,
+            'account_link_id' => (string) $assignment->provider_account_link_id,
+            'source_account' => $source, 'destination_account' => $escrow,
+        ],
+        'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'x-change.issuance_funding.on_demand.enabled' => false,
+        'x-change.provider_runtime.default_provider' => 'netbank',
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Shared Escrow',
+        'payment-gateway.netbank.funding.api_url' => 'https://netbank-escrow.test',
+        'payment-gateway.netbank.funding.token_url' => 'https://netbank-escrow.test/token',
+        'payment-gateway.netbank.funding.client_id' => 'fixture-0068',
+        'payment-gateway.netbank.funding.client_secret' => 'fixture-only-credentials',
+        'payment-gateway.netbank.funding.account_transactions_endpoint' => '/v1/accounts/{account_number}/transactions',
+    ]);
+    provisionTestCommercialOfferings();
+    $payload = validPayCodePayload(25);
+    $fee = app(EstimatePayCodeCost::class)->handle($payload)->customer_charge_minor;
+    expect($fee)->toBeGreaterThan(0);
+    $required = 2500 + $fee;
+    fundTestUserClientFunds($owner, $required);
+    $credential = str_repeat('b', 64);
+    $capability = str_repeat('c', 64);
+    config()->set([
+        'x-change.reserve_transfer.sandbox_peer' => [
+            'identity' => 'isolated-sandbox',
+            'credential_digest' => hash('sha256', $credential),
+        ],
+        'database.connections.sandbox_fixture' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+    ]);
+    $sandbox = DB::connection('sandbox_fixture');
+    $sandbox->statement('create table client_funds (amount_minor integer not null)');
+    $sandbox->statement('create table allocation_receipts (reference varchar(80) primary key, claimed_at integer not null)');
+
+    $inventory = app(TreasuryInventoryOperationContract::class);
+    $inventory->registerInventory(new TreasuryInventoryData(
+        'inventory:netbank:vca-cash', 'cash_at_bank', 'PHP', 0, 'requested', 'fixture-inventory-0068', 'resource:netbank:corporate-vca',
+    ));
+    $inventory->recognize(new TreasuryInventoryRecognitionData(
+        'fixture-funds-0068', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca',
+        $required, 'PHP', 'requested', 'fixture-funds-0068', externalReference: 'fixture-deposit-0068',
+    ));
+
+    $service = app(AllocateSandboxEscrow::class);
+    $transfer = $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, operatorReference: 'fixture-operator:7');
+    expect($service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload)->id)->toBe($transfer->id);
+    expect(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0);
+    expect(fn () => app(PrepareReserveBackedIssuance::class)->prepareSelected(
+        $owner, $assignment->provider_account_link_id, 2500, 'PHP', 'another-payout-issuance', $payload,
+    ))->toThrow(BalanceIsEmpty::class);
+    $url = 'https://payout-escrow.test'.route('x-change.api.sandbox-escrow', [
+        'reference' => $transfer->reference, 'operation' => 'claim',
+    ], false);
+    $headers = ['Authorization' => 'Bearer '.$credential, 'X-Escrow-Allocation' => $capability];
+    $submit = substr($url, 0, -strlen('claim')).'submit';
+    $status = substr($url, 0, -strlen('claim')).'status';
+    $this->postJson($url)->assertNotFound();
+    $this->postJson($url, [], [...$headers, 'X-Escrow-Allocation' => str_repeat('a', 64)])->assertNotFound();
+    $this->postJson($submit, [], $headers)->assertNotFound();
+    $claim = $this->postJson($url, [], $headers)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->json();
+    $sandbox->table('allocation_receipts')->insert(['reference' => $transfer->reference, 'claimed_at' => $claim['claimed_at']]);
+    $this->postJson($url, [], $headers)->assertOk()->assertExactJson($claim);
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Queue::assertNotPushed(AdvanceReserveIssuanceJob::class);
+    config()->set('x-change.reserve_transfer.sandbox_client', [
+        'owner_id' => (string) $owner->getKey(), 'endpoint' => substr($url, 0, -strlen('/'.$transfer->reference.'/claim')),
+        'reference' => $transfer->reference, 'credential' => $credential, 'capability' => $capability,
+    ]);
+    $payoutConnection = DB::getDefaultConnection();
+    Http::fake(['https://payout-escrow.test/*' => function ($outbound) use ($headers, $transfer, $payoutConnection) {
+        expect($outbound->header('Authorization'))->toBe([$headers['Authorization']])
+            ->and($outbound->header('X-Escrow-Allocation'))->toBe([$headers['X-Escrow-Allocation']]);
+        $request = Request::create($outbound->url(), 'POST', server: [
+            'HTTP_AUTHORIZATION' => $headers['Authorization'],
+            'HTTP_X_ESCROW_ALLOCATION' => $headers['X-Escrow-Allocation'],
+        ]);
+        DB::setDefaultConnection($payoutConnection);
+        try {
+            $response = app()->call(app(SandboxEscrowController::class), [
+                'request' => $request, 'reference' => $transfer->reference,
+                'operation' => basename($request->path()),
+            ]);
+
+            return Http::response($response->getContent(), $response->getStatusCode(), ['Content-Type' => 'application/json']);
+        } finally {
+            DB::setDefaultConnection('sandbox_fixture');
+        }
+    }]);
+    $sandboxRequest = Request::create('/x/cockpit/quick-generate/sandbox-escrow', 'POST');
+    $sandboxRequest->setUserResolver(fn () => $owner);
+    DB::setDefaultConnection('sandbox_fixture');
+    try {
+        $projected = app(CockpitSandboxEscrowController::class)($sandboxRequest);
+    } finally {
+        DB::setDefaultConnection($payoutConnection);
+    }
+    expect($projected->getData(true)['status'])->toBe('processing')
+        ->and($projected->getData(true)['status_url'])->toBe('/x/cockpit/quick-generate/sandbox-escrow')
+        ->and($projected->getContent())->not->toContain($capability, $credential);
+
+    $this->postJson($submit, [], $headers)->assertOk()->assertJsonPath('reference', $transfer->reference);
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
+
+    $transaction = '90000680019';
+    $detail = [
+        'transaction_id' => $transaction, 'status' => 'Settled', 'reference_id' => $transfer->reference,
+        'source_account' => ['account_number' => $source], 'customer_id' => '1234',
+        'destination_account' => ['account_number' => $escrow], 'settlement_rail' => 'DIRECT',
+        'amount' => ['cur' => 'PHP', 'num' => '2500'],
+        'fees' => [['amount' => ['cur' => 'PHP', 'num' => $scenario === 'principal echo' ? '2500' : '0']]],
+    ];
+    $recovered = false;
+    $executed = [];
+    $attempts = 0;
+    Http::fake([
+        'https://netbank-escrow.test/token' => Http::response(['access_token' => 'fixture-access-token']),
+        'https://netbank-escrow.test/v1/transactions' => function ($request) use (&$executed, &$attempts, $transaction, $scenario) {
+            $key = $request->header('Idempotency-Key')[0] ?? null;
+            expect($key)->not->toBeNull();
+            $executed[$key] = $request['reference_id'];
+            $attempts++;
+
+            return in_array($scenario, ['lost bank response', 'worker interrupted'], true) && $attempts === 1
+                ? Http::response([], 503)
+                : Http::response(['status' => 'Pending', 'transaction_id' => $transaction]);
+        },
+        'https://netbank-escrow.test/v1/transactions/'.$transaction => fn () => Http::response($detail),
+        'https://netbank-escrow.test/v1/accounts/'.$source.'/transactions?*' => Http::response(['result' => [[...$detail, 'type' => 'Debit']]]),
+        'https://netbank-escrow.test/v1/accounts/'.$escrow.'/transactions?*' => function () use ($scenario, &$recovered, $detail) {
+            $credit = [...$detail, 'type' => 'Credit'];
+
+            return match (true) {
+                $scenario === 'outage' && ! $recovered => Http::response([], 503),
+                $scenario === 'debit only' || ($scenario === 'delayed credit' && ! $recovered) => Http::response(['result' => []]),
+                $scenario === 'conflicting credit' => Http::response(['result' => [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '2499']]]]),
+                $scenario === 'duplicate credit' => Http::response(['result' => [$credit, $credit]]),
+                default => Http::response(['result' => [$credit]]),
+            };
+        },
+    ]);
+
+    $job = new AdvanceReserveIssuanceJob($transfer->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    $job->handle($advance);
+    if ($scenario === 'worker interrupted') {
+        // Emulate the last persisted state if the process stopped before saving the lost response.
+        $transfer->refresh()->forceFill(['status' => 'submitting'])->save();
+        $this->travel(10)->minutes();
+        (new AdvanceReserveIssuanceJob($transfer->id))->handle($advance);
+    }
+    if (in_array($scenario, ['lost bank response', 'worker interrupted'], true)) {
+        expect($transfer->refresh()->status)->toBe('uncertain');
+        $this->postJson($submit, [], $headers)->assertOk()->assertJsonPath('status', 'processing');
+        (new AdvanceReserveIssuanceJob($transfer->id))->handle($advance);
+    }
+    expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull();
+    $job->handle($advance);
+    if (in_array($scenario, ['delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage'], true)) {
+        expect($transfer->refresh()->status)->toBe('pending')
+            ->and($transfer->treasury_posted_at)->toBeNull()->and($transfer->voucher_id)->toBeNull();
+    }
+    $recovered = true;
+    $this->travel(61)->seconds();
+    $job->handle($advance);
+    $job->handle($advance);
+
+    $issued = in_array($scenario, ['zero fee', 'principal echo', 'delayed credit', 'outage', 'lost bank response', 'worker interrupted'], true);
+    expect($transfer->refresh()->status)->toBe($issued ? 'issued' : 'pending')
+        ->and($transfer->collect_confirmation)->toBeNull()
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe((int) $issued)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe((int) $issued);
+    expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.hold_created')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.sandbox_claimed')->sole()->actor_id)->toBe('isolated-sandbox')
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.sandbox_submission_authorized')->sole()->payload['operator_id'])->toBe('fixture-operator:7');
+    expect($sandbox->table('client_funds')->count())->toBe(0)
+        ->and($sandbox->table('allocation_receipts')->count())->toBe(1)
+        ->and($executed)->toHaveCount(1);
+    $this->postJson($status, [], $headers)->assertOk()->assertJsonPath('reference', $transfer->reference);
+    if ($issued) {
+        $code = Voucher::query()->findOrFail($transfer->voucher_id)->code;
+        $this->postJson($submit, [], $headers)->assertOk()->assertJsonPath('pay_code', $code)->assertJsonPath('voucher.code', $code);
+        expect(Voucher::query()->count())->toBe(1);
+        expect(app(VoucherBankSourceSnapshot::class)->forVoucher(Voucher::query()->findOrFail($transfer->voucher_id))['account_number'])->toBe($escrow);
+    }
+    $submissions = Http::recorded(fn ($request) => $request->method() === 'POST' && $request->url() === 'https://netbank-escrow.test/v1/transactions');
+    expect($submissions)->toHaveCount(in_array($scenario, ['lost bank response', 'worker interrupted'], true) ? 2 : 1)
+        ->and($submissions->first()[0]['source_account_number'])->toBe($source)
+        ->and($submissions->first()[0]['destination_account']['account_number'])->toBe($escrow)
+        ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
+        ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
+})->with(['zero fee', 'principal echo', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', 'lost bank response', 'worker interrupted']);
+
 it('allocates one 0068 sandbox authorization across two isolated ledgers', function (string $scenario): void {
     Http::preventStrayRequests();
     Queue::fake();
@@ -2066,3 +2289,87 @@ it('allocates one 0068 sandbox authorization across two isolated ledgers', funct
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
     Http::assertNothingSent();
 })->with(['claimed', 'expired unclaimed', 'insufficient fee']);
+
+it('fences concurrent payout spending while the sandbox allocation commits', function (): void {
+    if (! in_array(DB::connection()->getDriverName(), ['mysql', 'pgsql'], true) || ! function_exists('pcntl_fork')) {
+        test()->markTestSkipped('Requires a dedicated row-locking fixture database and pcntl.');
+    }
+
+    Http::preventStrayRequests();
+    Queue::fake();
+    [$owner, $assignment] = setupReserveHoldFixture(3000, '113-001-00006-8', '113-001-00001-9');
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => true, 'owner_id' => (string) $owner->id,
+            'account_link_id' => (string) $assignment->provider_account_link_id,
+            'source_account' => '113-001-00006-8', 'destination_account' => '113-001-00001-9',
+        ],
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Shared Escrow',
+    ]);
+    $estimate = Mockery::mock(EstimatePayCodeCost::class);
+    $estimate->shouldReceive('handle')->andReturn(new PricingEstimateData(currency: 'PHP', total: 30, customer_charge_minor: 500));
+    app()->instance(EstimatePayCodeCost::class, $estimate);
+    $positions = app(TreasuryAccountPortfolioProvisioningContract::class)->provision($owner, ['netbank-primary'])->positions;
+    $client = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::ClientFunds);
+    $reserve = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::PayCodeReserve);
+    // A fork inherits the in-memory wallet cache. Clear it so the child reads the shared ledger.
+    Cache::store('array')->flush();
+    DB::disconnect();
+    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    expect($pair)->not->toBeFalse();
+    [$parent, $child] = $pair;
+    $pid = pcntl_fork();
+    expect($pid)->not->toBe(-1);
+    if ($pid === 0) {
+        fclose($parent);
+        DB::purge();
+        fread($child, 1);
+        fwrite($child, '1');
+        try {
+            app(TreasuryPositionOperationContract::class)->reserve(new TreasuryPositionReservationData(
+                operationReference: 'competing-payout-hold',
+                sourcePositionReference: $client->positionReference,
+                destinationPositionReference: $reserve->positionReference,
+                amountMinor: 2500,
+                currency: 'PHP',
+                idempotencyKey: 'competing-payout-hold',
+                externalReference: 'competing-payout',
+            ));
+            fwrite($child, 'unexpectedly_spent');
+        } catch (BalanceIsEmpty|InsufficientFunds) {
+            fwrite($child, 'held');
+        } catch (Throwable $failure) {
+            fwrite($child, get_class($failure).': '.$failure->getMessage());
+        }
+        fclose($child);
+        exit(0);
+    }
+
+    fclose($child);
+    stream_set_timeout($parent, 10);
+    try {
+        DB::transaction(function () use ($owner, $assignment, $parent): void {
+            app(AllocateSandboxEscrow::class)->hold(
+                $owner, $assignment->provider_account_link_id, 'isolated-sandbox', str_repeat('f', 64), 500, validPayCodePayload(25),
+            );
+            fwrite($parent, '1');
+            expect(fread($parent, 1))->toBe('1');
+        });
+        expect(stream_get_contents($parent))->toBe('held');
+    } finally {
+        fclose($parent);
+        pcntl_waitpid($pid, $status);
+    }
+    expect(ReserveTransfer::query()->sole()->status)->toBe('sandbox_allocated')
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0);
+    Http::assertNothingSent();
+});

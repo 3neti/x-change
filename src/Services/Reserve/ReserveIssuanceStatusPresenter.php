@@ -16,8 +16,8 @@ final readonly class ReserveIssuanceStatusPresenter
     public function present(ReserveTransfer $transfer, ?string $knownCode = null, bool $codeLoaded = false, bool $includeVoucher = false): array
     {
         $status = match ($transfer->status) {
-            'prepared', 'held', 'submitting', 'pending', 'provider_settled', 'treasury_posted' => 'processing',
-            'uncertain', 'review_required' => 'needs_review',
+            'prepared', 'held', AllocateSandboxEscrow::SUBMISSION_READY, AllocateSandboxEscrow::RETRY_READY, 'submitting', 'pending', 'provider_settled', 'treasury_posted' => 'processing',
+            'sandbox_allocated', 'uncertain', 'review_required' => 'needs_review',
             'rejected', 'released' => 'failed',
             'issued' => 'issued',
             default => 'needs_review',

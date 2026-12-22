@@ -16,12 +16,17 @@ final readonly class AllocateSandboxEscrow
 
     private const STATUS = 'sandbox_allocated';
 
+    public const SUBMISSION_READY = 'sandbox_submission_ready';
+
+    public const RETRY_READY = 'sandbox_retry_ready';
+
     public function __construct(
         private PrepareReserveBackedIssuance $prepare,
         private ImmediateReserveSubmission $pilot,
         private DurableReserveTransfer $transfers,
         private ReserveIssuanceSnapshot $snapshot,
         private ReserveTransferRelease $release,
+        private ReserveTransferJournal $journal,
     ) {}
 
     /** @param array<string, mixed> $instructions */
@@ -32,14 +37,15 @@ final readonly class AllocateSandboxEscrow
         string $capability,
         int $acceptedFeeMinor,
         array $instructions,
+        ?string $operatorReference = null,
     ): ReserveTransfer {
         $this->assertSwitchesOff();
-        if (! config('x-change.reserve_transfer.enabled', false)) {
-            throw new RuntimeException('Reserve-backed issuance is disabled.');
-        }
         $capabilityHash = $this->capabilityHash($sandbox, $capability);
+        if ($operatorReference !== null && ! preg_match('/\A[a-zA-Z0-9:._-]{1,128}\z/', $operatorReference)) {
+            throw new RuntimeException('The payout operator reference is invalid.');
+        }
 
-        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions): ReserveTransfer {
+        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions, $operatorReference): ReserveTransfer {
             $reserve = $this->prepare->prepareSelected(
                 $owner, $accountLinkId, self::PRINCIPAL_MINOR, 'PHP',
                 'sandbox-escrow:'.$capabilityHash, $instructions,
@@ -68,6 +74,10 @@ final readonly class AllocateSandboxEscrow
                     'issuance_fingerprint' => $reserve->issuance_snapshot_fingerprint,
                     'expires_at' => now()->addMinutes(10)->timestamp,
                     'claimed_at' => null,
+                    'account_link_id' => $reserve->bank_account_link_id,
+                    'fee_minor' => $reserve->fee_minor,
+                    'operator_type' => $operatorReference === null ? $owner->getMorphClass() : 'payout_operator',
+                    'operator_id' => $operatorReference ?? (string) $owner->getKey(),
                 ],
             ])->save();
 
@@ -84,21 +94,21 @@ final readonly class AllocateSandboxEscrow
         return DB::transaction(function () use ($reference, $sandbox, $capabilityHash): array {
             $reserve = ReserveTransfer::query()->where('reference', $reference)->lockForUpdate()->sole();
             $allocation = $reserve->sandbox_allocation;
-            if ($reserve->status !== self::STATUS || $allocation === null
-                || $allocation['sandbox'] !== $sandbox
+            if ($allocation === null || $allocation['sandbox'] !== $sandbox
                 || ! hash_equals($allocation['capability_hash'], $capabilityHash)
-                || ($allocation['claimed_at'] === null && $allocation['expires_at'] <= now()->timestamp)
+                || ($allocation['claimed_at'] === null && ($reserve->status !== self::STATUS || $allocation['expires_at'] <= now()->timestamp))
                 || ! hash_equals($allocation['request_fingerprint'], $reserve->request_fingerprint)
                 || ! hash_equals($allocation['issuance_fingerprint'], $reserve->issuance_snapshot_fingerprint)) {
                 throw new RuntimeException('The sandbox allocation is unavailable.');
             }
 
-            $this->transfers->assertFrozen($reserve);
-            $this->transfers->assertHold($reserve);
-            $this->snapshot->assertFeeHold($reserve);
             if ($allocation['claimed_at'] === null) {
+                $this->transfers->assertFrozen($reserve);
+                $this->transfers->assertHold($reserve);
+                $this->snapshot->assertFeeHold($reserve);
                 $allocation['claimed_at'] = now()->timestamp;
                 $reserve->forceFill(['sandbox_allocation' => $allocation])->save();
+                $this->journal->recordSandboxHandoff($reserve, 'claimed', $sandbox, $allocation['claimed_at']);
             }
 
             return [
@@ -108,6 +118,71 @@ final readonly class AllocateSandboxEscrow
                 'currency' => $reserve->currency,
                 'claimed_at' => $allocation['claimed_at'],
             ];
+        }, attempts: 3);
+    }
+
+    public function status(string $reference, string $sandbox, string $capability): ReserveTransfer
+    {
+        $reserve = ReserveTransfer::query()->where('reference', $reference)->sole();
+        $allocation = $reserve->sandbox_allocation;
+        if ($allocation === null || $allocation['sandbox'] !== $sandbox
+            || ! hash_equals($allocation['capability_hash'], $this->capabilityHash($sandbox, $capability))
+            || ($allocation['claimed_at'] ?? null) === null) {
+            throw new RuntimeException('The sandbox allocation is unavailable.');
+        }
+
+        return $reserve;
+    }
+
+    public function authorizeSubmission(string $reference, string $sandbox, string $capability): ReserveTransfer
+    {
+        $this->assertSwitchesOff();
+        $hash = $this->capabilityHash($sandbox, $capability);
+
+        return DB::transaction(function () use ($reference, $sandbox, $hash): ReserveTransfer {
+            $reserve = ReserveTransfer::query()->where('reference', $reference)->lockForUpdate()->sole();
+            $allocation = $reserve->sandbox_allocation;
+            if ($allocation === null || ($allocation['claimed_at'] ?? null) === null
+                || $allocation['sandbox'] !== $sandbox || ! hash_equals($allocation['capability_hash'], $hash)) {
+                throw new RuntimeException('The sandbox allocation is unavailable.');
+            }
+            if (isset($allocation['submission_authorized_at'])) {
+                if ($reserve->status === 'uncertain' && ! isset($allocation['retry_authorized_at'])
+                    && $reserve->submitted_at?->isAfter(now()->subMinutes(15))) {
+                    $allocation['retry_authorized_at'] = now()->timestamp;
+                    $reserve->forceFill(['status' => self::RETRY_READY, 'sandbox_allocation' => $allocation])->save();
+                    $this->journal->recordSandboxHandoff($reserve, 'retry_authorized', $sandbox, $allocation['retry_authorized_at']);
+                }
+
+                return $reserve;
+            }
+            $pilotCandidate = clone $reserve;
+            $pilotCandidate->status = 'held';
+            if ($reserve->status !== self::STATUS || $allocation['expires_at'] <= now()->timestamp
+                || ! $this->pilot->allows($pilotCandidate)
+                || ! app()->bound('emi.account-transfer.two-ledger.netbank')
+                || ($allocation['account_link_id'] ?? null) !== $reserve->bank_account_link_id
+                || ($allocation['fee_minor'] ?? null) !== $reserve->fee_minor
+                || $reserve->amount_minor !== self::PRINCIPAL_MINOR
+                || ! hash_equals($allocation['request_fingerprint'], $reserve->request_fingerprint)
+                || ! hash_equals($allocation['issuance_fingerprint'], $reserve->issuance_snapshot_fingerprint)) {
+                throw new RuntimeException('The sandbox allocation is unavailable.');
+            }
+
+            $this->transfers->assertFrozen($reserve);
+            $this->transfers->assertHold($reserve);
+            $this->snapshot->assertFeeHold($reserve);
+            $request = AccountTransferRequestData::from($reserve->request_ciphertext);
+            if (preg_replace('/\D+/', '', $request->sourceAccountNumber) !== '113001000068'
+                || preg_replace('/\D+/', '', $request->destinationAccountNumber) !== '113001000019') {
+                throw new RuntimeException('The sandbox escrow route has changed.');
+            }
+
+            $allocation['submission_authorized_at'] = now()->timestamp;
+            $reserve->forceFill(['status' => self::SUBMISSION_READY, 'sandbox_allocation' => $allocation])->save();
+            $this->journal->recordSandboxHandoff($reserve, 'submission_authorized', $sandbox, $allocation['submission_authorized_at']);
+
+            return $reserve;
         }, attempts: 3);
     }
 
@@ -143,6 +218,9 @@ final readonly class AllocateSandboxEscrow
 
     private function assertSwitchesOff(): void
     {
+        if (! config('x-change.reserve_transfer.enabled', false)) {
+            throw new RuntimeException('Reserve-backed issuance is disabled.');
+        }
         if (config('x-change.reserve_transfer.live_submission_enabled', false)
             || config('x-change.reserve_transfer.returns_enabled', false)) {
             throw new RuntimeException('Both payout-wide escrow switches must be off.');

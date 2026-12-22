@@ -14,6 +14,7 @@ use Illuminate\Queue\SerializesModels;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
+use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
 use RuntimeException;
@@ -77,11 +78,12 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
             && ! app(ImmediateReserveSubmission::class)->allows($transfer)) {
             return;
         }
-        if (! in_array($transfer->status, ['held', 'pending', 'provider_settled', 'treasury_posted', 'rejected'], true)) {
+        if (! in_array($transfer->status, ['held', AllocateSandboxEscrow::SUBMISSION_READY, AllocateSandboxEscrow::RETRY_READY, 'pending', 'provider_settled', 'treasury_posted', 'rejected'], true)) {
             return;
         }
-        $providerClass = config('x-change.reserve_transfer.provider_class')
-            ?: config('emi.account_transfer_providers.'.$transfer->provider);
+        $providerClass = $transfer->sandbox_allocation !== null
+            ? 'emi.account-transfer.two-ledger.netbank'
+            : (config('x-change.reserve_transfer.provider_class') ?: config('emi.account_transfer_providers.'.$transfer->provider));
         if (! is_string($providerClass) || (! class_exists($providerClass) && ! app()->bound($providerClass))) {
             throw new RuntimeException('The reserve transfer provider is unavailable.');
         }

@@ -1956,6 +1956,7 @@ export type CockpitQuickGeneratePageProps = CockpitHeaderPageProps & {
   settlement_rail_capabilities?: CockpitSettlementRailCapabilities;
   pos_voucher?: CockpitVoucherReadModel | null;
   active_on_demand_funding_order?: CockpitOnDemandIssuanceFundingProjection | null;
+  sandbox_escrow_url?: string | null;
   reserve_issuance_index_url?: string | null;
   on_demand_issuance_policy?: {
     enabled: boolean;

@@ -142,6 +142,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRiderLibraryForgetCont
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRiderLibraryPinController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRiderLibraryStoreController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitRuntimeProfilePageController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitSandboxEscrowController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitStandingFundingReceiptApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantApprovalController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitTreasuryAccountGrantController;
@@ -1044,6 +1045,9 @@ Route::prefix('x')->middleware([
             ->middleware('throttle:3,1')
             ->name('x-change.cockpit.instance-keepsakes.download');
         Route::post('quick-generate', CockpitQuickGenerateMutationRouteShellController::class)->middleware(JournalIssuanceAttempt::class)->name('x-change.cockpit.quick-generate.store');
+        Route::match(['GET', 'POST'], 'quick-generate/sandbox-escrow', CockpitSandboxEscrowController::class)
+            ->middleware('throttle:30,1,quick-generate-sandbox-escrow:')
+            ->name('x-change.cockpit.quick-generate.sandbox-escrow');
         Route::get('quick-generate/reserve-issuances', CockpitReserveIssuanceIndexController::class)
             ->middleware('throttle:60,1,quick-generate-reserve-index:')
             ->name('x-change.cockpit.quick-generate.reserve-issuances.index');

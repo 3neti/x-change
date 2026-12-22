@@ -109,6 +109,18 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
     schedule();
   }
 
+  async function startEscrow(url: string, headers: Record<string, string>): Promise<void> {
+    const response = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...headers },
+    });
+    if (!response.ok) throw new Error("Escrow unavailable");
+    const result: unknown = await response.json();
+    if (!isIssuance(result) || result.status_url !== url) throw new Error("Unexpected escrow status link");
+    if (!disposed) track(result);
+  }
+
   async function restore(): Promise<void> {
     if (!indexUrl) return;
     checking.value = true;
@@ -131,5 +143,5 @@ export function useReserveIssuanceProgress(indexUrl: string | null | undefined, 
   }
 
   onUnmounted(() => { disposed = true; if (timer !== null) clearTimeout(timer); });
-  return { issuance, checking, error, blocking, track, restore, refresh, checkEscrow, checkingEscrow, escrowError };
+  return { issuance, checking, error, blocking, track, startEscrow, restore, refresh, checkEscrow, checkingEscrow, escrowError };
 }
