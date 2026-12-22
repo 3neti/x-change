@@ -2013,6 +2013,33 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
 })->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
 
+it('proxies only a check for the commissioned owner and current sandbox allocation', function (): void {
+    Http::preventStrayRequests();
+    $owner = actingAsTestUser();
+    $reference = 'rsv-'.str_repeat('a', 32);
+    $endpoint = 'https://payout-escrow.test/api/x/v1/sandbox-escrow';
+    $path = '/x/cockpit/quick-generate/sandbox-escrow';
+    $check = $path.'/'.$reference.'/check-escrow';
+    $upstream = $endpoint.'/'.$reference.'/check-escrow';
+    config()->set('x-change.reserve_transfer.sandbox_client', [
+        'owner_id' => (string) $owner->id, 'reference' => $reference, 'endpoint' => $endpoint,
+        'credential' => str_repeat('b', 64), 'capability' => str_repeat('c', 64),
+    ]);
+    Http::fake([$upstream => Http::response([
+        'reference' => $reference, 'status' => 'processing', 'can_check_escrow' => true,
+    ])]);
+
+    $this->postJson(str_replace($reference, 'rsv-'.str_repeat('d', 32), $check))->assertNotFound();
+    $this->actingAs(actingAsTestUser())->postJson($check)->assertNotFound();
+    Http::assertNothingSent();
+
+    $this->actingAs($owner)->postJson($check)->assertOk()
+        ->assertJsonPath('check_url', $check)->assertJsonPath('status_url', $path)
+        ->assertJsonMissingPath('can_check_escrow');
+    Http::assertSentCount(1);
+    Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->url() === $upstream);
+});
+
 it('runs the authenticated two-ledger sandbox escrow lifecycle', function (string $scenario): void {
     expect(app()->environment('testing'))->toBeTrue()
         ->and(DB::connection()->getDatabaseName())->toBe(':memory:');
@@ -2096,7 +2123,10 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $this->postJson($url)->assertNotFound();
     $this->postJson($url, [], [...$headers, 'X-Escrow-Allocation' => str_repeat('a', 64)])->assertNotFound();
     $this->postJson($submit, [], $headers)->assertNotFound();
+    $check = substr($url, 0, -strlen('claim')).'check-escrow';
+    $this->postJson($check, [], $headers)->assertNotFound();
     $claim = $this->postJson($url, [], $headers)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->json();
+    $this->postJson($check, [], $headers)->assertConflict();
     $sandbox->table('allocation_receipts')->insert(['reference' => $transfer->reference, 'claimed_at' => $claim['claimed_at']]);
     $this->postJson($url, [], $headers)->assertOk()->assertExactJson($claim);
     $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
@@ -2194,7 +2224,10 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         (new AdvanceReserveIssuanceJob($transfer->id))->handle($advance);
     }
     expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull();
-    $job->handle($advance);
+    $this->postJson($status, [], $headers)->assertOk()->assertJsonPath('can_check_escrow', true)->assertJsonMissingPath('check_url');
+    $this->postJson($check, [], [...$headers, 'X-Escrow-Allocation' => str_repeat('a', 64)])->assertNotFound();
+    $this->postJson($check, [], $headers)->assertOk();
+
     if (in_array($scenario, ['delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage'], true)) {
         expect($transfer->refresh()->status)->toBe('pending')
             ->and($transfer->treasury_posted_at)->toBeNull()->and($transfer->voucher_id)->toBeNull();

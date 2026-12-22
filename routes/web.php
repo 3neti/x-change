@@ -1048,6 +1048,9 @@ Route::prefix('x')->middleware([
         Route::match(['GET', 'POST'], 'quick-generate/sandbox-escrow', CockpitSandboxEscrowController::class)
             ->middleware('throttle:30,1,quick-generate-sandbox-escrow:')
             ->name('x-change.cockpit.quick-generate.sandbox-escrow');
+        Route::post('quick-generate/sandbox-escrow/{reference}/check-escrow', CockpitSandboxEscrowController::class)
+            ->where('reference', 'rsv-[a-f0-9]{32}')->middleware('throttle:6,1,quick-generate-sandbox-check:')
+            ->name('x-change.cockpit.quick-generate.sandbox-escrow.check');
         Route::get('quick-generate/reserve-issuances', CockpitReserveIssuanceIndexController::class)
             ->middleware('throttle:60,1,quick-generate-reserve-index:')
             ->name('x-change.cockpit.quick-generate.reserve-issuances.index');
