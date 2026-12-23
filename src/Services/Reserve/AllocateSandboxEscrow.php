@@ -12,7 +12,7 @@ use RuntimeException;
 
 final readonly class AllocateSandboxEscrow
 {
-    private const PRINCIPAL_MINOR = 2500;
+    private const LEGACY_PRINCIPAL_MINOR = 2500;
 
     private const STATUS = 'sandbox_allocated';
 
@@ -38,16 +38,20 @@ final readonly class AllocateSandboxEscrow
         int $acceptedFeeMinor,
         array $instructions,
         ?string $operatorReference = null,
+        int $acceptedPrincipalMinor = self::LEGACY_PRINCIPAL_MINOR,
     ): ReserveTransfer {
         $this->assertSwitchesOff();
+        if ($acceptedPrincipalMinor <= 0) {
+            throw new RuntimeException('The approved sandbox principal must be positive.');
+        }
         $capabilityHash = $this->capabilityHash($sandbox, $capability);
         if ($operatorReference !== null && ! preg_match('/\A[a-zA-Z0-9:._-]{1,128}\z/', $operatorReference)) {
             throw new RuntimeException('The payout operator reference is invalid.');
         }
 
-        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions, $operatorReference): ReserveTransfer {
+        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions, $operatorReference, $acceptedPrincipalMinor): ReserveTransfer {
             $reserve = $this->prepare->prepareSelected(
-                $owner, $accountLinkId, self::PRINCIPAL_MINOR, 'PHP',
+                $owner, $accountLinkId, $acceptedPrincipalMinor, 'PHP',
                 'sandbox-escrow:'.$capabilityHash, $instructions,
             );
             if ($reserve->fee_minor !== $acceptedFeeMinor) {
@@ -75,6 +79,7 @@ final readonly class AllocateSandboxEscrow
                     'expires_at' => now()->addMinutes(10)->timestamp,
                     'claimed_at' => null,
                     'account_link_id' => $reserve->bank_account_link_id,
+                    'principal_minor' => $acceptedPrincipalMinor,
                     'fee_minor' => $reserve->fee_minor,
                     'operator_type' => $operatorReference === null ? $owner->getMorphClass() : 'payout_operator',
                     'operator_id' => $operatorReference ?? (string) $owner->getKey(),
@@ -95,6 +100,7 @@ final readonly class AllocateSandboxEscrow
             $reserve = ReserveTransfer::query()->where('reference', $reference)->lockForUpdate()->sole();
             $allocation = $reserve->sandbox_allocation;
             if ($allocation === null || $allocation['sandbox'] !== $sandbox
+                || ! self::approvedPrincipalMatches($reserve)
                 || ! hash_equals($allocation['capability_hash'], $capabilityHash)
                 || ($allocation['claimed_at'] === null && ($reserve->status !== self::STATUS || $allocation['expires_at'] <= now()->timestamp))
                 || ! hash_equals($allocation['request_fingerprint'], $reserve->request_fingerprint)
@@ -163,7 +169,7 @@ final readonly class AllocateSandboxEscrow
                 || ! app()->bound('emi.account-transfer.two-ledger.netbank')
                 || ($allocation['account_link_id'] ?? null) !== $reserve->bank_account_link_id
                 || ($allocation['fee_minor'] ?? null) !== $reserve->fee_minor
-                || $reserve->amount_minor !== self::PRINCIPAL_MINOR
+                || ! self::approvedPrincipalMatches($reserve)
                 || ! hash_equals($allocation['request_fingerprint'], $reserve->request_fingerprint)
                 || ! hash_equals($allocation['issuance_fingerprint'], $reserve->issuance_snapshot_fingerprint)) {
                 throw new RuntimeException('The sandbox allocation is unavailable.');
@@ -205,6 +211,15 @@ final readonly class AllocateSandboxEscrow
 
             return $this->release->release($reserve);
         }, attempts: 3);
+    }
+
+    public static function approvedPrincipalMatches(ReserveTransfer $reserve): bool
+    {
+        $allocation = $reserve->sandbox_allocation;
+
+        // Allocations issued before principal_minor was recorded could only authorize PHP 25.
+        return is_array($allocation) && $reserve->amount_minor > 0
+            && (array_key_exists('principal_minor', $allocation) ? $allocation['principal_minor'] : self::LEGACY_PRINCIPAL_MINOR) === $reserve->amount_minor;
     }
 
     private function capabilityHash(string $sandbox, string $capability): string

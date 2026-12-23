@@ -204,6 +204,7 @@ final class DurableReserveTransfer
     {
         if ($transfer->sandbox_allocation !== null && (
             ! isset($transfer->sandbox_allocation['submission_authorized_at'])
+            || ! AllocateSandboxEscrow::approvedPrincipalMatches($transfer)
             || ! config('x-change.reserve_transfer.enabled', false)
             || ($transfer->sandbox_allocation['account_link_id'] ?? null) !== $transfer->bank_account_link_id
             || ($transfer->sandbox_allocation['fee_minor'] ?? null) !== $transfer->fee_minor

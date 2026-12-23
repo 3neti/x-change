@@ -7215,7 +7215,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
         :disabled="sandboxEscrowBusy || reserveProgress.issuance.value?.status === 'processing'"
         @click="startSandboxEscrow"
       >
-        {{ sandboxEscrowBusy ? "Starting escrow…" : "Issue ₱25 from sandbox escrow" }}
+        {{ sandboxEscrowBusy ? "Starting escrow…" : "Issue approved Pay Code from sandbox escrow" }}
       </button>
       <p v-if="sandboxEscrowError" role="alert" class="text-sm">Escrow could not be started. You can check again using this button.</p>
     </div>

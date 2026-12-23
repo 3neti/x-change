@@ -2087,10 +2087,11 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         'payment-gateway.netbank.funding.account_transactions_endpoint' => '/v1/accounts/{account_number}/transactions',
     ]);
     provisionTestCommercialOfferings();
-    $payload = validPayCodePayload(25);
+    $principal = $scenario === 'disburse approved 35' ? 3500 : 2500;
+    $payload = validPayCodePayload($principal / 100);
     $fee = app(EstimatePayCodeCost::class)->handle($payload)->customer_charge_minor;
     expect($fee)->toBeGreaterThan(0);
-    $required = 2500 + $fee;
+    $required = $principal + $fee;
     fundTestUserClientFunds($owner, $required);
     $credential = str_repeat('b', 64);
     $capability = str_repeat('c', 64);
@@ -2115,11 +2116,28 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     ));
 
     $service = app(AllocateSandboxEscrow::class);
-    $transfer = $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, operatorReference: 'fixture-operator:7');
-    expect($service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload)->id)->toBe($transfer->id);
+    if ($scenario === 'disburse approved 35') {
+        // A PHP 35 instruction alone cannot enlarge a PHP 25 approval.
+        expect(fn () => $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, acceptedPrincipalMinor: 2500))
+            ->toThrow(RuntimeException::class, 'does not match the reserved transfer');
+        expect(ReserveTransfer::query()->count())->toBe(0)
+            ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe($required);
+    }
+    $transfer = $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, operatorReference: 'fixture-operator:7', acceptedPrincipalMinor: $principal);
+    if ($scenario === 'zero fee') {
+        $legacyAllocation = $transfer->sandbox_allocation;
+        unset($legacyAllocation['principal_minor']);
+        $transfer->forceFill(['sandbox_allocation' => $legacyAllocation])->save();
+    }
+    expect($service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, acceptedPrincipalMinor: $principal)->id)->toBe($transfer->id);
+    if ($scenario === 'disburse approved 35') {
+        expect($transfer->sandbox_allocation['principal_minor'])->toBe(3500);
+        expect(fn () => $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, validPayCodePayload(25)))
+            ->toThrow(RuntimeException::class, 'different instructions');
+    }
     expect(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0);
     expect(fn () => app(PrepareReserveBackedIssuance::class)->prepareSelected(
-        $owner, $assignment->provider_account_link_id, 2500, 'PHP', 'another-payout-issuance', $payload,
+        $owner, $assignment->provider_account_link_id, $principal, 'PHP', 'another-payout-issuance', $payload,
     ))->toThrow(BalanceIsEmpty::class);
     $url = 'https://payout-escrow.test'.route('x-change.api.sandbox-escrow', [
         'reference' => $transfer->reference, 'operation' => 'claim',
@@ -2132,8 +2150,15 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $this->postJson($submit, [], $headers)->assertNotFound();
     $check = substr($url, 0, -strlen('claim')).'check-escrow';
     $this->postJson($check, [], $headers)->assertNotFound();
+    if ($scenario === 'disburse approved 35') {
+        $approved = $transfer->sandbox_allocation;
+        $transfer->forceFill(['sandbox_allocation' => [...$approved, 'principal_minor' => 2500]])->save();
+        $this->postJson($url, [], $headers)->assertNotFound();
+        $transfer->forceFill(['sandbox_allocation' => $approved])->save();
+    }
     $claim = $this->postJson($url, [], $headers)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->json();
     $this->postJson($check, [], $headers)->assertConflict();
+    expect($claim['amount_minor'])->toBe($principal)->and($claim['fee_minor'])->toBe($fee);
     $sandbox->table('allocation_receipts')->insert(['reference' => $transfer->reference, 'claimed_at' => $claim['claimed_at']]);
     $this->postJson($url, [], $headers)->assertOk()->assertExactJson($claim);
     $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
@@ -2183,8 +2208,8 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         'transaction_id' => $transaction, 'status' => 'Settled', 'reference_id' => $transfer->reference,
         'source_account' => ['account_number' => $source], 'customer_id' => '1234',
         'destination_account' => ['account_number' => $escrow], 'settlement_rail' => 'DIRECT',
-        'amount' => ['cur' => 'PHP', 'num' => '2500'],
-        'fees' => [['amount' => ['cur' => 'PHP', 'num' => in_array($scenario, ['principal echo', 'disburse echo'], true) ? '2500' : '0']]],
+        'amount' => ['cur' => 'PHP', 'num' => (string) $principal],
+        'fees' => [['amount' => ['cur' => 'PHP', 'num' => in_array($scenario, ['principal echo', 'disburse echo'], true) ? (string) $principal : '0']]],
     ];
     $mismatch = str_starts_with($scenario, 'disburse wrong');
     $detail = match ($scenario) {
@@ -2255,7 +2280,7 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $job->handle($advance);
     $job->handle($advance);
 
-    $issued = in_array($scenario, ['disburse settled', 'disburse echo', 'zero fee', 'principal echo', 'delayed credit', 'outage', 'lost bank response', 'worker interrupted'], true);
+    $issued = in_array($scenario, ['disburse approved 35', 'disburse settled', 'disburse echo', 'zero fee', 'principal echo', 'delayed credit', 'outage', 'lost bank response', 'worker interrupted'], true);
     expect($transfer->refresh()->status)->toBe($issued ? 'issued' : ($mismatch ? 'review_required' : 'pending'))
         ->and($transfer->collect_confirmation)->toBeNull()
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe((int) $issued)
@@ -2277,7 +2302,7 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         $posting = TreasuryPositionOperation::query()->where('operation_reference', 'reserve-transfer-in:'.hash('sha256', $transfer->reference));
         expect($posting->count())->toBe((int) $issued);
         if ($issued) {
-            expect($posting->sole()->amount_minor)->toBe(2500);
+            expect($posting->sole()->amount_minor)->toBe($principal);
         }
     }
     if ($disburseOnly && $issued) {
@@ -2286,11 +2311,12 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     }
     $submissions = Http::recorded(fn ($request) => $request->method() === 'POST' && $request->url() === 'https://netbank-escrow.test/v1/transactions');
     expect($submissions)->toHaveCount(in_array($scenario, ['lost bank response', 'worker interrupted'], true) ? 2 : 1)
+        ->and($submissions->first()[0]['amount']['num'])->toBe((string) $principal)
         ->and($submissions->first()[0]['source_account_number'])->toBe($source)
         ->and($submissions->first()[0]['destination_account']['account_number'])->toBe($escrow)
         ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
-})->with(['disburse settled', 'disburse echo', 'disburse wrong reference', 'disburse wrong amount', 'disburse wrong customer', 'zero fee', 'principal echo', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', 'lost bank response', 'worker interrupted']);
+})->with(['disburse approved 35', 'disburse settled', 'disburse echo', 'disburse wrong reference', 'disburse wrong amount', 'disburse wrong customer', 'zero fee', 'principal echo', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', 'lost bank response', 'worker interrupted']);
 
 it('allocates one 0068 sandbox authorization across two isolated ledgers', function (string $scenario): void {
     Http::preventStrayRequests();
