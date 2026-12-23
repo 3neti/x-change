@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use Laravel\Passport\Client;
+use Laravel\Passport\Passport;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
@@ -37,6 +39,7 @@ use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
+use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\Redemption\SubmitPayCodeClaim;
 use LBHurtado\XChange\Actions\Treasury\ReleasePayCodeTerminalReserve;
@@ -70,6 +73,7 @@ use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualReserveReturn;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
+use LBHurtado\XChange\Services\Reserve\IssuanceEscrowStrategies;
 use LBHurtado\XChange\Services\Reserve\IssueReserveBackedPayCode;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
@@ -1022,7 +1026,7 @@ it('leaves another owner client funds unchanged during reserve-backed issuance',
     expect($balances->connectionBalanceMinor($other, 'netbank', 'netbank-primary', 'PHP'))->toBe(700);
 });
 
-it('settles fixture funding and carries it through reserve, issuance and claim exactly once', function (): void {
+it('settles fixture funding and carries it through reserve, issuance and claim exactly once', function (bool $partner): void {
     config()->set('x-change.provider_runtime.default_provider', 'netbank');
     config()->set('x-change.provider_runtime.providers.netbank.enabled', true);
     config()->set('omnipay.gateways.netbank.options.rails.INSTAPAY', ['enabled' => true, 'min_amount' => 1, 'max_amount' => 5000000, 'fee' => 0]);
@@ -1070,7 +1074,34 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
     app()->instance(EstimatePayCodeCost::class, $estimate);
     $input = validPayCodePayload(10);
     $input['inputs']['fields'] = [];
-    $bound = app(PrepareReserveBackedIssuance::class)->prepareSelected($owner, $assignment->provider_account_link_id, 1000, 'PHP', 'lifecycle-issuance', $input);
+    Http::preventStrayRequests();
+    Queue::fake();
+    config()->set('x-change.reserve_transfer.enabled', true);
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    if ($partner) {
+        $scopes = ['pay-codes:issue', 'pay-codes:read'];
+        $credential = app(CreatePartnerApiClient::class)->handle(name: 'Escrow fixture', issuer: $owner, scopes: $scopes, mandate: ['unbound_pay_codes' => true]);
+        Passport::actingAsClient(Client::query()->findOrFail($credential->client_id), $scopes);
+        $input['external_reference'] = 'escrow-test';
+        $url = '/api/partner/v1/pay-codes';
+        $headers = ['Idempotency-Key' => 'partner-escrow-test'];
+        $response = $this->postJson($url, $input, $headers)->assertStatus(202);
+        $this->postJson($url, $input, $headers)->assertStatus(202)->assertJsonPath('data.reserve_reference', $response->json('data.reserve_reference'));
+        $this->getJson($response->json('data.status_url'))->assertOk()->assertJsonPath('data.status', 'held');
+        $other = app(CreatePartnerApiClient::class)->handle(name: 'Independent fixture client', issuer: $owner, scopes: $scopes);
+        Passport::actingAsClient(Client::query()->findOrFail($other->client_id), $scopes);
+        $this->getJson($response->json('data.status_url'))->assertNotFound();
+        Passport::actingAsClient(Client::query()->findOrFail($credential->client_id), $scopes);
+        $changed = $input;
+        $changed['cash']['amount'] = 9;
+        $this->postJson($url, $changed, $headers)->assertConflict();
+        $bound = ReserveTransfer::query()->sole();
+    } else {
+        $bound = app(IssuanceEscrowStrategies::class)->forIssuer($owner, $input)->issue($owner, $input, 'lifecycle-issuance');
+    }
     $provider = Mockery::mock(AccountTransferProvider::class);
     $provider->shouldReceive('providerCode')->andReturn('netbank');
     $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, 'bank-1'));
@@ -1095,6 +1126,11 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
     $voucher = Voucher::query()->findOrFail($completed->voucher_id);
     $job->handle($advance);
     expect($bound->refresh()->voucher_id)->toBe($voucher->id);
+    if ($partner) {
+        $this->postJson($url, $input, $headers)->assertOk()->assertJsonPath('data.code', $voucher->code);
+        expect(DB::table('x_change_partner_issuance_reservations')->where('status', 'completed')->count())->toBe(1);
+        expect(DB::table('x_change_partner_api_pay_code_references')->where('voucher_id', $voucher->getKey())->count())->toBe(1);
+    }
     $payout = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'lifecycle-payout', provider: 'netbank');
     $result = app(SubmitPayCodeClaim::class)->handle($voucher, [
         'mobile' => '09173011987', 'recipient_country' => 'PH',
@@ -1105,7 +1141,7 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
         ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(500)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->value('balance_minor'))->toBe(500)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:reserve')->value('balance_minor'))->toBe(0);
-});
+})->with(['account issuance' => false, 'Partner API' => true]);
 
 it('does not resubmit an uncertain transfer during advancement', function (): void {
     $transfers = app(DurableReserveTransfer::class);
@@ -1542,6 +1578,7 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
     $payload = validPayCodePayload(10);
     $response = $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload);
     $response->assertStatus(202)->assertJsonPath('schema', 'x-change.cockpit.reserve-issuance.v1')->assertJsonPath('status', 'processing');
+    FundingDestinationPreference::query()->whereMorphedTo('owner', $owner)->update(['mode' => 'shared', 'provider_account_link_id' => null]);
     $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload)
         ->assertStatus(202)->assertJsonPath('reference', $response->json('reference'));
     $transfer = ReserveTransfer::query()->sole();

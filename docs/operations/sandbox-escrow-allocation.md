@@ -1,5 +1,8 @@
 # One-time sandbox escrow allocation
 
+The [unified issuance plan and compass](unified-escrow-issuance.md) describes Quick Generate, Fund and Issue, and the Partner API on the authoritative host.
+
+
 ## Plan
 
 1. Keep payout authoritative for Francesca's 0068 Client Funds. Freeze a ₱25 principal, the accepted server-calculated fee, the sandbox identity, 0019 destination, and original issuance instructions. Reserve principal and fees in one payout transaction.

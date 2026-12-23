@@ -14,6 +14,7 @@ use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PartnerApiOperation;
 use LBHurtado\XChange\Models\PartnerApiPayCodeReference;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\Accounts\AccountLifecycle;
 use LBHurtado\XChange\Services\IdempotencyService;
 use RuntimeException;
@@ -123,20 +124,54 @@ final readonly class PartnerIssuanceReservationService
                 throw new RuntimeException('The Partner issuance reservation cannot be completed.');
             }
 
-            PartnerApiPayCodeReference::query()->create([
-                'partner_api_client_id' => $client->getKey(), 'external_reference' => $reservation->external_reference,
-                'voucher_id' => $voucher->getKey(), 'terms_hash' => $this->references->termsHash($order->instructions_ciphertext),
-            ]);
-            PartnerApiOperation::query()->create([
-                'partner_api_client_id' => $client->getKey(), 'operation' => 'pay_code_issued',
-                'idempotency_key' => 'funded-reservation:'.$reservationId, 'subject_reference' => $voucher->code,
-                'principal_minor' => $reservation->principal_minor, 'currency' => $reservation->currency,
-                'response_snapshot' => $result->toArray(), 'occurred_at' => now(),
-            ]);
-            DB::table('x_change_partner_issuance_reservations')->where('id', $reservationId)->update([
-                'funding_order_id' => $order->getKey(), 'voucher_id' => $voucher->getKey(), 'status' => 'completed', 'updated_at' => now(),
-            ]);
+            $this->recordCompletion($client, $reservation, $voucher, $order->instructions_ciphertext, $result->toArray(), $order->getKey());
         }, attempts: 5);
+    }
+
+    public function completeEscrow(ReserveTransfer $transfer, Voucher $voucher, array $receipt): void
+    {
+        $row = DB::table('x_change_partner_issuance_reservations')->where('reserve_transfer_id', $transfer->getKey())->first();
+        $order = $transfer->funding_order_id === null ? null : PayCodeIssuanceFundingOrder::query()->findOrFail($transfer->funding_order_id);
+        $id = $row?->id ?? data_get($order?->instructions_ciphertext, '_meta.partner_issuance_reservation_id');
+        if ($id === null) {
+            return;
+        }
+        [$client, $reservation] = $this->lockReservation((int) $id);
+        $issuer = $client->issuer;
+        $instructions = data_get($transfer->issuance_snapshot_ciphertext, 'instructions');
+        if ($issuer === null || ! $transfer->owner?->is($issuer) || $voucher->owner_type !== $issuer->getMorphClass() || (string) $voucher->owner_id !== (string) $issuer->getKey()
+            || $transfer->voucher_id !== $voucher->getKey() || $transfer->status !== 'issued'
+            || $this->references->externalReference($voucher) !== $reservation->external_reference
+            || (int) $reservation->principal_minor !== $transfer->amount_minor || $reservation->currency !== $transfer->currency
+            || (int) $reservation->funding_order_id !== (int) $transfer->funding_order_id
+            || ($row !== null && (int) $reservation->reserve_transfer_id !== $transfer->getKey())
+            || ($order !== null && ! hash_equals($reservation->instructions_hash, $this->instructionHash($order->instructions_ciphertext)))) {
+            throw new RuntimeException('The Partner reservation does not match the escrow issuance.');
+        }
+        if ($reservation->status === 'completed' && (int) $reservation->voucher_id === $voucher->getKey()) {
+            return;
+        }
+        if ($reservation->status !== 'pending') {
+            throw new RuntimeException('The Partner issuance reservation cannot be completed.');
+        }
+        $this->recordCompletion($client, $reservation, $voucher, $instructions, $receipt, $transfer->funding_order_id);
+    }
+
+    private function recordCompletion(PartnerApiClient $client, object $reservation, Voucher $voucher, array $instructions, array $receipt, ?int $orderId): void
+    {
+        PartnerApiPayCodeReference::query()->create([
+            'partner_api_client_id' => $client->getKey(), 'external_reference' => $reservation->external_reference,
+            'voucher_id' => $voucher->getKey(), 'terms_hash' => $this->references->termsHash($instructions),
+        ]);
+        PartnerApiOperation::query()->create([
+            'partner_api_client_id' => $client->getKey(), 'operation' => 'pay_code_issued',
+            'idempotency_key' => 'funded-reservation:'.$reservation->id, 'subject_reference' => $voucher->code,
+            'principal_minor' => $reservation->principal_minor, 'currency' => $reservation->currency,
+            'response_snapshot' => $receipt, 'occurred_at' => now(),
+        ]);
+        DB::table('x_change_partner_issuance_reservations')->where('id', $reservation->id)->update([
+            'funding_order_id' => $orderId, 'voucher_id' => $voucher->getKey(), 'status' => 'completed', 'updated_at' => now(),
+        ]);
     }
 
     public function bindToOrder(int $reservationId, PayCodeIssuanceFundingOrder $order): void

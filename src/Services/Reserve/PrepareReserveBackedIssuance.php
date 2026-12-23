@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Services\Reserve;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
+use LBHurtado\XChange\Exceptions\IdempotencyConflict;
 use LBHurtado\XChange\Models\ReserveTransfer;
 
 /** Atomically prepares the transfer and its principal, fee, and issuance commitments. */
@@ -23,7 +24,7 @@ final readonly class PrepareReserveBackedIssuance
     public function prepareSelected(Model $owner, ?int $accountLinkId, int $amountMinor, string $currency, string $idempotencyKey, array $instructions): ReserveTransfer
     {
         $reference = $this->requests->referenceFor($owner, $idempotencyKey);
-        $fingerprint = hash('sha256', json_encode([$owner->getMorphClass(), (string) $owner->getKey(), $accountLinkId, $amountMinor, $currency, $instructions], JSON_THROW_ON_ERROR));
+        $fingerprint = $this->submissionFingerprint($owner, $accountLinkId, $amountMinor, $currency, $instructions);
 
         return DB::transaction(function () use ($owner, $accountLinkId, $amountMinor, $currency, $idempotencyKey, $instructions, $reference, $fingerprint): ReserveTransfer {
             $existing = ReserveTransfer::query()->where('reference', $reference)->lockForUpdate()->first();
@@ -41,6 +42,29 @@ final readonly class PrepareReserveBackedIssuance
 
             return $transfer;
         }, attempts: 3);
+    }
+
+    public function recallDirect(Model $owner, string $key, array $instructions): ?ReserveTransfer
+    {
+        if (strlen($key) > 200) {
+            return null;
+        }
+        $existing = ReserveTransfer::query()->whereMorphedTo('owner', $owner)
+            ->where('reference', $this->requests->referenceFor($owner, $key))->first();
+        if ($existing === null) {
+            return null;
+        }
+        $fingerprint = $this->submissionFingerprint($owner, null, (int) round((float) data_get($instructions, 'cash.amount') * 100), (string) data_get($instructions, 'cash.currency', 'PHP'), $instructions);
+        if (! is_string($existing->submission_fingerprint) || ! hash_equals($existing->submission_fingerprint, $fingerprint)) {
+            throw new IdempotencyConflict('The issuance key is already bound to different instructions.');
+        }
+
+        return $existing;
+    }
+
+    private function submissionFingerprint(Model $owner, ?int $accountLinkId, int $amountMinor, string $currency, array $instructions): string
+    {
+        return hash('sha256', json_encode([$owner->getMorphClass(), (string) $owner->getKey(), $accountLinkId, $amountMinor, $currency, $instructions], JSON_THROW_ON_ERROR));
     }
 
     /** @param array<string, mixed> $instructions */

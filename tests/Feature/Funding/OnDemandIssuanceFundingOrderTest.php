@@ -98,6 +98,7 @@ use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Support\Funding\FundingDestinationSnapshot;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 use LBHurtado\XChange\Tests\Fakes\User;
+use LBHurtado\XChange\Tests\Support\VerifyNowWorkerRace;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -3124,9 +3125,10 @@ it('defers Verify Now while its funding worker owns the intent lock', function (
         'verify_now' => 1,
     ]);
 
+    VerifyNowWorkerRace::prepare();
     $adapter = new FakeFundingProviderAdapter;
     $adapter->fundingVerificationResolver = function () use ($url): never {
-        $this->postJson($url)->assertTooManyRequests()->assertHeader('Retry-After', '5');
+        VerifyNowWorkerRace::check($url);
 
         throw new ProviderFundingNotObserved;
     };

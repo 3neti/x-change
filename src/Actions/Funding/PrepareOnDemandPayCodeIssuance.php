@@ -67,11 +67,7 @@ final readonly class PrepareOnDemandPayCodeIssuance
         $instructionsFingerprint = $this->fingerprint($instructions);
         $pricingSnapshot = $pricing->toArray();
         $pricingFingerprint = $this->fingerprint($pricingSnapshot);
-        $idempotencyKeyHash = hash('sha256', implode("\0", [
-            $issuer::class,
-            (string) $issuer->getKey(),
-            trim($idempotencyKey),
-        ]));
+        $idempotencyKeyHash = $this->keyHash($issuer, $idempotencyKey);
         $existing = PayCodeIssuanceFundingOrder::query()
             ->where('idempotency_key_hash', $idempotencyKeyHash)
             ->first();
@@ -392,8 +388,27 @@ final readonly class PrepareOnDemandPayCodeIssuance
     }
 
     /**
-     * @param  array<string, mixed>  $value
+     * @param  array<string, mixed>  $instructions
      */
+    public function recall(Model $issuer, string $key, array $instructions): ?PayCodeIssuanceFundingOrder
+    {
+        $order = PayCodeIssuanceFundingOrder::query()->where('idempotency_key_hash', $this->keyHash($issuer, $key))->first();
+        if ($order !== null && ! hash_equals($order->instructions_fingerprint, $this->fingerprint($instructions))) {
+            throw FundingIntentConflict::idempotency();
+        }
+
+        return $order;
+    }
+
+    private function keyHash(Model $issuer, string $idempotencyKey): string
+    {
+        return hash('sha256', implode("\0", [
+            $issuer::class,
+            (string) $issuer->getKey(),
+            trim($idempotencyKey),
+        ]));
+    }
+
     private function fingerprint(array $value): string
     {
         return hash('sha256', json_encode(
