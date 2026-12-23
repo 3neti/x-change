@@ -152,13 +152,17 @@ final class DurableReserveTransfer
             throw new RuntimeException('The transfer is not ready for a provider status check.');
         }
         $this->assertSandboxProvider($current, $provider);
+        $detailBinding = 'emi.account-transfer.sandbox-disburse-detail.netbank';
+        $useDisburseDetail = $current->sandbox_allocation !== null && $current->transfer_kind === 'issuance'
+            && $current->provider === 'netbank' && app()->bound($detailBinding);
         try {
-            $result = $provider->checkStatus($current->provider_transaction_id);
+            $checker = $useDisburseDetail ? app($detailBinding) : $provider;
+            $result = $checker->checkStatus($current->provider_transaction_id);
         } catch (Throwable) {
             $result = new AccountTransferResultData(AccountTransferStatus::Uncertain, $current->provider_transaction_id);
         }
 
-        return DB::transaction(function () use ($current, $result): ReserveTransfer {
+        return DB::transaction(function () use ($current, $result, $useDisburseDetail): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($current->getKey());
             if ($locked->status !== 'pending' || $locked->provider_transaction_id !== $current->provider_transaction_id) {
                 return $locked;
@@ -177,7 +181,11 @@ final class DurableReserveTransfer
 
                     return $locked;
                 }
-                $locked->forceFill(['status' => 'provider_settled', 'provider_settled_at' => now(), 'bank_evidence_ciphertext' => $evidence->toArray()])->save();
+                $bankEvidence = $evidence->toArray();
+                if ($useDisburseDetail) {
+                    $bankEvidence['settlement_basis'] = 'settled_disburse_detail';
+                }
+                $locked->forceFill(['status' => 'provider_settled', 'provider_settled_at' => now(), 'bank_evidence_ciphertext' => $bankEvidence])->save();
                 app(ReserveTransferJournal::class)->recordBankSettlement($locked);
             } elseif ($result->status === AccountTransferStatus::Rejected) {
                 $evidence = $result->evidence;
