@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "549d7865316d904436595608a54d0afa",
+    "content-hash": "9622d451765860a002dd21f53378f8ae",
     "packages": [
         {
             "name": "3neti/cash",
@@ -182,16 +182,16 @@
         },
         {
             "name": "3neti/emi-netbank",
-            "version": "v2.11.2",
+            "version": "v2.11.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/emi-netbank.git",
-                "reference": "f188fe8b8e249c8353ba02cd28df88bc245580f5"
+                "reference": "107cd14639561de00020fabd11a18a0198644156"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/emi-netbank/zipball/f188fe8b8e249c8353ba02cd28df88bc245580f5",
-                "reference": "f188fe8b8e249c8353ba02cd28df88bc245580f5",
+                "url": "https://api.github.com/repos/3neti/emi-netbank/zipball/107cd14639561de00020fabd11a18a0198644156",
+                "reference": "107cd14639561de00020fabd11a18a0198644156",
                 "shasum": ""
             },
             "require": {
@@ -245,9 +245,9 @@
             "description": "NetBank EMI provider adapter for emi-core",
             "support": {
                 "issues": "https://github.com/3neti/emi-netbank/issues",
-                "source": "https://github.com/3neti/emi-netbank/tree/v2.11.2"
+                "source": "https://github.com/3neti/emi-netbank/tree/v2.11.3"
             },
-            "time": "2026-12-22T07:38:52+00:00"
+            "time": "2026-12-23T07:23:38+00:00"
         },
         {
             "name": "3neti/emi-paynamics",
