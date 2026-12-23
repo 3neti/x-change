@@ -304,12 +304,46 @@
                             }
                         }
                     },
+                    "202": {
+                        "description": "Dedicated escrow accepted. Poll data.status_url with pay-codes:read or replay the identical POST. Issuance completes after escrow settlement.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PartnerEscrowIssuanceEnvelope"
+                                },
+                                "example": {
+                                    "data": {
+                                        "status": "held",
+                                        "external_reference": "order-135",
+                                        "reserve_reference": "rsv-example",
+                                        "voucher_id": null,
+                                        "code": null,
+                                        "status_url": "/api/partner/v1/pay-codes/by-reference/order-135"
+                                    },
+                                    "success": true,
+                                    "meta": {
+                                        "idempotency": {
+                                            "key": "order-135",
+                                            "replayed": false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     "200": {
                         "description": "Idempotent replay of the original result",
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/PayCodeIssuanceSuccessEnvelope"
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/PayCodeIssuanceSuccessEnvelope"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/PartnerEscrowIssuanceEnvelope"
+                                        }
+                                    ]
                                 }
                             }
                         }
@@ -351,7 +385,14 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/PartnerPayCodeSuccessEnvelope"
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/PartnerPayCodeSuccessEnvelope"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/PartnerEscrowIssuanceEnvelope"
+                                        }
+                                    ]
                                 }
                             }
                         }
@@ -2160,6 +2201,59 @@
                         }
                     }
                 ]
+            },
+            "PartnerEscrowIssuanceEnvelope": {
+                "type": "object",
+                "required": [
+                    "success",
+                    "data",
+                    "meta"
+                ],
+                "properties": {
+                    "success": {
+                        "const": true
+                    },
+                    "meta": {
+                        "type": "object"
+                    },
+                    "data": {
+                        "type": "object",
+                        "required": [
+                            "status",
+                            "external_reference",
+                            "reserve_reference",
+                            "voucher_id",
+                            "code",
+                            "status_url"
+                        ],
+                        "properties": {
+                            "status": {
+                                "type": "string"
+                            },
+                            "external_reference": {
+                                "type": "string"
+                            },
+                            "reserve_reference": {
+                                "type": "string"
+                            },
+                            "voucher_id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "code": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            "status_url": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
             },
             "PartnerPayCodeSuccessEnvelope": {
                 "allOf": [

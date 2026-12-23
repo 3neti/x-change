@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
 use LBHurtado\XChange\Models\CommercialRecipientDesignation;
 use LBHurtado\XChange\Models\CommercialTaxProfile;
+use LBHurtado\XChange\Services\Commercial\ActivateCommercialRecipientDesignation;
 use LBHurtado\XChange\Services\Commercial\CommercialGovernanceInspector;
 use LBHurtado\XChange\Services\Commercial\CommercialRecipientDesignationAuthorityVerifier;
 use LBHurtado\XChange\Services\Commercial\CommercialRecipientDesignationGuard;
@@ -16,12 +17,33 @@ use LBHurtado\XCommerce\Data\CommercialAllocationLineData;
 use LBHurtado\XCommerce\Data\CommercialAllocationPlanData;
 use LBHurtado\XCommerce\Enums\CommercialAllocationDestinationKind;
 use LBHurtado\XCommerce\Enums\CommercialWaterfallLineType;
+use LBHurtado\XProvisioning\Data\CommercialRecipientDesignationData;
 
 beforeEach(function (): void {
     config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
     config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
     app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:tax-profile');
 });
+
+it('verifies the original commissioning authority after storage and rejects a changed date', function (string $instant): void {
+    $instruction = new CommercialRecipientDesignationData(
+        counterpartyReference: 'counterparty:test',
+        commercialRole: 'service_provider',
+        componentScope: ['inputs.fields.selfie'],
+        agreementReference: 'agreement:test',
+        settlementDesignationReference: 'designation:dates:test',
+        taxProfileReference: null,
+        effectiveFrom: $instant,
+    );
+    $snapshot = hash('sha256', json_encode($instruction->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+    $record = app(ActivateCommercialRecipientDesignation::class)->execute($instruction, 'commissioning_manifest', 'authority:dates', 'fixture', $snapshot);
+    $issuedHash = $record->authority_hash;
+    $verifier = app(CommercialRecipientDesignationAuthorityVerifier::class);
+    $verifier->assertValid($record->refresh());
+    expect($record->authority_hash)->toBe($issuedHash)->and($record->accepted_snapshot_hash)->toBe($snapshot);
+    $record->effective_from = '1970-01-03 00:00:00';
+    expect(fn () => $verifier->assertValid($record))->toThrow(DomainException::class, 'failed immutable authority verification');
+})->with(['1970-01-01T00:00:00+00:00', '1970-01-02T00:00:00+00:00']);
 
 it('persists an immutable governed tax profile without tax identity evidence', function (): void {
     config()->set('x-change.commercial.tax_profiles.profiles.tax-profile:3neti:ph:v1', taxProfilePayload());

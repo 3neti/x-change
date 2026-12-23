@@ -54,7 +54,7 @@ final readonly class ProvisionCommercialRecipientDesignationBaselines
                 agreementReference: (string) $rule->agreementReference,
                 settlementDesignationReference: (string) $rule->designationReference,
                 taxProfileReference: $rule->taxPolicyReference,
-                effectiveFrom: '1970-01-01T00:00:00+00:00',
+                effectiveFrom: CommercialBaselineStorageTime::SIGNED_EPOCH,
                 settlementDisposition: CommercialSettlementDisposition::RetainPayable,
             );
             $snapshotHash = hash('sha256', json_encode($designation->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
@@ -64,7 +64,7 @@ final readonly class ProvisionCommercialRecipientDesignationBaselines
                 authorityReference: 'commercial-recipient-designation-baseline:'.$rule->designationReference.':'.$snapshotHash,
                 sourceReference: $commissioningManifestReference,
                 acceptedSnapshotHash: $snapshotHash,
-                activatedAt: CommercialBaselineStorageTime::from('1970-01-01T00:00:00+00:00'),
+                activatedAt: CommercialBaselineStorageTime::from(CommercialBaselineStorageTime::SIGNED_EPOCH),
             );
         }
 

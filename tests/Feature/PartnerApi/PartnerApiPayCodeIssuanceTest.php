@@ -9,12 +9,15 @@ use Laravel\Passport\Passport;
 use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
 use LBHurtado\EmiCore\Exceptions\ProviderFundingNotObserved;
 use LBHurtado\Voucher\Models\Voucher;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\PartnerApi\CreateOwnerPartnerApiClient;
 use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
 use LBHurtado\XChange\Actions\Payment\VerifyPaymentAttempt;
+use LBHurtado\XChange\Contracts\ProviderFundingPolicyContract;
 use LBHurtado\XChange\Data\DebitData;
+use LBHurtado\XChange\Data\FundingDecisionData;
 use LBHurtado\XChange\Data\IssuerData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
 use LBHurtado\XChange\Data\PayCodeLinksData;
@@ -25,6 +28,7 @@ use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\PartnerApiClient;
 use LBHurtado\XChange\Models\PartnerApiOperation;
 use LBHurtado\XChange\Models\PaymentAttempt;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\VoucherClaim;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Models\VoucherEventDelivery;
@@ -608,11 +612,22 @@ it('requires an idempotency key and the exact OAuth scope', function () {
         ->assertJsonValidationErrors('_partner.idempotency_key');
 });
 
-it('issues and replays an actual pay code for a simulated partner account', function (): void {
+it('issues and replays an actual pay code for a simulated partner account', function (bool $sharedTreasury): void {
+    Http::preventStrayRequests();
+    if ($sharedTreasury) {
+        enableNetbankTreasuryForTests();
+        config()->set('x-change.commercial.enabled', true);
+    }
     config()->set('x-change.commercial.legal_trace.legal_entity_reference', 'legal-entity:x-change:test');
     config()->set('x-change.commercial.legal_trace.profile_version', 'test-v1');
     app(ProvisionCommercialBaselines::class)->provision('commissioning-manifest:partner-api-simulation');
     [$issuer] = partnerApiIssuer(['pay-codes:estimate', 'pay-codes:issue', 'pay-codes:read', 'pay-codes:cancel']);
+    if ($sharedTreasury) {
+        fundTestUserClientFunds($issuer, 1_000_000);
+        $funding = Mockery::mock(ProviderFundingPolicyContract::class);
+        $funding->shouldReceive('assertCanIssue')->andReturn(FundingDecisionData::allowed('local_ledger', 1_000_000, 10000, 'PHP', meta: ['provider' => 'netbank', 'topology' => 'ledger_pooled']));
+        app()->instance(ProviderFundingPolicyContract::class, $funding);
+    }
     $payload = [
         'external_reference' => 'documented-example-001',
         'cash' => ['amount' => 100, 'currency' => 'PHP', 'validation' => ['mobile' => '09171234567']],
@@ -630,10 +645,18 @@ it('issues and replays an actual pay code for a simulated partner account', func
     $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)
         ->assertOk()->assertJsonPath('data.code', $code)->assertJsonPath('meta.idempotency.replayed', true);
     $this->getJson('/api/partner/v1/pay-codes/'.$code)->assertOk();
+    if ($sharedTreasury) {
+        $voucher = Voucher::query()->where('code', $code)->sole();
+        $reservation = data_get($voucher->metadata, 'treasury.pay_code_reservation');
+        expect($reservation['amount_minor'])->toBe(10000)
+            ->and($reservation['status'])->toBe('reserved')
+            ->and(TreasuryPositionOperation::query()->where('operation_reference', $reservation['operation_reference'])->count())->toBe(1)
+            ->and(ReserveTransfer::query()->count())->toBe(0);
+    }
     $payload['cash']['amount'] = 101;
     $this->postJson('/api/partner/v1/pay-codes', $payload, $headers)->assertStatus(409);
     $this->postJson('/api/partner/v1/pay-codes/'.$code.'/cancellation', ['reason' => 'Simulation complete'], ['Idempotency-Key' => 'simulated-cancellation'])->assertOk();
-});
+})->with(['default fixture' => false, 'shared escrow' => true]);
 
 it('obtains a real OAuth token and issues a pay code against simulated funds', function (): void {
     $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);

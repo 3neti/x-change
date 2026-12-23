@@ -21,7 +21,6 @@ use LBHurtado\XChange\Contracts\ClaimShareCardUrlResolverContract;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftCompilerContract;
 use LBHurtado\XChange\Contracts\CockpitIssuanceDraftValidatorContract;
 use LBHurtado\XChange\Contracts\CockpitQuickGenerateDraftFactoryContract;
-use LBHurtado\XChange\Contracts\ProviderRuntimeSettingsResolverContract;
 use LBHurtado\XChange\Data\Cockpit\CockpitIssuanceDraftValidationResultData;
 use LBHurtado\XChange\Data\Cockpit\CockpitOperatorIssuanceActivityItemData;
 use LBHurtado\XChange\Data\PayCode\GeneratePayCodeResultData;
@@ -29,9 +28,9 @@ use LBHurtado\XChange\Data\PricingEstimateData;
 use LBHurtado\XChange\Enums\OnDemandIssuanceFundingBasis;
 use LBHurtado\XChange\Exceptions\OnDemandFundingInstructionsUnavailable;
 use LBHurtado\XChange\Http\Requests\GeneratePayCodeRequest;
-use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
-use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\IssuanceBatch;
+use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Services\BuildBalanceOverview;
 use LBHurtado\XChange\Services\Checkout\CheckoutLifecycle;
 use LBHurtado\XChange\Services\Checkout\PublicCheckoutDraftAccess;
@@ -49,7 +48,8 @@ use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceInstructionPolicy;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceOrderAccess;
 use LBHurtado\XChange\Services\PublicIssuance\PublicIssuanceTurnstileVerifier;
 use LBHurtado\XChange\Services\QrArtifactFactory;
-use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
+use LBHurtado\XChange\Services\Reserve\DedicatedIssuanceEscrow;
+use LBHurtado\XChange\Services\Reserve\IssuanceEscrowStrategies;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\ReserveIssuanceStatusPresenter;
 use LBHurtado\XChange\Services\Settlement\IssuerInvoiceDrafts;
@@ -194,12 +194,21 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
             app(IssuerInvoiceDrafts::class)->bind($request->user(), $invoiceDraft, $key);
         }
 
-        if (! $publicAutoGenerate && ! (bool) config('x-change.reserve_transfer.enabled', false)
-            && $request->user() instanceof Model
-            && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
-            && ! in_array(data_get($payload, 'voucher_type'), ['payable', 'settlement'], true)
-            && FundingDestinationPreference::query()->whereMorphedTo('owner', $request->user())
-                ->where('provider_code', 'netbank')->where('mode', 'dedicated')->exists()) {
+        $owner = $request->user();
+        $strategy = ! $publicAutoGenerate && $owner instanceof Model
+            ? app(IssuanceEscrowStrategies::class)->forIssuer($owner, $payload)
+            : null;
+        if ($strategy !== null && is_string($key) && trim($key) !== '') {
+            $existing = app(PrepareReserveBackedIssuance::class)->recallDirect($owner, $key, $payload);
+            if ($existing !== null) {
+                return $this->reserveResponse($existing);
+            }
+            $fundedOrder = $prepareOnDemandIssuance->recall($owner, $key, $payload);
+            if ($fundedOrder !== null) {
+                return response()->json($onDemandFundingPresenter->present($fundedOrder), 202);
+            }
+        }
+        if ($strategy instanceof DedicatedIssuanceEscrow && ! config('x-change.reserve_transfer.enabled', false)) {
             throw ValidationException::withMessages(['submission' => ['Issuance from the selected account is not yet available.']]);
         }
 
@@ -225,11 +234,7 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                 : $onDemandFundingRequirement->for($operator, $pricing);
 
             if ($requirement->externalAmountMinor > 0) {
-                if (! $publicAutoGenerate && (bool) config('x-change.reserve_transfer.enabled', false)
-                    && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
-                    && in_array(data_get($payload, 'voucher_type'), [null, 'redeemable'], true)
-                    && FundingDestinationPreference::query()->whereMorphedTo('owner', $operator)
-                        ->where('provider_code', 'netbank')->where('mode', 'dedicated')->exists()) {
+                if ($strategy instanceof DedicatedIssuanceEscrow && ! config('x-change.issuance_funding.on_demand.assigned_netbank_enabled', false)) {
                     throw ValidationException::withMessages(['submission' => ['Add Client Funds to the selected account before issuing this Pay Code.']]);
                 }
                 $batch = null;
@@ -261,7 +266,7 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
                             fundingBasis: null,
                         );
                 } catch (OnDemandFundingInstructionsUnavailable $failure) {
-                    $attentionOrder = \LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder::query()
+                    $attentionOrder = PayCodeIssuanceFundingOrder::query()
                         ->where('reference', $failure->orderReference)
                         ->firstOrFail();
 
@@ -307,41 +312,11 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
             }
         }
 
-        if (! $publicAutoGenerate && (bool) config('x-change.reserve_transfer.enabled', false)
-            && $request->user() instanceof Model
-            && app(ProviderRuntimeSettingsResolverContract::class)->provider() === 'netbank'
-            && in_array(data_get($payload, 'voucher_type'), [null, 'redeemable'], true)) {
-            $preference = FundingDestinationPreference::query()->whereMorphedTo('owner', $request->user())
-                ->where('provider_code', 'netbank')->first();
-            if ($preference !== null && $preference->mode === 'dedicated') {
-                if ((int) data_get($payload, 'count', 1) !== 1) {
-                    throw ValidationException::withMessages(['count' => ['Issue one Pay Code at a time from this account.']]);
-                }
-                if (! is_string($key) || trim($key) === '') {
-                    throw ValidationException::withMessages(['submission' => ['A stable issuance key is required.']]);
-                }
-                $amount = data_get($payload, 'cash.amount');
-                if (! is_numeric($amount) || (float) $amount <= 0 || abs((float) $amount * 100 - round((float) $amount * 100)) > 0.000001) {
-                    throw ValidationException::withMessages(['cash.amount' => ['Enter a valid amount.']]);
-                }
-                $transfer = app(PrepareReserveBackedIssuance::class)->prepareSelected(
-                    $request->user(), null, (int) round((float) $amount * 100),
-                    (string) data_get($payload, 'cash.currency', 'PHP'), $key, $payload,
-                );
-                if (app(ImmediateReserveSubmission::class)->allows($transfer)) {
-                    AdvanceReserveIssuanceJob::dispatch($transfer->getKey())->afterCommit();
-                }
-                $status = app(ReserveIssuanceStatusPresenter::class)->present($transfer, includeVoucher: true);
-
-                return response()->json([
-                    'schema' => 'x-change.cockpit.reserve-issuance.v1',
-                    ...$status,
-                    'status_url' => route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $transfer->reference], false),
-                ], 202)->header('Cache-Control', 'no-store');
-            }
+        $result = $strategy === null ? $generatePayCode->handle($payload) : $strategy->issue($owner, $payload, $key);
+        if ($result instanceof ReserveTransfer) {
+            return $this->reserveResponse($result);
         }
 
-        $result = $generatePayCode->handle($payload);
         $response = $this->responsePayload($request, $result, $key, false, $pricingPreflight, $fundingPreflight, $payload);
         $this->processOperatorIssuanceActivity($request, $response, $key, $operatorIssuanceActivityHandoffPipeline);
 
@@ -403,6 +378,14 @@ class CockpitQuickGenerateMutationRouteShellController extends Controller
         } catch (Throwable $exception) {
             report($exception);
         }
+    }
+
+    private function reserveResponse(ReserveTransfer $transfer): JsonResponse
+    {
+        return response()->json([
+            'schema' => 'x-change.cockpit.reserve-issuance.v1',
+            ...app(ReserveIssuanceStatusPresenter::class)->present($transfer, includeVoucher: true),
+        ], 202)->header('Cache-Control', 'no-store');
     }
 
     /**

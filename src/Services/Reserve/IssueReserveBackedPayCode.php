@@ -26,6 +26,7 @@ use LBHurtado\XChange\Services\Commercial\CommercialBillingPolicy;
 use LBHurtado\XChange\Services\Commercial\CommercialCustomerChargingGuard;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityIssuanceGuard;
+use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
 use LBHurtado\XChange\Services\Treasury\TreasuryCompatibilityLedgerSynchronizer;
 use RuntimeException;
 
@@ -143,6 +144,7 @@ final readonly class IssueReserveBackedPayCode
                 meta: ['provider' => $locked->provider, 'topology' => 'ledger_pooled']);
             $this->synchronizer->reconcileAfterIssuance($owner, $this->wallets->resolveForUser($owner), $funding);
             $this->journal->recordIssuance($locked);
+            app(PartnerIssuanceReservationService::class)->completeEscrow($locked, $voucher, $issued);
             app(ReserveFundingOrderLink::class)->complete($locked->refresh());
 
             return $voucher;

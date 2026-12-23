@@ -17,13 +17,11 @@ use LBHurtado\Wallet\Treasury\Data\TreasuryHoldConsumptionData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\XChange\Actions\Funding\TransitionPayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Actions\IssuanceBatch\IssueIssuanceBatchPayCodes;
-use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
 use LBHurtado\XChange\Contracts\AccountBalanceReadModelContract;
 use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
 use LBHurtado\XChange\Enums\IssuanceBatchStatus;
 use LBHurtado\XChange\Enums\PayCodeIssuanceFundingOrderStatus;
 use LBHurtado\XChange\Jobs\Payment\QueueIssuedPayCodeSmsJob;
-use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\Checkout;
 use LBHurtado\XChange\Models\IssuanceBatch;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
@@ -32,8 +30,8 @@ use LBHurtado\XChange\Queue\Concerns\HasSafeQueueTags;
 use LBHurtado\XChange\Services\Banking\AssignedFundingTreasuryConnection;
 use LBHurtado\XChange\Services\Funding\SettlementIssuanceRecoveryAssessment;
 use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
-use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
-use LBHurtado\XChange\Services\Reserve\ReserveTransferJournal;
+use LBHurtado\XChange\Services\Reserve\IssuanceEscrowStrategies;
+use LBHurtado\XChange\Services\Reserve\SharedIssuanceEscrow;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use RuntimeException;
 use Throwable;
@@ -75,12 +73,11 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
         TreasuryAccountPortfolioProvisioningContract $portfolios,
         AccountBalanceReadModelContract $accountBalances,
         TransitionPayCodeIssuanceFundingOrder $transition,
-        GeneratePayCode $generatePayCode,
         IssueIssuanceBatchPayCodes $issueBatch,
         SettlementIssuanceRecoveryAssessment $settlementFunding,
         PartnerIssuanceReservationService $partnerReservations,
     ): void {
-        DB::transaction(function () use ($holds, $portfolios, $accountBalances, $transition, $generatePayCode, $issueBatch, $settlementFunding, $partnerReservations): void {
+        DB::transaction(function () use ($holds, $portfolios, $accountBalances, $transition, $issueBatch, $settlementFunding, $partnerReservations): void {
             $order = PayCodeIssuanceFundingOrder::query()
                 ->lockForUpdate()
                 ->findOrFail($this->fundingOrderId);
@@ -186,43 +183,10 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
                 ));
             }
 
-            if ($assignedConnection !== null && ! in_array(data_get($instructions, 'voucher_type'), ['payable', 'settlement'], true)) {
-                if (! (bool) config('x-change.reserve_transfer.enabled', false)) {
-                    throw new RuntimeException('Reserve-backed issuance is unavailable; the verified payment remains held.');
-                }
-                if (data_get($order->metadata, 'issuance_batch_reference') !== null
-                    || data_get($instructions, 'metadata.issuance_batch_reference') !== null
-                    || (int) data_get($instructions, 'count', 1) !== 1) {
-                    throw new RuntimeException('A dedicated-account funded order requires a single reserve-backed Pay Code.');
-                }
-                $accountLinkId = data_get($order->metadata, 'funding_source.account_link_id');
-                $amount = data_get($instructions, 'cash.amount');
-                if (! is_int($accountLinkId) || $accountLinkId <= 0 || ! is_numeric($amount)
-                    || (float) $amount <= 0 || abs((float) $amount * 100 - round((float) $amount * 100)) > 0.000001) {
-                    throw new RuntimeException('The frozen funding account or Pay Code amount is invalid.');
-                }
-                $reserve = app(PrepareReserveBackedIssuance::class)->prepareSelected(
-                    $issuer, $accountLinkId, (int) round((float) $amount * 100), $order->currency,
-                    'funded-order:'.$order->reference, $instructions,
-                );
-                if ($reserve->source_treasury_connection !== $order->connection_reference
-                    || $reserve->amount_minor + $reserve->fee_minor !== $order->required_amount_minor
-                    || ($reserve->funding_order_id !== null && $reserve->funding_order_id !== $order->getKey())) {
-                    throw new RuntimeException('The reserve does not match the frozen paid order.');
-                }
-                $reserve->forceFill(['funding_order_id' => $order->getKey()])->save();
-                $metadata = (array) $order->metadata;
-                data_set($metadata, 'reserve_transfer_reference', $reserve->reference);
-                $order->forceFill(['metadata' => $metadata])->saveQuietly();
-                app(ReserveTransferJournal::class)->recordFundingOrderLink($reserve, $order);
-                DB::afterCommit(static fn () => AdvanceReserveIssuanceJob::dispatch($reserve->getKey()));
-
-                return;
-            }
-
+            $escrow = app(IssuanceEscrowStrategies::class)->forSource($assignedConnection !== null, $instructions);
             $batchReference = data_get($order->metadata, 'issuance_batch_reference')
                 ?? data_get($instructions, 'metadata.issuance_batch_reference');
-            if (is_string($batchReference) && $batchReference !== '') {
+            if ($escrow instanceof SharedIssuanceEscrow && is_string($batchReference) && $batchReference !== '') {
                 $batch = IssuanceBatch::query()->where('reference', $batchReference)->lockForUpdate()->firstOrFail();
                 $issueBatch->handle($batch, $issuer, $order->reference, $order);
                 $batch->refresh();
@@ -247,10 +211,11 @@ final class ResumeOnDemandPayCodeIssuanceJob implements ShouldBeUnique, ShouldQu
                 return;
             }
 
-            data_set($instructions, 'metadata.issuer_id', (string) $issuer->getKey());
-            data_set($instructions, '_meta.issuer_type', $issuer::class);
-            data_set($instructions, '_meta.on_demand_funding_order', $order->reference);
-            $result = $generatePayCode->handleFunded($instructions, $order);
+            $result = $escrow->issue($issuer, $instructions, 'funded-order:'.$order->reference, $order);
+            if ($result instanceof ReserveTransfer) {
+                return;
+            }
+
             $reservationId = data_get($instructions, '_meta.partner_issuance_reservation_id');
             if ($reservationId !== null) {
                 $partnerReservations->complete((int) $reservationId, $order, $result);

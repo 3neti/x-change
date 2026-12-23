@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Bavix\Wallet\Exceptions\BalanceIsEmpty;
 use Bavix\Wallet\Exceptions\InsufficientFunds;
+use Bavix\Wallet\Models\Wallet;
+use Bavix\Wallet\Services\BookkeeperServiceInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
@@ -12,6 +14,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use Laravel\Passport\Client;
+use Laravel\Passport\Passport;
 use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
@@ -34,9 +38,11 @@ use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
+use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\Redemption\SubmitPayCodeClaim;
 use LBHurtado\XChange\Actions\Treasury\ReleasePayCodeTerminalReserve;
@@ -70,6 +76,7 @@ use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualReserveReturn;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
+use LBHurtado\XChange\Services\Reserve\IssuanceEscrowStrategies;
 use LBHurtado\XChange\Services\Reserve\IssueReserveBackedPayCode;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
@@ -1022,7 +1029,7 @@ it('leaves another owner client funds unchanged during reserve-backed issuance',
     expect($balances->connectionBalanceMinor($other, 'netbank', 'netbank-primary', 'PHP'))->toBe(700);
 });
 
-it('settles fixture funding and carries it through reserve, issuance and claim exactly once', function (): void {
+it('settles fixture funding and carries it through reserve, issuance and claim exactly once', function (bool $partner): void {
     config()->set('x-change.provider_runtime.default_provider', 'netbank');
     config()->set('x-change.provider_runtime.providers.netbank.enabled', true);
     config()->set('omnipay.gateways.netbank.options.rails.INSTAPAY', ['enabled' => true, 'min_amount' => 1, 'max_amount' => 5000000, 'fee' => 0]);
@@ -1070,7 +1077,34 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
     app()->instance(EstimatePayCodeCost::class, $estimate);
     $input = validPayCodePayload(10);
     $input['inputs']['fields'] = [];
-    $bound = app(PrepareReserveBackedIssuance::class)->prepareSelected($owner, $assignment->provider_account_link_id, 1000, 'PHP', 'lifecycle-issuance', $input);
+    Http::preventStrayRequests();
+    Queue::fake();
+    config()->set('x-change.reserve_transfer.enabled', true);
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
+    ]);
+    if ($partner) {
+        $scopes = ['pay-codes:issue', 'pay-codes:read'];
+        $credential = app(CreatePartnerApiClient::class)->handle(name: 'Escrow fixture', issuer: $owner, scopes: $scopes, mandate: ['unbound_pay_codes' => true]);
+        Passport::actingAsClient(Client::query()->findOrFail($credential->client_id), $scopes);
+        $input['external_reference'] = 'escrow-test';
+        $url = '/api/partner/v1/pay-codes';
+        $headers = ['Idempotency-Key' => 'partner-escrow-test'];
+        $response = $this->postJson($url, $input, $headers)->assertStatus(202);
+        $this->postJson($url, $input, $headers)->assertStatus(202)->assertJsonPath('data.reserve_reference', $response->json('data.reserve_reference'));
+        $this->getJson($response->json('data.status_url'))->assertOk()->assertJsonPath('data.status', 'held');
+        $other = app(CreatePartnerApiClient::class)->handle(name: 'Independent fixture client', issuer: $owner, scopes: $scopes);
+        Passport::actingAsClient(Client::query()->findOrFail($other->client_id), $scopes);
+        $this->getJson($response->json('data.status_url'))->assertNotFound();
+        Passport::actingAsClient(Client::query()->findOrFail($credential->client_id), $scopes);
+        $changed = $input;
+        $changed['cash']['amount'] = 9;
+        $this->postJson($url, $changed, $headers)->assertConflict();
+        $bound = ReserveTransfer::query()->sole();
+    } else {
+        $bound = app(IssuanceEscrowStrategies::class)->forIssuer($owner, $input)->issue($owner, $input, 'lifecycle-issuance');
+    }
     $provider = Mockery::mock(AccountTransferProvider::class);
     $provider->shouldReceive('providerCode')->andReturn('netbank');
     $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, 'bank-1'));
@@ -1095,6 +1129,11 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
     $voucher = Voucher::query()->findOrFail($completed->voucher_id);
     $job->handle($advance);
     expect($bound->refresh()->voucher_id)->toBe($voucher->id);
+    if ($partner) {
+        $this->postJson($url, $input, $headers)->assertOk()->assertJsonPath('data.code', $voucher->code);
+        expect(DB::table('x_change_partner_issuance_reservations')->where('status', 'completed')->count())->toBe(1);
+        expect(DB::table('x_change_partner_api_pay_code_references')->where('voucher_id', $voucher->getKey())->count())->toBe(1);
+    }
     $payout = fakePayoutProvider()->willReturnSuccessfulResult(transactionId: 'lifecycle-payout', provider: 'netbank');
     $result = app(SubmitPayCodeClaim::class)->handle($voucher, [
         'mobile' => '09173011987', 'recipient_country' => 'PH',
@@ -1105,7 +1144,7 @@ it('settles fixture funding and carries it through reserve, issuance and claim e
         ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(500)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:netbank:vca-cash')->value('balance_minor'))->toBe(500)
         ->and(TreasuryInventory::query()->where('inventory_reference', 'inventory:reserve')->value('balance_minor'))->toBe(0);
-});
+})->with(['account issuance' => false, 'Partner API' => true]);
 
 it('does not resubmit an uncertain transfer during advancement', function (): void {
     $transfers = app(DurableReserveTransfer::class);
@@ -1542,6 +1581,7 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
     $payload = validPayCodePayload(10);
     $response = $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload);
     $response->assertStatus(202)->assertJsonPath('schema', 'x-change.cockpit.reserve-issuance.v1')->assertJsonPath('status', 'processing');
+    FundingDestinationPreference::query()->whereMorphedTo('owner', $owner)->update(['mode' => 'shared', 'provider_account_link_id' => null]);
     $this->withHeader('Idempotency-Key', 'quick-reserve-fixture')->postJson(route('x-change.cockpit.quick-generate.store'), $payload)
         ->assertStatus(202)->assertJsonPath('reference', $response->json('reference'));
     $transfer = ReserveTransfer::query()->sole();
@@ -2087,10 +2127,11 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         'payment-gateway.netbank.funding.account_transactions_endpoint' => '/v1/accounts/{account_number}/transactions',
     ]);
     provisionTestCommercialOfferings();
-    $payload = validPayCodePayload(25);
+    $principal = $scenario === 'disburse approved 35' ? 3500 : 2500;
+    $payload = validPayCodePayload($principal / 100);
     $fee = app(EstimatePayCodeCost::class)->handle($payload)->customer_charge_minor;
     expect($fee)->toBeGreaterThan(0);
-    $required = 2500 + $fee;
+    $required = $principal + $fee;
     fundTestUserClientFunds($owner, $required);
     $credential = str_repeat('b', 64);
     $capability = str_repeat('c', 64);
@@ -2115,11 +2156,28 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     ));
 
     $service = app(AllocateSandboxEscrow::class);
-    $transfer = $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, operatorReference: 'fixture-operator:7');
-    expect($service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload)->id)->toBe($transfer->id);
+    if ($scenario === 'disburse approved 35') {
+        // A PHP 35 instruction alone cannot enlarge a PHP 25 approval.
+        expect(fn () => $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, acceptedPrincipalMinor: 2500))
+            ->toThrow(RuntimeException::class, 'does not match the reserved transfer');
+        expect(ReserveTransfer::query()->count())->toBe(0)
+            ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe($required);
+    }
+    $transfer = $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, operatorReference: 'fixture-operator:7', acceptedPrincipalMinor: $principal);
+    if ($scenario === 'zero fee') {
+        $legacyAllocation = $transfer->sandbox_allocation;
+        unset($legacyAllocation['principal_minor']);
+        $transfer->forceFill(['sandbox_allocation' => $legacyAllocation])->save();
+    }
+    expect($service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, $payload, acceptedPrincipalMinor: $principal)->id)->toBe($transfer->id);
+    if ($scenario === 'disburse approved 35') {
+        expect($transfer->sandbox_allocation['principal_minor'])->toBe(3500);
+        expect(fn () => $service->hold($owner, $assignment->provider_account_link_id, 'isolated-sandbox', $capability, $fee, validPayCodePayload(25)))
+            ->toThrow(RuntimeException::class, 'different instructions');
+    }
     expect(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0);
     expect(fn () => app(PrepareReserveBackedIssuance::class)->prepareSelected(
-        $owner, $assignment->provider_account_link_id, 2500, 'PHP', 'another-payout-issuance', $payload,
+        $owner, $assignment->provider_account_link_id, $principal, 'PHP', 'another-payout-issuance', $payload,
     ))->toThrow(BalanceIsEmpty::class);
     $url = 'https://payout-escrow.test'.route('x-change.api.sandbox-escrow', [
         'reference' => $transfer->reference, 'operation' => 'claim',
@@ -2132,8 +2190,15 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $this->postJson($submit, [], $headers)->assertNotFound();
     $check = substr($url, 0, -strlen('claim')).'check-escrow';
     $this->postJson($check, [], $headers)->assertNotFound();
+    if ($scenario === 'disburse approved 35') {
+        $approved = $transfer->sandbox_allocation;
+        $transfer->forceFill(['sandbox_allocation' => [...$approved, 'principal_minor' => 2500]])->save();
+        $this->postJson($url, [], $headers)->assertNotFound();
+        $transfer->forceFill(['sandbox_allocation' => $approved])->save();
+    }
     $claim = $this->postJson($url, [], $headers)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->json();
     $this->postJson($check, [], $headers)->assertConflict();
+    expect($claim['amount_minor'])->toBe($principal)->and($claim['fee_minor'])->toBe($fee);
     $sandbox->table('allocation_receipts')->insert(['reference' => $transfer->reference, 'claimed_at' => $claim['claimed_at']]);
     $this->postJson($url, [], $headers)->assertOk()->assertExactJson($claim);
     $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
@@ -2183,8 +2248,8 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         'transaction_id' => $transaction, 'status' => 'Settled', 'reference_id' => $transfer->reference,
         'source_account' => ['account_number' => $source], 'customer_id' => '1234',
         'destination_account' => ['account_number' => $escrow], 'settlement_rail' => 'DIRECT',
-        'amount' => ['cur' => 'PHP', 'num' => '2500'],
-        'fees' => [['amount' => ['cur' => 'PHP', 'num' => in_array($scenario, ['principal echo', 'disburse echo'], true) ? '2500' : '0']]],
+        'amount' => ['cur' => 'PHP', 'num' => (string) $principal],
+        'fees' => [['amount' => ['cur' => 'PHP', 'num' => in_array($scenario, ['principal echo', 'disburse echo'], true) ? (string) $principal : '0']]],
     ];
     $mismatch = str_starts_with($scenario, 'disburse wrong');
     $detail = match ($scenario) {
@@ -2255,7 +2320,7 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     $job->handle($advance);
     $job->handle($advance);
 
-    $issued = in_array($scenario, ['disburse settled', 'disburse echo', 'zero fee', 'principal echo', 'delayed credit', 'outage', 'lost bank response', 'worker interrupted'], true);
+    $issued = in_array($scenario, ['disburse approved 35', 'disburse settled', 'disburse echo', 'zero fee', 'principal echo', 'delayed credit', 'outage', 'lost bank response', 'worker interrupted'], true);
     expect($transfer->refresh()->status)->toBe($issued ? 'issued' : ($mismatch ? 'review_required' : 'pending'))
         ->and($transfer->collect_confirmation)->toBeNull()
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe((int) $issued)
@@ -2277,7 +2342,7 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
         $posting = TreasuryPositionOperation::query()->where('operation_reference', 'reserve-transfer-in:'.hash('sha256', $transfer->reference));
         expect($posting->count())->toBe((int) $issued);
         if ($issued) {
-            expect($posting->sole()->amount_minor)->toBe(2500);
+            expect($posting->sole()->amount_minor)->toBe($principal);
         }
     }
     if ($disburseOnly && $issued) {
@@ -2286,11 +2351,12 @@ it('runs the authenticated two-ledger sandbox escrow lifecycle', function (strin
     }
     $submissions = Http::recorded(fn ($request) => $request->method() === 'POST' && $request->url() === 'https://netbank-escrow.test/v1/transactions');
     expect($submissions)->toHaveCount(in_array($scenario, ['lost bank response', 'worker interrupted'], true) ? 2 : 1)
+        ->and($submissions->first()[0]['amount']['num'])->toBe((string) $principal)
         ->and($submissions->first()[0]['source_account_number'])->toBe($source)
         ->and($submissions->first()[0]['destination_account']['account_number'])->toBe($escrow)
         ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
-})->with(['disburse settled', 'disburse echo', 'disburse wrong reference', 'disburse wrong amount', 'disburse wrong customer', 'zero fee', 'principal echo', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', 'lost bank response', 'worker interrupted']);
+})->with(['disburse approved 35', 'disburse settled', 'disburse echo', 'disburse wrong reference', 'disburse wrong amount', 'disburse wrong customer', 'zero fee', 'principal echo', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', 'lost bank response', 'worker interrupted']);
 
 it('allocates one 0068 sandbox authorization across two isolated ledgers', function (string $scenario): void {
     Http::preventStrayRequests();
@@ -2413,8 +2479,12 @@ it('fences concurrent payout spending while the sandbox allocation commits', fun
     $positions = app(TreasuryAccountPortfolioProvisioningContract::class)->provision($owner, ['netbank-primary'])->positions;
     $client = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::ClientFunds);
     $reserve = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::PayCodeReserve);
-    // A fork inherits the in-memory wallet cache. Clear it so the child reads the shared ledger.
-    Cache::store('array')->flush();
+    // A fresh worker has no inherited bookkeeper balances. Preserve the wallet lock ownership markers.
+    $ledgerIds = TreasuryPosition::query()->whereIn('position_reference', [$client->positionReference, $reserve->positionReference])
+        ->pluck('internal_ledger_id');
+    foreach (Wallet::query()->findMany($ledgerIds) as $wallet) {
+        app(BookkeeperServiceInterface::class)->forget($wallet);
+    }
     DB::disconnect();
     $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
     expect($pair)->not->toBeFalse();

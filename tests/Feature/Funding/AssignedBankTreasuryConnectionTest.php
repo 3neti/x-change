@@ -7,6 +7,8 @@ use Bavix\Wallet\Models\Wallet;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Laravel\Passport\Client;
+use Laravel\Passport\Passport;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\DirectQrFundingInstructionIssuer;
 use LBHurtado\EmiCore\Data\Funding\FundingDestinationData;
@@ -34,6 +36,7 @@ use LBHurtado\XChange\Actions\Funding\PrepareOnDemandPayCodeIssuance;
 use LBHurtado\XChange\Actions\Funding\RequestOnDemandPayCodeIssuanceRetry;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
 use LBHurtado\XChange\Actions\Funding\VerifyFundingIntent;
+use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\Redemption\SubmitPayCodeClaim;
 use LBHurtado\XChange\Contracts\BankingAccountSelectorContract;
@@ -54,6 +57,7 @@ use LBHurtado\XChange\Exceptions\FundingSettlementDenied;
 use LBHurtado\XChange\Exceptions\InsufficientWalletBalance;
 use LBHurtado\XChange\Exceptions\PayCodeIssuanceFailed;
 use LBHurtado\XChange\Jobs\Funding\ResumeOnDemandPayCodeIssuanceJob;
+use LBHurtado\XChange\Jobs\Funding\VerifyFundingIntentJob;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\FundingIntent;
@@ -80,6 +84,7 @@ use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
 use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
+use LBHurtado\XChange\Tests\Support\VerifyNowWorkerRace;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
 
@@ -451,8 +456,11 @@ it('allocates verified funding only to the assigned account Treasury connection'
         ->toMatchArray(['mode' => 'unavailable', 'amount_minor' => null]);
 });
 
-function verifiedPersonalPaidOrderFixture(): array
+function verifiedPersonalPaidOrderFixture(bool $raceWorker = false, string $entry = 'action'): array
 {
+    if ($raceWorker) {
+        VerifyNowWorkerRace::prepare();
+    }
     Queue::fake();
     Http::preventStrayRequests();
     enableNetbankTreasuryForTests();
@@ -537,9 +545,32 @@ function verifiedPersonalPaidOrderFixture(): array
     ))->toThrow(FundingDestinationUnavailable::class);
     expect(PayCodeIssuanceFundingOrder::query()->count())->toBe(0);
     $assignment->providerAccountLink->forceFill(['capabilities' => ['funding', 'disbursement']])->save();
-    $order = app(PrepareOnDemandPayCodeIssuance::class)->handle(
-        $owner, $instructions, $pricing, 'personal-on-demand', OnDemandIssuanceFundingBasis::FullAmount,
-    );
+    $create = function (bool $replay) use ($entry, $instructions, $pricing, $owner) {
+        if ($entry === 'action') {
+            return app(PrepareOnDemandPayCodeIssuance::class)->handle($owner, $instructions, $pricing, 'personal-on-demand', OnDemandIssuanceFundingBasis::FullAmount);
+        }
+        $headers = ['Idempotency-Key' => 'personal-on-demand'];
+        if ($entry === 'partner') {
+            test()->postJson('/api/partner/v1/account-funded-orders', $instructions + ['external_reference' => 'personal-funded-fixture', 'funding_method' => 'qr_ph'], $headers)
+                ->assertStatus($replay ? 200 : 201);
+        } else {
+            test()->postJson(route('x-change.cockpit.quick-generate.store'), $instructions, $headers)->assertStatus(202);
+        }
+
+        return PayCodeIssuanceFundingOrder::query()->sole();
+    };
+    if ($entry !== 'action') {
+        config()->set('x-change.reserve_transfer.enabled', true);
+        config()->set('x-change.issuance_funding.on_demand.enabled', true);
+        config()->set('x-change.issuance_funding.on_demand.fixed_qr_ph.enabled', true);
+    }
+    if ($entry === 'partner') {
+        config()->set('x-change.partner_api.account_funded_orders.enabled', true);
+        $scopes = ['pay-codes:issue', 'funded-orders:create', 'funded-orders:read'];
+        $credentials = app(CreatePartnerApiClient::class)->handle(name: 'Funded fixture', issuer: $owner, scopes: $scopes, mandate: ['unbound_pay_codes' => true]);
+        Passport::actingAsClient(Client::query()->findOrFail($credentials->client_id), $scopes);
+    }
+    $order = $create(false);
     expect($order->connection_reference)->toBe('netbank-personal')
         ->and(data_get($order->metadata, 'funding_source.account_link_id'))->toBe($assignment->provider_account_link_id)
         ->and($order->fundingIntent->funding_address_ciphertext)->toBe('543217654321')
@@ -550,9 +581,7 @@ function verifiedPersonalPaidOrderFixture(): array
         ->and(data_get($presented, 'funding_selector.qr_ph.amount_minor'))->toBe($order->expected_payment_minor)
         ->and(data_get($presented, 'funding_selector.bank_transfer.instructions.funding_address'))->toBe('543217654321');
     FundingDestinationPreference::query()->whereMorphedTo('owner', $owner)->update(['mode' => 'shared', 'provider_account_link_id' => null]);
-    $replay = app(PrepareOnDemandPayCodeIssuance::class)->handle(
-        $owner, $instructions, $pricing, 'personal-on-demand', OnDemandIssuanceFundingBasis::FullAmount,
-    );
+    $replay = $create(true);
     expect($replay->is($order))->toBeTrue()
         ->and($replay->connection_reference)->toBe('netbank-personal');
     $intent = $order->fundingIntent;
@@ -566,20 +595,34 @@ function verifiedPersonalPaidOrderFixture(): array
         occurredAt: now()->toDateTimeImmutable(), settledAt: now()->toDateTimeImmutable(),
         metadata: ['destination_verified' => true, 'exact_vca_verified' => true],
     );
-    $verified = app(VerifyFundingIntent::class)->handle(
-        $intent, new FundingIntentVerificationData(
-            trigger: FundingVerificationTrigger::Operator, actorId: (string) $owner->getKey(),
-        ),
-    );
-    expect($verified->status)->toBe(FundingIntentStatus::Verified)
-        ->and($adapter->lastVerification->allowDestinationHistoryFallback)->toBeFalse();
-    $observation = ProviderFundingObservation::query()->findOrFail($verified->matched_observation_id);
-    $observationMetadata = $observation->metadata;
-    $observation->forceFill(['metadata' => ['destination_verified' => true]])->saveQuietly();
-    expect(fn () => app(SettleVerifiedFundingIntent::class)->handle($verified))
-        ->toThrow(FundingSettlementDenied::class, 'exact dedicated funding VCA');
-    $observation->forceFill(['metadata' => $observationMetadata])->saveQuietly();
-    $settlement = app(SettleVerifiedFundingIntent::class)->handle($verified);
+    if ($raceWorker) {
+        $adapter->fundingVerificationResolver = function () use ($order, $adapter) {
+            VerifyNowWorkerRace::check(route('x-change.cockpit.quick-generate.funding-orders.verification', [
+                'order' => $order->reference, 'verify_now' => 1,
+            ]));
+
+            return $adapter->fundingObservation;
+        };
+        app()->call([new VerifyFundingIntentJob($intent->getKey(), 'netbank', FundingVerificationTrigger::Schedule, 'fixture-worker'), 'handle']);
+        expect($adapter->fundingVerifications)->toHaveCount(1);
+        $verified = $intent->refresh();
+        $settlement = FundingSettlement::query()->where('funding_intent_id', $verified->getKey())->sole();
+    } else {
+        $verified = app(VerifyFundingIntent::class)->handle(
+            $intent, new FundingIntentVerificationData(
+                trigger: FundingVerificationTrigger::Operator, actorId: (string) $owner->getKey(),
+            ),
+        );
+        expect($verified->status)->toBe(FundingIntentStatus::Verified)
+            ->and($adapter->lastVerification->allowDestinationHistoryFallback)->toBeFalse();
+        $observation = ProviderFundingObservation::query()->findOrFail($verified->matched_observation_id);
+        $observationMetadata = $observation->metadata;
+        $observation->forceFill(['metadata' => ['destination_verified' => true]])->saveQuietly();
+        expect(fn () => app(SettleVerifiedFundingIntent::class)->handle($verified))
+            ->toThrow(FundingSettlementDenied::class, 'exact dedicated funding VCA');
+        $observation->forceFill(['metadata' => $observationMetadata])->saveQuietly();
+        $settlement = app(SettleVerifiedFundingIntent::class)->handle($verified);
+    }
     expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Funded)
         ->and($order->fundingIntent->refresh()->status)->toBe(FundingIntentStatus::Settled)
         ->and($order->connection_reference)->toBe('netbank-personal');
@@ -692,8 +735,8 @@ it('keeps the paid funding hold when reserve pricing no longer matches the order
         ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
 });
 
-it('links a paid order to one reserve transfer using its frozen account', function () {
-    [$owner, $assignment, $order, $intent] = verifiedPersonalPaidOrderFixture();
+it('links a paid order to one reserve transfer using its frozen account', function (bool $raceWorker, string $entry) {
+    [$owner, $assignment, $order, $intent] = verifiedPersonalPaidOrderFixture($raceWorker, $entry);
     config()->set('x-change.reserve_transfer.enabled', true);
     config()->set('x-change.reserve_transfer.destination_bank_code', 'CUOBPHM2XXX');
     config()->set('omnipay.gateways.netbank.options.sourceAccountNumber', '222-222-22222-2');
@@ -739,7 +782,10 @@ it('links a paid order to one reserve transfer using its frozen account', functi
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.funding_order_linked')->where('subject_id', (string) $transfer->getKey())->count())->toBe(1)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->where('subject_id', (string) $transfer->getKey())->count())->toBe(1)
         ->and(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
-});
+    if ($entry === 'partner') {
+        expect(DB::table('x_change_partner_issuance_reservations')->where('funding_order_id', $order->getKey())->value('voucher_id'))->toBe($issued->voucher_id);
+    }
+})->with(['verified payment' => [false, 'action'], 'Quick Generate Verify Now races the worker' => [true, 'cockpit'], 'Partner funded order' => [false, 'partner']]);
 
 it('preserves the paid order and its funding hold when reserve-backed recovery is not yet connected', function () {
     [$owner, $assignment, $order, $intent] = verifiedPersonalPaidOrderFixture();
