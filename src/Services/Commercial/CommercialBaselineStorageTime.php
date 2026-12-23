@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\DB;
 
 final class CommercialBaselineStorageTime
 {
+    public const SIGNED_EPOCH = '1970-01-01T00:00:00+00:00';
+
     public static function from(string $instant): CarbonImmutable
     {
         $time = CarbonImmutable::parse($instant)->utc();

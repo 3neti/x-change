@@ -49,25 +49,15 @@ final readonly class CommercialRecipientDesignationAuthorityVerifier
                 'activated_by_type' => $designation->activated_by_type,
                 'activated_by_id' => $designation->activated_by_id,
             ];
-            $hash = hash('sha256', json_encode($authority, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-
-            if ($this->matches($designation, $hash)) {
+            if ($this->matches($designation, $authority)) {
                 return;
             }
 
-            if ($this->canUseLegacyRetainedPayableAuthority($designation)) {
-                unset(
-                    $designationAuthority['settlement_disposition'],
-                    $designationAuthority['settlement_account_reference'],
-                    $designationAuthority['settlement_principal_reference'],
-                );
-                $authority['designation'] = $designationAuthority;
-                $legacyHash = hash(
-                    'sha256',
-                    json_encode($authority, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
-                );
-
-                if ($this->matches($designation, $legacyHash)) {
+            if ($designation->origin === 'commissioning_manifest'
+                && $designation->effective_from->equalTo(CommercialBaselineStorageTime::from(CommercialBaselineStorageTime::SIGNED_EPOCH))) {
+                // Verify the original commissioning instant when MySQL stored its surrogate.
+                $authority['designation']['effective_from'] = CommercialBaselineStorageTime::SIGNED_EPOCH;
+                if ($this->matches($designation, $authority)) {
                     return;
                 }
             }
@@ -78,9 +68,26 @@ final readonly class CommercialRecipientDesignationAuthorityVerifier
         $this->fail($designation);
     }
 
-    private function matches(CommercialRecipientDesignation $designation, string $hash): bool
+    private function matches(CommercialRecipientDesignation $designation, array $authority): bool
     {
-        return hash_equals((string) $designation->authority_hash, $hash);
+        if ($this->matchesHash($designation, $authority)) {
+            return true;
+        }
+        if (! $this->canUseLegacyRetainedPayableAuthority($designation)) {
+            return false;
+        }
+        unset(
+            $authority['designation']['settlement_disposition'],
+            $authority['designation']['settlement_account_reference'],
+            $authority['designation']['settlement_principal_reference'],
+        );
+
+        return $this->matchesHash($designation, $authority);
+    }
+
+    private function matchesHash(CommercialRecipientDesignation $designation, array $authority): bool
+    {
+        return hash_equals((string) $designation->authority_hash, hash('sha256', json_encode($authority, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)));
     }
 
     private function canUseLegacyRetainedPayableAuthority(CommercialRecipientDesignation $designation): bool

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Bavix\Wallet\Exceptions\BalanceIsEmpty;
 use Bavix\Wallet\Exceptions\InsufficientFunds;
+use Bavix\Wallet\Models\Wallet;
+use Bavix\Wallet\Services\BookkeeperServiceInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
@@ -36,6 +38,7 @@ use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
@@ -2476,8 +2479,12 @@ it('fences concurrent payout spending while the sandbox allocation commits', fun
     $positions = app(TreasuryAccountPortfolioProvisioningContract::class)->provision($owner, ['netbank-primary'])->positions;
     $client = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::ClientFunds);
     $reserve = collect($positions)->first(fn ($position) => $position->purpose === TreasuryPositionPurpose::PayCodeReserve);
-    // A fork inherits the in-memory wallet cache. Clear it so the child reads the shared ledger.
-    Cache::store('array')->flush();
+    // A fresh worker has no inherited bookkeeper balances. Preserve the wallet lock ownership markers.
+    $ledgerIds = TreasuryPosition::query()->whereIn('position_reference', [$client->positionReference, $reserve->positionReference])
+        ->pluck('internal_ledger_id');
+    foreach (Wallet::query()->findMany($ledgerIds) as $wallet) {
+        app(BookkeeperServiceInterface::class)->forget($wallet);
+    }
     DB::disconnect();
     $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
     expect($pair)->not->toBeFalse();
