@@ -26,6 +26,8 @@ use LBHurtado\XChange\Actions\Commercial\ReverseCommercialSale;
 use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
 use LBHurtado\XChange\Models\CommercialSale;
 use LBHurtado\XChange\Models\RevenueSweep;
+use LBHurtado\XChange\Models\RevenueSweepRequest;
+use LBHurtado\XChange\Services\Commercial\AutomaticRevenueSweep;
 use LBHurtado\XChange\Services\Commercial\SweepProductRevenue;
 
 beforeEach(function () {
@@ -211,4 +213,127 @@ it('keeps the original source position protected from a sale reversal during and
     expect($service->advance($row, $this->bank)->status)->toBe('posted');
     expect($reverse)->toThrow(CommercialSaleConflict::class, 'revenue sweep must be resolved');
     expect(($this->balance)(7))->toBe(950)->and($this->bank->transfers)->toHaveCount(1);
+});
+
+function commissionFixtureSweep(string $mode = 'active', int $limit = 2000): void
+{
+    $route = config('x-change.commercial.revenue_sweep.route');
+    config(['x-change.commercial.automatic_revenue_sweep' => [
+        'mode' => $mode, 'version' => 'fixture-v1', 'effective_at' => now()->subDay()->toIso8601String(),
+        'operator_reference' => 'fixture:operator', 'per_sweep_minor' => $limit, 'daily_minor' => 3000,
+        'route' => [...$route, 'source_account' => '113-001-00006-8', 'destination_account' => '113-001-00001-9'],
+    ]]);
+    CommercialSale::query()->update(['acceptance_event_reference' => 'pay-code-issued:voucher:1']);
+}
+
+it('keeps uncommissioned, historical, observed and over-limit issuances out of submission', function () {
+    $service = app(AutomaticRevenueSweep::class);
+    commissionFixtureSweep('observe');
+    $sale = $this->sale->fresh();
+    config(['x-change.commercial.automatic_revenue_sweep.effective_at' => now()->addDay()->toIso8601String()]);
+    $service->capture($sale);
+    expect(RevenueSweepRequest::count())->toBe(0);
+    commissionFixtureSweep('observe');
+    $service->capture($sale);
+    $service->capture($sale);
+    $row = RevenueSweepRequest::sole();
+    expect($row->status)->toBe('observed')->and($row->amount_minor)->toBe(950);
+    $service->process($row->id);
+    expect(RevenueSweep::count())->toBe(0);
+});
+
+it('records a limit exception without reserving or calling the bank', function () {
+    commissionFixtureSweep('active', 949);
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    $row = RevenueSweepRequest::sole();
+    $service->process($row->id);
+    expect($row->status)->toBe('limit_review')->and(RevenueSweep::count())->toBe(0);
+});
+
+it('retains uncertain automatic submissions for review without invoking the bank again', function () {
+    commissionFixtureSweep();
+    $this->bank->accounts = ['113-001-00006-8' => 950, '113-001-00001-9' => 0];
+    $this->bank->loseResponse = true;
+    app()->instance('emi.account-transfer.two-ledger.netbank', $this->bank);
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    $row = RevenueSweepRequest::sole();
+    $service->process($row->id);
+    $service->process($row->id);
+    app(SweepProductRevenue::class)->advance(RevenueSweep::sole(), $this->bank);
+    expect($row->fresh()->status)->toBe('review_required')->and($this->bank->submissions)->toBe(1)
+        ->and(($this->balance)(40))->toBe(950);
+});
+
+it('reconciles delayed evidence during a pause but does not submit a paused request', function () {
+    commissionFixtureSweep();
+    $this->bank->accounts = ['113-001-00006-8' => 950, '113-001-00001-9' => 0];
+    app()->instance('emi.account-transfer.two-ledger.netbank', $this->bank);
+    $this->bank->status = AccountTransferStatus::Uncertain;
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    $row = RevenueSweepRequest::sole();
+    config(['x-change.commercial.automatic_revenue_sweep.mode' => 'off']);
+    $service->process($row->id);
+    expect($this->bank->submissions)->toBe(0);
+    $this->travel(6)->minutes();
+    config(['x-change.commercial.automatic_revenue_sweep.mode' => 'active']);
+    $service->process($row->id);
+    expect($row->fresh()->status)->toBe('checking')->and(($this->balance)(40))->toBe(950);
+    config(['x-change.commercial.automatic_revenue_sweep.mode' => 'off']);
+    $this->bank->status = AccountTransferStatus::Settled;
+    $this->travel(6)->minutes();
+    $service->process($row->id);
+    $service->process($row->id);
+    expect($row->fresh()->status)->toBe('posted')->and(($this->balance)(7))->toBe(950)
+        ->and($this->bank->submissions)->toBe(1);
+});
+
+it('allows only the worker claiming a held automatic sweep to reach the provider', function () {
+    commissionFixtureSweep();
+    $this->bank->accounts = ['113-001-00006-8' => 950, '113-001-00001-9' => 0];
+    $this->bank->status = AccountTransferStatus::Pending;
+    app()->instance('emi.account-transfer.two-ledger.netbank', $this->bank);
+    $service = app(SweepProductRevenue::class);
+    $row = $service->prepare($this->sale, config('x-change.commercial.automatic_revenue_sweep.route'), 950);
+    // A competing worker has won the submission claim and is still waiting for the bank.
+    RevenueSweep::whereKey($row->id)->where('status', 'held')->update(['status' => 'submitting']);
+    expect($service->advance($row, $this->bank)->status)->toBe('submitting')
+        ->and($this->bank->submissions)->toBe(0)->and(($this->balance)(40))->toBe(950);
+});
+
+it('checks the submission day limit before making a held transfer', function () {
+    commissionFixtureSweep();
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    config(['x-change.commercial.automatic_revenue_sweep.daily_minor' => 949]);
+    $row = RevenueSweepRequest::sole();
+    $service->process($row->id);
+    expect($row->fresh()->status)->toBe('limit_review')->and($row->fresh()->reason)->toBe('submission_day_limit')
+        ->and(RevenueSweep::count())->toBe(0);
+});
+
+it('stops for a confirmed bank deduction even when the two-ledger reader returns uncertain', function () {
+    commissionFixtureSweep();
+    $this->bank->accounts = ['113-001-00006-8' => 950, '113-001-00001-9' => 0];
+    $this->bank->status = AccountTransferStatus::Uncertain;
+    app()->instance('emi.account-transfer.two-ledger.netbank', $this->bank);
+    $detail = Mockery::mock(IdempotentAccountTransferProvider::class);
+    $detail->shouldReceive('providerCode')->andReturn('netbank');
+    $detail->shouldReceive('checkStatus')->once()->with('fixture-bank-id')->andReturnUsing(function () {
+        $request = reset($this->bank->transfers);
+
+        return new AccountTransferResultData(AccountTransferStatus::Settled, 'fixture-bank-id',
+            new AccountTransferEvidenceData($request->reference, $request->sourceAccountNumber, $request->destinationAccountNumber,
+                $request->sourceCustomerId, 950, 'PHP', 'DIRECT', 50));
+    });
+    config(['emi.account_transfer_providers.netbank' => 'fixture.detail']);
+    app()->instance('fixture.detail', $detail);
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    $row = RevenueSweepRequest::sole();
+    $service->process($row->id);
+    expect($row->fresh()->status)->toBe('review_required')->and(RevenueSweep::sole()->status)->toBe('review_required')
+        ->and(($this->balance)(40))->toBe(950)->and(($this->balance)(7))->toBe(0)->and($this->bank->submissions)->toBe(1);
 });

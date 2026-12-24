@@ -46,6 +46,7 @@ use LBHurtado\XChange\Models\CommercialProviderCostBatchLine;
 use LBHurtado\XChange\Models\CommercialProviderCostSettlement;
 use LBHurtado\XChange\Models\CommercialSale;
 use LBHurtado\XChange\Models\PartnerCommissionPayoutBatchLine;
+use LBHurtado\XChange\Models\RevenueSweepRequest;
 use LBHurtado\XChange\Services\Commercial\ActivateCommercialRecipientDesignation;
 use LBHurtado\XChange\Services\Commercial\BootstrapCommercialOfferingFactory;
 use LBHurtado\XChange\Services\Commercial\CommercialAccountingAttestation;
@@ -1102,4 +1103,31 @@ it('accepts a deferred commercial sale without funds and collects it exactly onc
     expect($first->status)->toBe('posted')
         ->and($second->charge_operation_reference)->toBe($first->charge_operation_reference)
         ->and($second->allocations->sum('amount_minor'))->toBe($sale->total_price_minor);
+});
+
+it('captures only posted product revenue atomically and keeps deferred and replayed sales distinct', function (): void {
+    $positions = commercialSalePositions();
+    fundCommercialClientPosition($positions, 2500, 'auto-sweep-posting');
+    $snapshot = commercialSaleSnapshot('pay-code-issued:voucher:777');
+    config(['x-change.commercial.automatic_revenue_sweep' => [
+        'mode' => 'observe', 'effective_at' => '2000-01-01', 'version' => 'v1',
+        'operator_reference' => 'fixture:operator', 'per_sweep_minor' => 2000, 'daily_minor' => 3000,
+        'route' => ['source_position' => $positions['product_revenue']->position_reference],
+    ]]);
+    $posting = app(PostCommercialSale::class);
+    $sale = $posting->execute($snapshot, $positions['client_funds']->position_reference,
+        $positions['commercial_clearing']->position_reference, commercialSaleDestinations($positions), deferCharge: true);
+    expect(RevenueSweepRequest::count())->toBe(0);
+    DB::beginTransaction();
+    try {
+        $posting->settleAccepted($sale);
+        expect(RevenueSweepRequest::sole()->amount_minor)->toBe(800);
+    } finally {
+        DB::rollBack();
+    }
+    expect(RevenueSweepRequest::count())->toBe(0);
+    $posting->settleAccepted($sale);
+    $posting->settleAccepted($sale);
+    expect(RevenueSweepRequest::forVoucher(777))->toMatchArray(['amount_minor' => 800, 'status' => 'observed'])
+        ->and(RevenueSweepRequest::count())->toBe(1);
 });

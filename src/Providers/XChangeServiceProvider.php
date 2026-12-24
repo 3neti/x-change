@@ -198,6 +198,7 @@ use LBHurtado\XChange\Console\Commands\PayCode\GeneratePayCodeCommand;
 use LBHurtado\XChange\Console\Commands\Payment\DeliverPartnerPaymentEventsCommand;
 use LBHurtado\XChange\Console\Commands\Payment\MachinePaymentVerifierHealthCommand;
 use LBHurtado\XChange\Console\Commands\Payment\MonitorOpenPaymentAttemptsCommand;
+use LBHurtado\XChange\Console\Commands\Payment\ProcessRevenueSweepRequests;
 use LBHurtado\XChange\Console\Commands\Payment\ReplaySettledPaymentPipelineCommand;
 use LBHurtado\XChange\Console\Commands\Payment\ResumeVerifiedPaymentAttemptsCommand;
 use LBHurtado\XChange\Console\Commands\Payment\RunMachinePaymentVerifierCommand;
@@ -1913,6 +1914,7 @@ class XChangeServiceProvider extends ServiceProvider
         $this->bootPartnerApiRateLimiter();
         $this->bootFundingVerificationSchedule();
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('x-change:commercial:process-revenue-sweeps')->everyMinute()->onOneServer()->withoutOverlapping(5);
             $schedule->command('x-change:claim:deliver-treasury-payouts --limit=100')
                 ->name('x-change:claim:deliver-treasury-payouts')->everyMinute()->onOneServer()->withoutOverlapping(5);
             $schedule
@@ -1939,6 +1941,7 @@ class XChangeServiceProvider extends ServiceProvider
                 DispatchReserveIssuancesCommand::class,
                 DeliverTreasuryPayoutOutboxCommand::class,
                 DeliverPartnerPaymentEventsCommand::class,
+                ProcessRevenueSweepRequests::class,
                 CleanupLegacyEventIndexCommand::class,
                 PreviewCommissioningManifestCommand::class,
                 OnboardIssuerCommand::class,

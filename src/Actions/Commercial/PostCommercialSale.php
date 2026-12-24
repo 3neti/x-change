@@ -14,6 +14,7 @@ use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
 use LBHurtado\XChange\Models\CommercialAllocation;
 use LBHurtado\XChange\Models\CommercialRecipientDesignation;
 use LBHurtado\XChange\Models\CommercialSale;
+use LBHurtado\XChange\Services\Commercial\AutomaticRevenueSweep;
 use LBHurtado\XChange\Services\Commercial\CommercialAccountingJournal;
 use LBHurtado\XChange\Services\Commercial\CommercialBillableEventRecorder;
 use LBHurtado\XChange\Services\Commercial\CommercialPartnerAttributionResolver;
@@ -249,6 +250,7 @@ final readonly class PostCommercialSale
 
             $posted = $sale->fresh(['allocations.disposition', 'billableEvents']);
             $this->journal->recordSalePosted($posted);
+            app(AutomaticRevenueSweep::class)->capture($posted);
 
             return $posted;
         }, attempts: 5);

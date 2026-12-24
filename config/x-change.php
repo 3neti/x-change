@@ -1771,6 +1771,15 @@ return [
     ],
 
     'commercial' => [
+        'automatic_revenue_sweep' => [
+            'mode' => 'off',
+            'version' => null,
+            'effective_at' => null,
+            'operator_reference' => null,
+            'per_sweep_minor' => 0,
+            'daily_minor' => 0,
+            'route' => [],
+        ],
         'enabled' => (bool) env('XCHANGE_COMMERCIAL_WATERFALL_ENABLED', true),
         'product_revenue_bridge' => [
             'enabled' => (bool) env('XCHANGE_COMMERCIAL_PRODUCT_REVENUE_BRIDGE_ENABLED', false),
