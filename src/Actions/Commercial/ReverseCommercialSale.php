@@ -11,6 +11,7 @@ use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
 use LBHurtado\XChange\Models\CommercialAllocation;
 use LBHurtado\XChange\Models\CommercialAllocationDisposition;
 use LBHurtado\XChange\Models\CommercialSale;
+use LBHurtado\XChange\Models\RevenueSweep;
 use LBHurtado\XChange\Services\Commercial\CommercialAccountingJournal;
 use LBHurtado\XChange\Services\Commercial\CommercialBillableEventRecorder;
 use LBHurtado\XChange\Services\Commercial\CommercialSaleReversalPolicy;
@@ -36,6 +37,10 @@ final readonly class ReverseCommercialSale
                 $this->billableEvents->assertReversalReplay($sale, $reasonReference);
 
                 return $sale->load(['allocations', 'billableEvents']);
+            }
+
+            if (RevenueSweep::query()->where('commercial_sale_id', $sale->getKey())->exists()) {
+                throw new CommercialSaleConflict('The revenue sweep must be resolved before reversing this sale.');
             }
 
             if ($sale->status !== 'posted' || blank($sale->charge_operation_reference)) {

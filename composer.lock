@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "9622d451765860a002dd21f53378f8ae",
+    "content-hash": "ea10d514d28051f8a93f4eb427428ef8",
     "packages": [
         {
             "name": "3neti/cash",
@@ -1491,17 +1491,11 @@
         },
         {
             "name": "3neti/wallet",
-            "version": "v2.1.2",
+            "version": "dev-codex/product-revenue-sweep",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/wallet.git",
-                "reference": "a6f90c1211425f3331a81ad2415becac8c1425b5"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/3neti/wallet/zipball/a6f90c1211425f3331a81ad2415becac8c1425b5",
-                "reference": "a6f90c1211425f3331a81ad2415becac8c1425b5",
-                "shasum": ""
+                "reference": "c6f1966978c049ef05532e71785b253bc932ff8e"
             },
             "require": {
                 "bavix/laravel-wallet": "^11.4",
@@ -1529,7 +1523,16 @@
                     "LBHurtado\\Wallet\\Database\\Factories\\": "database/factories/"
                 }
             },
-            "notification-url": "https://packagist.org/downloads/",
+            "autoload-dev": {
+                "psr-4": {
+                    "LBHurtado\\Wallet\\Tests\\": "tests/"
+                }
+            },
+            "scripts": {
+                "test": [
+                    "vendor/bin/pest --compact"
+                ]
+            },
             "license": [
                 "MIT"
             ],
@@ -1540,11 +1543,7 @@
                 }
             ],
             "description": "Custom wallet for X-Change",
-            "support": {
-                "issues": "https://github.com/3neti/wallet/issues",
-                "source": "https://github.com/3neti/wallet/tree/v2.1.2"
-            },
-            "time": "2026-12-06T11:13:58+00:00"
+            "time": "2026-12-24T07:31:37+00:00"
         },
         {
             "name": "3neti/x-action",
@@ -17442,9 +17441,18 @@
             "time": "2025-12-08T11:19:18+00:00"
         }
     ],
-    "aliases": [],
+    "aliases": [
+        {
+            "package": "3neti/wallet",
+            "version": "dev-codex/product-revenue-sweep",
+            "alias": "2.1.x-dev",
+            "alias_normalized": "2.1.9999999.9999999-dev"
+        }
+    ],
     "minimum-stability": "stable",
-    "stability-flags": {},
+    "stability-flags": {
+        "3neti/wallet": 20
+    },
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {

@@ -1,0 +1,214 @@
+<?php
+
+declare(strict_types=1);
+
+use Bavix\Wallet\Models\Wallet;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
+use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
+use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
+use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
+use LBHurtado\EmiCore\Enums\AccountTransferStatus;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionProvisioningContract;
+use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionAllocationData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDefinitionData;
+use LBHurtado\Wallet\Treasury\Enums\TreasuryCustodyMode;
+use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose as Purpose;
+use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
+use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
+use LBHurtado\XChange\Actions\Commercial\ReverseCommercialSale;
+use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
+use LBHurtado\XChange\Models\CommercialSale;
+use LBHurtado\XChange\Models\RevenueSweep;
+use LBHurtado\XChange\Services\Commercial\SweepProductRevenue;
+
+beforeEach(function () {
+    Http::preventStrayRequests();
+    $system = actingAsTestUser(0);
+    $inventory = app(TreasuryInventoryOperationContract::class);
+    foreach (['0019', '0068'] as $account) {
+        $inventory->registerInventory(new TreasuryInventoryData("inventory:$account", 'cash_at_bank', 'PHP', 0, 'requested', "register:$account", "resource:$account"));
+    }
+    $inventory->recognize(new TreasuryInventoryRecognitionData('opening-0068', 'inventory:0068', 'resource:0068', 950, 'PHP', 'requested', 'opening-0068', externalReference: 'fixture-opening'));
+    foreach ([[7, '0019', Purpose::ProductRevenue], [39, '0068', Purpose::ProductRevenue], [40, '0068', Purpose::RevenueSweepReserve], [41, '0068', Purpose::CommercialClearing]] as [$id,$account,$purpose]) {
+        $ref = "position:$id";
+        app(TreasuryPositionProvisioningContract::class)->provision($system, new TreasuryPositionDefinitionData($ref, 'principal:system', "mandate:$id", "resource:$account", 'cash_at_bank', 'netbank', "connection:$account", 'PHP', 2, $purpose, TreasuryCustodyMode::ProviderProjection, 'fixture', '1', "register:$ref"));
+        TreasuryPosition::where('position_reference', $ref)->update(['id' => $id]);
+    }
+    $this->balance = fn (int $id): int => Wallet::findOrFail(TreasuryPosition::findOrFail($id)->internal_ledger_id)->balanceInt;
+    DB::transaction(fn () => Wallet::findOrFail(TreasuryPosition::findOrFail(41)->internal_ledger_id)->deposit(950));
+    $this->sale = CommercialSale::create([
+        'reference' => 'sale:WAJY',
+        'acceptance_event_reference' => 'issuance:WAJY',
+        'source_commercial_event_reference' => 'WAJY',
+        'buyer_reference' => 'fixture',
+        'quote_reference' => 'quote',
+        'catalog_reference' => 'catalog',
+        'catalog_version' => 1,
+        'waterfall_policy_reference' => 'fees',
+        'waterfall_policy_version' => 1,
+        'attribution_reference' => 'fixture',
+        'attribution_version' => 1,
+        'currency' => 'PHP',
+        'total_price_minor' => 950,
+        'snapshot_hash' => str_repeat('0', 64),
+        'snapshot' => [],
+        'source_client_funds_position_reference' => 'fixture:client',
+        'commercial_clearing_position_reference' => 'position:41',
+        'status' => 'posted',
+        'accepted_at' => now(),
+        'posted_at' => now(),
+    ]);
+    foreach ([500, 300, 150] as $index => $amount) {
+        $ref = "WAJY:allocation:$index";
+        app(TreasuryPositionOperationContract::class)->allocate(new TreasuryPositionAllocationData($ref, 'position:41', 'position:39', $amount, 'PHP', $ref, 'sale:WAJY'));
+        $this->sale->allocations()->create([
+            'sequence' => $index + 1,
+            'policy_rule_reference' => $ref,
+            'line_type' => 'fee',
+            'category' => 'product_revenue',
+            'recipient_reference' => 'principal:system',
+            'destination_position_reference' => 'position:39',
+            'amount_minor' => $amount,
+            'currency' => 'PHP',
+            'status' => 'posted',
+            'treasury_operation_reference' => $ref,
+            'metadata' => [],
+        ]);
+    }
+    config(['x-change.commercial.revenue_sweep.route' => [
+        'source_position' => 'position:39',
+        'held_position' => 'position:40',
+        'destination_position' => 'position:7',
+        'source_account' => '999-000-00006-8',
+        'destination_account' => '999-000-00001-9',
+        'customer' => 'fixture-customer',
+        'source_name' => 'Synthetic dedicated',
+        'destination_name' => 'Synthetic Treasury',
+        'bank_code' => 'TESTBANK',
+    ]]);
+    $this->bank = new class implements IdempotentAccountTransferProvider
+    {
+        public array $accounts = ['999-000-00006-8' => 950, '999-000-00001-9' => 0];
+
+        public array $transfers = [];
+
+        public int $submissions = 0;
+
+        public bool $loseResponse = false;
+
+        public AccountTransferStatus $status = AccountTransferStatus::Settled;
+
+        public int $reportedFee = 0;
+
+        public function providerCode(): string
+        {
+            return 'netbank';
+        }
+
+        public function submit(AccountTransferRequestData $request): AccountTransferResultData
+        {
+            $this->submissions++;
+            if (! isset($this->transfers[$request->idempotencyKey])) {
+                if ($this->accounts[$request->sourceAccountNumber] < $request->amountMinor) {
+                    throw new RuntimeException('Insufficient bank funds');
+                }
+                $this->accounts[$request->sourceAccountNumber] -= $request->amountMinor;
+                $this->accounts[$request->destinationAccountNumber] += $request->amountMinor;
+                $this->transfers[$request->idempotencyKey] = $request;
+            } elseif ($this->transfers[$request->idempotencyKey]->toArray() !== $request->toArray()) {
+                throw new RuntimeException('Changed bank terms');
+            }
+            if ($this->loseResponse) {
+                $this->loseResponse = false;
+                throw new RuntimeException('Response lost after bank commit');
+            }
+
+            return new AccountTransferResultData(AccountTransferStatus::Pending, 'fixture-bank-id');
+        }
+
+        public function checkStatus(string $providerTransactionId): AccountTransferResultData
+        {
+            $r = reset($this->transfers);
+
+            return new AccountTransferResultData($this->status, $providerTransactionId, new AccountTransferEvidenceData($r->reference, $r->sourceAccountNumber, $r->destinationAccountNumber, $r->sourceCustomerId, $r->amountMinor, 'PHP', 'DIRECT', $this->reportedFee));
+        }
+    };
+});
+
+it('sweeps WAJY once across bank accounts, inventories and product revenue positions', function (bool $loseResponse) {
+    $service = app(SweepProductRevenue::class);
+    expect(($this->balance)(39))->toBe(950)->and(($this->balance)(7))->toBe(0);
+    $row = $service->prepare($this->sale);
+    expect($service->prepare($this->sale)->id)->toBe($row->id);
+    $this->bank->loseResponse = $loseResponse;
+    if ($loseResponse) {
+        expect(fn () => $service->advance($row, $this->bank))->toThrow(RuntimeException::class, 'Response lost after bank commit');
+        expect(($this->balance)(40))->toBe(950)->and(($this->balance)(7))->toBe(0);
+    }
+    $this->bank->status = AccountTransferStatus::Pending;
+    $service = app(SweepProductRevenue::class);
+    expect($service->advance(RevenueSweep::findOrFail($row->id), $this->bank)->status)->toBe('pending');
+    expect(($this->balance)(40))->toBe(950)->and(($this->balance)(7))->toBe(0);
+    $this->bank->status = AccountTransferStatus::Settled;
+    expect($service->advance($row, $this->bank)->status)->toBe('posted');
+    expect($service->advance($service->prepare($this->sale), $this->bank)->status)->toBe('posted');
+    expect($this->bank->accounts)->toBe(['999-000-00006-8' => 0, '999-000-00001-9' => 950])
+        ->and($this->bank->transfers)->toHaveCount(1)->and($this->bank->submissions)->toBe($loseResponse ? 2 : 1)
+        ->and(($this->balance)(39))->toBe(0)->and(($this->balance)(40))->toBe(0)->and(($this->balance)(7))->toBe(950)
+        ->and(TreasuryInventory::where('inventory_reference', 'inventory:0068')->sole()->balance_minor)->toBe(0)
+        ->and(TreasuryInventory::where('inventory_reference', 'inventory:0019')->sole()->balance_minor)->toBe(950)
+        ->and(TreasuryPositionOperation::where('external_reference', $row->reference)->count())->toBe(2)
+        ->and(DB::table('treasury_inventory_operations')->where('external_reference', $row->reference)->count())->toBe(1)
+        ->and(RevenueSweep::count())->toBe(1);
+})->with(['normal response' => false, 'lost response' => true]);
+
+it('preserves the hold for review if the bank deducts a fee under separate invoicing', function () {
+    $service = app(SweepProductRevenue::class);
+    $row = $service->prepare($this->sale);
+    $this->bank->reportedFee = 200;
+    expect($service->advance($row, $this->bank)->status)->toBe('review_required')
+        ->and($service->advance($row, $this->bank)->status)->toBe('review_required')
+        ->and($this->bank->submissions)->toBe(1)->and(($this->balance)(40))->toBe(950)->and(($this->balance)(7))->toBe(0);
+});
+
+it('recovers a failed local posting from the saved bank ID without submitting again', function (): void {
+    $service = app(SweepProductRevenue::class);
+    $row = $service->prepare($this->sale);
+    $failOnce = true;
+    RevenueSweep::updating(function (RevenueSweep $sweep) use (&$failOnce): void {
+        if ($sweep->status === 'posted' && $failOnce) {
+            $failOnce = false;
+            throw new RuntimeException('Fixture interruption before local commit');
+        }
+    });
+
+    expect(fn () => $service->advance($row, $this->bank))->toThrow(RuntimeException::class, 'Fixture interruption before local commit');
+    expect($row->refresh()->status)->toBe('pending')
+        ->and($row->provider_transaction_id)->toBe('fixture-bank-id')
+        ->and(DB::table('treasury_inventory_operations')->where('external_reference', $row->reference)->count())->toBe(0)
+        ->and(TreasuryPositionOperation::where('external_reference', $row->reference)->count())->toBe(1)
+        ->and(TreasuryInventory::where('inventory_reference', 'inventory:0068')->sole()->balance_minor)->toBe(950);
+    expect(app(SweepProductRevenue::class)->advance($row, $this->bank)->status)->toBe('posted')
+        ->and(($this->balance)(7))->toBe(950)
+        ->and(($this->balance)(40))->toBe(0)
+        ->and($this->bank->submissions)->toBe(1)
+        ->and($this->bank->transfers)->toHaveCount(1)
+        ->and(DB::table('treasury_inventory_operations')->where('external_reference', $row->reference)->count())->toBe(1);
+});
+
+it('keeps the original source position protected from a sale reversal during and after a revenue sweep', function (): void {
+    $service = app(SweepProductRevenue::class);
+    $row = $service->prepare($this->sale);
+    $reverse = fn () => app(ReverseCommercialSale::class)->execute($this->sale->reference, 'fixture:reversal');
+    expect($reverse)->toThrow(CommercialSaleConflict::class, 'revenue sweep must be resolved');
+    expect($service->advance($row, $this->bank)->status)->toBe('posted');
+    expect($reverse)->toThrow(CommercialSaleConflict::class, 'revenue sweep must be resolved');
+    expect(($this->balance)(7))->toBe(950)->and($this->bank->transfers)->toHaveCount(1);
+});
