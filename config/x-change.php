@@ -185,6 +185,7 @@ return [
     'reserve_transfer' => [
         'enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_ENABLED', false),
         'sandbox_client' => [
+            'automatic' => (bool) env('XCHANGE_ESCROW_SANDBOX_AUTO_ISSUE', false),
             'owner_id' => env('XCHANGE_ESCROW_SANDBOX_OWNER_ID'),
             'endpoint' => env('XCHANGE_ESCROW_SANDBOX_ENDPOINT'),
             'reference' => env('XCHANGE_ESCROW_SANDBOX_REFERENCE'),
@@ -192,6 +193,8 @@ return [
             'capability' => env('XCHANGE_ESCROW_SANDBOX_CAPABILITY'),
         ],
         'sandbox_peer' => [
+            'auto_actor_id' => env('XCHANGE_ESCROW_PEER_AUTO_ACTOR_ID'),
+            'auto_account_link_id' => env('XCHANGE_ESCROW_PEER_AUTO_ACCOUNT_LINK_ID'),
             'identity' => env('XCHANGE_ESCROW_SANDBOX_PEER'),
             'credential_digest' => env('XCHANGE_ESCROW_SANDBOX_CREDENTIAL_DIGEST'),
         ],

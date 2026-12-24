@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use LBHurtado\XChange\Actions\PayCode\GeneratePayCode;
 use LBHurtado\XChange\Data\Cockpit\CockpitOperatorIssuanceActivityRecordData;
@@ -1504,6 +1505,7 @@ it('registers only the guarded issuance, funding, payout recovery, and Account C
         'x-change.cockpit.display-sessions.reset',
         'x-change.cockpit.instance-keepsakes.download',
         'x-change.cockpit.quick-generate.store',
+        'x-change.cockpit.quick-generate.automatic-escrow',
         'x-change.cockpit.quick-generate.sandbox-escrow',
         'x-change.cockpit.quick-generate.sandbox-escrow.check',
         'x-change.cockpit.quick-generate.reserve-issuances.recover',
@@ -1699,4 +1701,38 @@ it('documents the cross package read model integration baseline before mutations
         ->and($report)->toContain('do not write journal entries')
         ->and($report)->toContain('do not execute or authorize actions')
         ->and($report)->toContain('do not send, retry, or call providers');
+});
+
+it('binds automatic escrow to the signed-in sandbox owner and returns local progress links', function (): void {
+    Http::preventStrayRequests();
+    $actor = actingAsTestUser();
+    $name = 'x-change.cockpit.quick-generate.automatic-escrow';
+    $url = route($name, ['operation' => 'issue']);
+    $credential = str_repeat('a', 64);
+    $request = ['order' => '00d76ab4-ee03-4060-a951-942e05b7aa2c', 'principal_minor' => 3500, 'fee_minor' => 950];
+    config()->set('x-change.reserve_transfer.sandbox_client', [
+        'owner_id' => 'different', 'automatic' => true, 'endpoint' => 'https://peer.test/escrow', 'credential' => $credential,
+    ]);
+    $this->postJson($url, $request)->assertNotFound();
+    config()->set('x-change.reserve_transfer.sandbox_client.owner_id', (string) $actor->id);
+    $this->getJson($url)->assertMethodNotAllowed();
+    $reference = 'rsv-'.str_repeat('b', 32);
+    $capabilities = [];
+    Http::fake(function ($call) use ($actor, $reference, $credential, &$capabilities) {
+        expect($call->header('Authorization'))->toBe(['Bearer '.$credential])
+            ->and($call->header('X-Sandbox-Owner'))->toBe([(string) $actor->id]);
+        $capabilities[] = $call->header('X-Escrow-Allocation')[0];
+        if ($call->url() === 'https://peer.test/escrow/automatic/issue') {
+            expect($call->data())->toMatchArray(['order' => '00d76ab4-ee03-4060-a951-942e05b7aa2c', 'principal_minor' => 3500, 'fee_minor' => 950])->not->toHaveKey('owner_id');
+
+            return Http::response(['reference' => $reference]);
+        }
+        expect($call->url())->toBe('https://peer.test/escrow/'.$reference.'/status');
+
+        return Http::response(['status' => 'processing', 'reference' => $reference, 'can_check_escrow' => true]);
+    });
+    $result = $this->postJson($url, $request + ['owner_id' => 'someone-else'])->assertOk()->json();
+    expect($result['check_url'])->toContain('/automatic-escrow/check?');
+    $this->getJson($result['status_url'])->assertOk()->assertJsonPath('reference', $reference);
+    expect(array_unique($capabilities))->toHaveCount(1)->and(json_encode($result))->not->toContain($capabilities[0], $credential);
 });

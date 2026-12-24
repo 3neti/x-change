@@ -22,3 +22,11 @@ The [unified issuance plan and compass](unified-escrow-issuance.md) describes Qu
 ## Current scope
 
 The allocation service reserves, claims and safely expires an unclaimed hold. It uses application-internal entry points. An authenticated inter-instance transport and a claim-to-submission handoff are separate commissioning work. No bank transfer or issuance can be triggered by claiming an allocation in this implementation.
+
+### Reserve on Issue in the 0068 sandbox
+
+The optional automatic control quotes one PHP disbursable Pay Code with selfie and signature. Quick Generate displays the principal, issuer fee and total before Issue. The authenticated sandbox relays that one intent to Payout. Payout serializes requests on the commissioned account link and commits the principal hold, fee hold, claim and submission authorization in one database transaction. The existing reserve worker performs submission and the settlement check gates issuance.
+
+Commission this only after the account owner authorizes ongoing issuance by the named sandbox actor. On Payout, set `XCHANGE_ESCROW_PEER_AUTO_ACTOR_ID` to that peer's sandbox user ID and `XCHANGE_ESCROW_PEER_AUTO_ACCOUNT_LINK_ID` to the approved 0068 provider account link. The existing immediate-submission pilot must match the owner, link and destination. On the 0068 sandbox enable `XCHANGE_ESCROW_SANDBOX_AUTO_ISSUE` for the existing configured owner and authenticated peer connection. Neither Payout-wide live submission nor automatic returns should be enabled.
+
+A changed quote or insufficient funds rolls the hold back. The browser retains the order ID in its tab and can repeat the same request after a lost response. Once a reference exists it reads progress on that allocation. Operators can correlate the peer, sandbox actor and order in the allocation. A new issuance gets its own order ID. Existing preallocated holds use the original handoff.
