@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Commercial;
 
 use Carbon\CarbonImmutable;
+use Carbon\Exceptions\InvalidFormatException;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
@@ -26,8 +27,11 @@ final class AutomaticRevenueSweep
         if (! in_array($policy['mode'] ?? null, ['active', 'observe'], true)
             || $sale->status !== 'posted' || $sale->currency !== 'PHP'
             || ! preg_match('/^pay-code-issued:voucher:[1-9][0-9]*$/D', $sale->acceptance_event_reference)
-            || empty($policy['effective_at']) || $sale->accepted_at->lt(CarbonImmutable::parse($policy['effective_at']))
             || empty($policy['version']) || empty($policy['operator_reference'])) {
+            return;
+        }
+        $effectiveAt = $this->policyEffectiveAt($policy['effective_at'] ?? null);
+        if ($effectiveAt === null || $sale->accepted_at->lt($effectiveAt)) {
             return;
         }
         $route = $policy['route'] ?? [];
@@ -59,6 +63,25 @@ final class AutomaticRevenueSweep
                 'reason' => $withinLimit ? null : 'commissioned_limit', 'next_check_at' => $policy['mode'] === 'active' && $withinLimit ? now() : null,
             ]);
         });
+    }
+
+    private function policyEffectiveAt(mixed $value): ?CarbonImmutable
+    {
+        if (! is_string($value) || trim($value) === '' || str_contains($value, "\0")) {
+            return null;
+        }
+
+        $parts = date_parse($value);
+        if ($parts['error_count'] || $parts['warning_count'] || isset($parts['relative'])
+            || $parts['year'] === false || $parts['month'] === false || $parts['day'] === false) {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse($value);
+        } catch (InvalidFormatException) {
+            return null;
+        }
     }
 
     public function process(int $id): void

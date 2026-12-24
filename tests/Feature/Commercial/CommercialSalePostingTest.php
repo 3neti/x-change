@@ -1131,3 +1131,29 @@ it('captures only posted product revenue atomically and keeps deferred and repla
     expect(RevenueSweepRequest::forVoucher(777))->toMatchArray(['amount_minor' => 800, 'status' => 'observed'])
         ->and(RevenueSweepRequest::count())->toBe(1);
 });
+
+it('posts issuance revenue without scheduling a sweep for an invalid policy date', function (mixed $effectiveAt): void {
+    $positions = commercialSalePositions();
+    fundCommercialClientPosition($positions, 2500, 'invalid-sweep-date');
+    config(['x-change.commercial.automatic_revenue_sweep' => [
+        'mode' => 'active', 'effective_at' => $effectiveAt, 'version' => 'v1',
+        'operator_reference' => 'fixture:operator', 'per_sweep_minor' => 2000, 'daily_minor' => 3000,
+        'route' => ['source_position' => $positions['product_revenue']->position_reference],
+    ]]);
+
+    $sale = app(PostCommercialSale::class)->execute(
+        commercialSaleSnapshot('pay-code-issued:voucher:777'),
+        $positions['client_funds']->position_reference,
+        $positions['commercial_clearing']->position_reference,
+        commercialSaleDestinations($positions),
+    );
+
+    expect($sale->refresh()->status)->toBe('posted')
+        ->and(commercialSalePositionBalance($positions['product_revenue']))->toBe(800)
+        ->and(RevenueSweepRequest::count())->toBe(0);
+})->with([
+    'unparseable' => ['invalid-date'],
+    'calendar overflow' => ['2001-02-30'],
+    'relative date' => ['yesterday'],
+    'wrong type' => [['malformed']],
+]);
