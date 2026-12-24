@@ -39,6 +39,7 @@ final readonly class AllocateSandboxEscrow
         array $instructions,
         ?string $operatorReference = null,
         int $acceptedPrincipalMinor = self::LEGACY_PRINCIPAL_MINOR,
+        ?string $peerOrder = null,
     ): ReserveTransfer {
         $this->assertSwitchesOff();
         if ($acceptedPrincipalMinor <= 0) {
@@ -49,16 +50,20 @@ final readonly class AllocateSandboxEscrow
             throw new RuntimeException('The payout operator reference is invalid.');
         }
 
-        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions, $operatorReference, $acceptedPrincipalMinor): ReserveTransfer {
+        return DB::transaction(function () use ($owner, $accountLinkId, $sandbox, $capabilityHash, $acceptedFeeMinor, $instructions, $operatorReference, $acceptedPrincipalMinor, $peerOrder): ReserveTransfer {
             $reserve = $this->prepare->prepareSelected(
                 $owner, $accountLinkId, $acceptedPrincipalMinor, 'PHP',
-                'sandbox-escrow:'.$capabilityHash, $instructions,
+                $peerOrder === null ? 'sandbox-escrow:'.$capabilityHash : 'sandbox-issue:'.hash('sha256', json_encode([$sandbox, $operatorReference, $peerOrder], JSON_THROW_ON_ERROR)), $instructions,
             );
             if ($reserve->fee_minor !== $acceptedFeeMinor) {
                 throw new RuntimeException('The accepted sandbox issuance fee has changed.');
             }
 
             if ($reserve->sandbox_allocation !== null) {
+                if (! hash_equals($reserve->sandbox_allocation['capability_hash'], $capabilityHash)) {
+                    throw new RuntimeException('The allocation capability no longer matches the original order.');
+                }
+
                 return $reserve;
             }
 
@@ -73,6 +78,7 @@ final readonly class AllocateSandboxEscrow
                 'status' => self::STATUS,
                 'sandbox_allocation' => [
                     'sandbox' => $sandbox,
+                    ...($peerOrder === null ? [] : ['peer_order' => $peerOrder]),
                     'capability_hash' => $capabilityHash,
                     'request_fingerprint' => $reserve->request_fingerprint,
                     'issuance_fingerprint' => $reserve->issuance_snapshot_fingerprint,
@@ -81,7 +87,7 @@ final readonly class AllocateSandboxEscrow
                     'account_link_id' => $reserve->bank_account_link_id,
                     'principal_minor' => $acceptedPrincipalMinor,
                     'fee_minor' => $reserve->fee_minor,
-                    'operator_type' => $operatorReference === null ? $owner->getMorphClass() : 'payout_operator',
+                    'operator_type' => $operatorReference === null ? $owner->getMorphClass() : ($peerOrder !== null ? 'sandbox_actor' : 'payout_operator'),
                     'operator_id' => $operatorReference ?? (string) $owner->getKey(),
                 ],
             ])->save();

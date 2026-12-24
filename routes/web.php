@@ -27,6 +27,7 @@ use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountLifecycleContro
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountPageController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAccountScenarioController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAuiDemonstrationPolicyOutcomeController;
+use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitAutomaticEscrowController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitBankAccountController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCampaignApprovalDeliveryController;
 use LBHurtado\XChange\Http\Controllers\Web\Cockpit\CockpitCampaignDisplaySessionController;
@@ -1045,6 +1046,9 @@ Route::prefix('x')->middleware([
             ->middleware('throttle:3,1')
             ->name('x-change.cockpit.instance-keepsakes.download');
         Route::post('quick-generate', CockpitQuickGenerateMutationRouteShellController::class)->middleware(JournalIssuanceAttempt::class)->name('x-change.cockpit.quick-generate.store');
+        Route::match(['GET', 'POST'], 'quick-generate/automatic-escrow/{operation}', CockpitAutomaticEscrowController::class)
+            ->whereIn('operation', ['quote', 'issue', 'status', 'check'])->middleware('throttle:30,1,quick-generate-automatic-escrow:')
+            ->name('x-change.cockpit.quick-generate.automatic-escrow');
         Route::match(['GET', 'POST'], 'quick-generate/sandbox-escrow', CockpitSandboxEscrowController::class)
             ->middleware('throttle:30,1,quick-generate-sandbox-escrow:')
             ->name('x-change.cockpit.quick-generate.sandbox-escrow');

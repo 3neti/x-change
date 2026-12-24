@@ -2535,3 +2535,55 @@ it('fences concurrent payout spending while the sandbox allocation commits', fun
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(0);
     Http::assertNothingSent();
 });
+
+it('reserves and authorizes a commissioned sandbox Issue click exactly once', function (): void {
+    Http::preventStrayRequests();
+    Queue::fake();
+    [$owner, $assignment] = setupReserveHoldFixture(4450, '113-001-00006-8', '113-001-00001-9');
+    $link = (string) $assignment->provider_account_link_id;
+    FundingDestinationPreference::query()->create([
+        'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
+        'mode' => 'dedicated', 'provider_account_link_id' => $link,
+    ]);
+    $credential = str_repeat('b', 64);
+    $headers = ['Authorization' => 'Bearer '.$credential, 'X-Sandbox-Owner' => '17', 'X-Escrow-Allocation' => str_repeat('a', 64)];
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true, 'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false, 'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'x-change.reserve_transfer.manual_return_account_links' => [$link],
+        'x-change.reserve_transfer.immediate_submission' => ['enabled' => true, 'owner_id' => (string) $owner->id,
+            'account_link_id' => $link, 'source_account' => '113-001-00006-8', 'destination_account' => '113-001-00001-9'],
+        'x-change.reserve_transfer.sandbox_peer' => ['identity' => 'fixture', 'credential_digest' => hash('sha256', $credential),
+            'auto_account_link_id' => $link],
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Escrow',
+    ]);
+    $url = 'https://payout-escrow.test'.route('x-change.api.sandbox-escrow.automatic', ['operation' => 'issue'], false);
+    $terms = ['order' => '00d76ab4-ee03-4060-a951-942e05b7aa2c', 'principal_minor' => 3500, 'fee_minor' => 950];
+    $this->postJson($url, $terms, $headers)->assertNotFound();
+    config()->set('x-change.reserve_transfer.sandbox_peer.auto_actor_id', '17');
+    $this->postJson($url, $terms, [...$headers, 'X-Sandbox-Owner' => '18'])->assertNotFound();
+    $this->postJson($url, $terms, [...$headers, 'Authorization' => 'Bearer invalid'])->assertNotFound();
+    app()->singleton('emi.account-transfer.two-ledger.netbank', fn () => Mockery::mock(AccountTransferProvider::class));
+    $estimate = Mockery::mock(EstimatePayCodeCost::class);
+    $estimate->shouldReceive('handle')->andReturn(new PricingEstimateData(currency: 'PHP', total: 9.5, customer_charge_minor: 950));
+    app()->instance(EstimatePayCodeCost::class, $estimate);
+
+    $this->postJson(str_replace('/issue', '/quote', $url), ['principal_minor' => 3500], $headers)
+        ->assertOk()->assertExactJson(['principal_minor' => 3500, 'fee_minor' => 950]);
+    $this->postJson($url, [...$terms, 'fee_minor' => 0], $headers)->assertUnprocessable();
+    $this->postJson($url, [...$terms, 'principal_minor' => 3501], $headers)->assertUnprocessable();
+    expect(ReserveTransfer::query()->count())->toBe(0);
+    $balance = fn () => app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP');
+    expect($balance())->toBe(4450);
+
+    $reference = $this->postJson($url, $terms, $headers)->assertOk()->json('reference');
+    $this->postJson($url, $terms, $headers)->assertOk()->assertJsonPath('reference', $reference);
+    $this->postJson($url, [...$terms, 'principal_minor' => 2500], $headers)->assertConflict();
+    $reserve = ReserveTransfer::query()->sole();
+    expect($reserve->reference)->toBe($reference)->and($reserve->status)->toBe(AllocateSandboxEscrow::SUBMISSION_READY)
+        ->and($reserve->fee_minor)->toBe(950)->and($reserve->amount_minor)->toBe(3500)
+        ->and($reserve->sandbox_allocation['operator_type'])->toBe('sandbox_actor')
+        ->and($reserve->sandbox_allocation['operator_id'])->toBe('peer:fixture:owner:17')
+        ->and($reserve->submitted_at)->toBeNull()->and($balance())->toBe(0);
+    Http::assertNothingSent();
+});

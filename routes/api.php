@@ -16,11 +16,15 @@ use LBHurtado\XChange\Http\Controllers\Redemption\PreparePayCodeRedemptionFlowCo
 use LBHurtado\XChange\Http\Controllers\Redemption\RedeemPayCodeController;
 use LBHurtado\XChange\Http\Controllers\Redemption\SubmitPayCodeClaimController;
 use LBHurtado\XChange\Http\Controllers\SandboxEscrowController;
+use LBHurtado\XChange\Http\Controllers\SandboxEscrowIssueController;
 
 $prefix = trim((string) config('x-change.routes.api_prefix', 'api/x'), '/');
 $version = trim((string) config('x-change.routes.api_version', 'v1'), '/');
 
 Route::prefix($prefix.'/'.$version)->group(function (): void {
+    Route::post('sandbox-escrow/automatic/{operation}', SandboxEscrowIssueController::class)
+        ->whereIn('operation', ['quote', 'issue'])->middleware('throttle:30,1,sandbox-escrow:')
+        ->name('x-change.api.sandbox-escrow.automatic');
     Route::post('sandbox-escrow/{reference}/{operation}', SandboxEscrowController::class)
         ->where('reference', 'rsv-[a-f0-9]{32}')->whereIn('operation', ['claim', 'submit', 'status', 'check-escrow'])
         ->middleware('throttle:30,1,sandbox-escrow:')

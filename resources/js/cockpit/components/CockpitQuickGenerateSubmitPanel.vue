@@ -4,6 +4,7 @@ import { balanceVisibilityKey } from "../balanceVisibility";
 import CockpitIssuanceDiagnosticController from '@/actions/LBHurtado/XChange/Http/Controllers/Web/Cockpit/CockpitIssuanceDiagnosticController';
 import { issuanceFailure, riderUrlError, urlEvidence, type IssuanceFieldError, type RiderUrlPolicy } from '../issuanceErrors';
 import type { PayCodeStampPreviewState } from "../payCodeStampPreview";
+import CockpitAutomaticEscrowIssue from './CockpitAutomaticEscrowIssue.vue';
 import CockpitStampDesigner from './CockpitStampDesigner.vue';
 import CockpitDocumentEditor from './CockpitDocumentEditor.vue';
 import CockpitRiderEditor from './CockpitRiderEditor.vue';
@@ -160,6 +161,7 @@ const props = withDefaults(
     instructionCapabilities?: CockpitInstructionCapabilityReadinessMap;
     settlementRailCapabilities?: CockpitSettlementRailCapabilities;
     activeOnDemandFundingOrder?: CockpitOnDemandIssuanceFundingProjection | null;
+    automaticEscrowUrl?: string | null;
     sandboxEscrowUrl?: string | null;
     reserveIssuanceIndexUrl?: string | null;
     onDemandIssuancePolicy?: {
@@ -7207,7 +7209,8 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
     data-testid="cockpit-quick-generate-submit-panel"
     @submit.prevent="submit"
   >
-    <div v-if="sandboxEscrowUrl" class="space-y-2">
+    <CockpitAutomaticEscrowIssue v-if="automaticEscrowUrl" :url="automaticEscrowUrl" :csrf="csrfHeader" :progress="reserveProgress.issuance.value" @track="reserveProgress.track" />
+    <div v-else-if="sandboxEscrowUrl" class="space-y-2">
       <button
         type="button"
         class="rounded-md border px-3 py-2 text-sm"
