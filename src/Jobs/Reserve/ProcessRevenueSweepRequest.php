@@ -26,6 +26,12 @@ final class ProcessRevenueSweepRequest implements ShouldBeUnique, ShouldQueue
         return 'revenue-sweep:'.$this->requestId;
     }
 
+    /** @return list<string> */
+    public function tags(): array
+    {
+        return ['package:x-change', 'lane:issuance', 'job:ProcessRevenueSweepRequest'];
+    }
+
     public function handle(AutomaticRevenueSweep $sweeps): void
     {
         $sweeps->process($this->requestId);
