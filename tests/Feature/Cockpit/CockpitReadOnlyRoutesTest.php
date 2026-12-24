@@ -1736,3 +1736,21 @@ it('binds automatic escrow to the signed-in sandbox owner and returns local prog
     $this->getJson($result['status_url'])->assertOk()->assertJsonPath('reference', $reference);
     expect(array_unique($capabilities))->toHaveCount(1)->and(json_encode($result))->not->toContain($capabilities[0], $credential);
 });
+
+it('preserves the peer issuance terms conflict without forwarding peer details or checking status', function (): void {
+    Http::preventStrayRequests();
+    $actor = actingAsTestUser();
+    config()->set('x-change.reserve_transfer.sandbox_client', [
+        'owner_id' => (string) $actor->id, 'automatic' => true,
+        'endpoint' => 'https://peer.test/escrow', 'credential' => str_repeat('a', 64),
+    ]);
+    Http::fake(['https://peer.test/escrow/automatic/issue' => Http::response(['message' => 'Private peer detail'], 409)]);
+
+    $this->postJson(route('x-change.cockpit.quick-generate.automatic-escrow', ['operation' => 'issue']), [
+        'order' => '00d76ab4-ee03-4060-a951-942e05b7aa2c', 'principal_minor' => 3500, 'fee_minor' => 950,
+    ])->assertConflict()->assertExactJson([
+        'code' => 'order_terms_conflict',
+        'message' => 'This order already has different terms. Contact support with the order reference before issuing again.',
+    ]);
+    Http::assertSentCount(1);
+});

@@ -34,6 +34,12 @@ final class CockpitAutomaticEscrowController
             ]);
         if ($operation === 'quote' || $operation === 'issue') {
             $reply = $http->post($endpoint.'/automatic/'.$operation, $request->only(['order', 'principal_minor', 'fee_minor']));
+            if ($operation === 'issue' && $reply->status() === 409) {
+                return response()->json([
+                    'code' => 'order_terms_conflict',
+                    'message' => 'This order already has different terms. Contact support with the order reference before issuing again.',
+                ], 409);
+            }
             if ($reply->status() === 422) {
                 $message = $reply->json('message');
 

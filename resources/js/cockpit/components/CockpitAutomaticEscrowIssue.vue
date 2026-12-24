@@ -65,6 +65,13 @@ async function issue() {
       method: 'POST', headers: { ...props.csrf(), Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ order: current.order, principal_minor: current.principal_minor, fee_minor: current.fee_minor }),
     });
+    if (!current.reference && response.status === 409) {
+      const conflict = await response.json();
+      if (conflict.code === 'order_terms_conflict') {
+        message.value = `${conflict.message} Order reference: ${current.order}`;
+        return;
+      }
+    }
     if (!current.reference && response.status === 422) {
       const reason = (await response.json()).message;
       save(null);

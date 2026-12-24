@@ -32,3 +32,25 @@ it('quotes the total before issue and reuses the same order after losing the res
   expect(second.emitted('track')).toHaveLength(1);
   second.unmount();
 });
+
+it.each([
+  ['order_terms_conflict', 'This order already has different terms. Contact support with the order reference before issuing again.'],
+  ['status_unavailable', 'Issuance could not be confirmed. Check this same request again.'],
+])('distinguishes %s on HTTP 409 and retains the original order', async (code, expected) => {
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ principal_minor: 3500, fee_minor: 950 }))
+    .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ code, message: 'This order already has different terms. Contact support with the order reference before issuing again.' }) });
+  vi.stubGlobal('fetch', fetch);
+  const wrapper = mount(AutomaticEscrow, { props });
+  await wrapper.get('input').setValue('35');
+  await wrapper.get('button').trigger('click');
+  await flushPromises();
+  await wrapper.get('button').trigger('click');
+  await flushPromises();
+  const order = JSON.parse(fetch.mock.calls[1][1].body).order;
+  expect(wrapper.get('[role="alert"]').text()).toContain(expected);
+  if (code === 'order_terms_conflict') expect(wrapper.get('[role="alert"]').text()).toContain(order);
+  expect(JSON.parse(sessionStorage.getItem('quick-generate:automatic-escrow:' + props.url)!).order).toBe(order);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(wrapper.emitted('track')).toBeUndefined();
+  wrapper.unmount();
+});
