@@ -43,6 +43,13 @@ final class CommercialSale extends Model
         return $this->hasMany(CommercialAllocation::class)->orderBy('sequence');
     }
 
+    public function sweepableRevenueAllocations(string $position): HasMany
+    {
+        return $this->allocations()->where('destination_position_reference', $position)
+            ->where('category', 'product_revenue')->where('status', 'posted')
+            ->where('amount_minor', '>', 0)->whereDoesntHave('disposition');
+    }
+
     public function billableEvents(): HasMany
     {
         return $this->hasMany(CommercialBillableEvent::class)->orderBy('id');

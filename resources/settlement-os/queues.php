@@ -34,6 +34,7 @@ use LBHurtado\XChange\Jobs\Redemption\DispatchVoucherRedemptionFeedbackJob;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveReturnJob;
 use LBHurtado\XChange\Jobs\Reserve\PrepareReserveReturnJob;
+use LBHurtado\XChange\Jobs\Reserve\ProcessRevenueSweepRequest;
 use LBHurtado\XChange\Jobs\SubmitValueFlowPayout;
 
 return [
@@ -216,6 +217,9 @@ return [
                     'configuration_key' => 'x-change.issuance_funding.on_demand.queue',
                 ],
                 PrepareReserveReturnJob::class => [
+                    'configuration_key' => 'x-change.reserve_transfer.queue',
+                ],
+                ProcessRevenueSweepRequest::class => [
                     'configuration_key' => 'x-change.reserve_transfer.queue',
                 ],
             ],

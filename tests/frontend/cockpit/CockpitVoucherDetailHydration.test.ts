@@ -157,6 +157,18 @@ describe("Cockpit Voucher Detail hydration", () => {
     expect(wrapper.get('[data-testid="pay-code-overview-pos-reference"]').text()).toContain("Snacks");
   });
 
+  it("shows the sweep amount and references only when a summary is supplied", async () => {
+    const wrapper = mount(VoucherDetailRouteAdapter, { props: { read_model: readModel } });
+    expect(wrapper.text()).not.toContain("Revenue sweep");
+    await wrapper.setProps({ revenue_sweep: {
+      amount_minor: 1950, status: "checking", reason: "awaiting_settlement",
+      reference: "sweep-fixture", provider_transaction_id: "90000950",
+    } });
+    expect(wrapper.text()).toContain("₱19.50");
+    expect(wrapper.text()).toContain("awaiting settlement");
+    expect(wrapper.text()).toContain("90000950");
+  });
+
   it("prefers canonical consumer status on collectible detail", async () => {
     const wrapper = mount(VoucherDetail, {
       props: {

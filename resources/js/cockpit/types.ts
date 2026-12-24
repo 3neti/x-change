@@ -2345,6 +2345,13 @@ export type CockpitPageAuthorization = {
 };
 
 export type CockpitVoucherDetailPageProps = CockpitHeaderPageProps & {
+  revenue_sweep?: {
+    amount_minor: number;
+    status: string;
+    reason: string | null;
+    reference: string | null;
+    provider_transaction_id: string | null;
+  } | null;
   context?: {
     code?: string | null;
   };

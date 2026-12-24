@@ -25,14 +25,14 @@ final readonly class SweepProductRevenue
 {
     public function __construct(private TreasuryRevenueSweepContract $positions, private TreasuryInventoryOperationContract $inventories) {}
 
-    public function prepare(CommercialSale $sale): RevenueSweep
+    public function prepare(CommercialSale $sale, ?array $route = null, ?int $expectedAmountMinor = null): RevenueSweep
     {
-        return DB::transaction(function () use ($sale): RevenueSweep {
+        return DB::transaction(function () use ($sale, $route, $expectedAmountMinor): RevenueSweep {
             $sale = CommercialSale::query()->lockForUpdate()->findOrFail($sale->getKey());
             if ($existing = RevenueSweep::where('commercial_sale_id', $sale->id)->first()) {
                 return $existing;
             }
-            $route = config('x-change.commercial.revenue_sweep.route');
+            $route ??= config('x-change.commercial.revenue_sweep.route');
             if (! is_array($route) || $sale->status !== 'posted' || $sale->currency !== 'PHP') {
                 throw new RuntimeException('A commissioned route and posted PHP sale are required.');
             }
@@ -47,7 +47,10 @@ final readonly class SweepProductRevenue
                 throw new RuntimeException('Incompatible revenue sweep positions.');
             }
             $amount = 0;
-            foreach ($sale->allocations()->where('destination_position_reference', $source->position_reference)->get() as $line) {
+            $allocations = $expectedAmountMinor === null
+                ? $sale->allocations()->where('destination_position_reference', $source->position_reference)
+                : $sale->sweepableRevenueAllocations($source->position_reference);
+            foreach ($allocations->get() as $line) {
                 $op = TreasuryPositionOperation::where('operation_reference', $line->treasury_operation_reference)->sole();
                 if ($line->status !== 'posted' || $line->disposition()->exists() || $line->currency !== $source->currency
                     || $op->status !== 'committed' || $op->operation_type !== TreasuryPositionOperationType::Allocation
@@ -57,12 +60,15 @@ final readonly class SweepProductRevenue
                 }
                 $amount += $line->amount_minor;
             }
+            if ($expectedAmountMinor !== null && $amount !== $expectedAmountMinor) {
+                throw new RuntimeException('Allocated revenue differs from the commissioned amount.');
+            }
             $reference = (string) Str::uuid();
             $request = new AccountTransferRequestData($source->provider, $reference, $reference, $route['source_account'], $route['customer'],
                 $route['destination_account'], $amount, $sale->currency, $route['source_name'], $route['destination_name'], $route['bank_code']);
             $terms = ['request' => $request->toArray(), 'source' => $source->position_reference, 'held' => $route['held_position'],
                 'destination' => $dest->position_reference, 'source_inventory' => $source->settlementResource->inventories()->sole()->inventory_reference,
-                'destination_inventory' => $dest->settlementResource->inventories()->sole()->inventory_reference, 'fee_policy' => 'separately_invoiced'];
+                'destination_inventory' => $dest->settlementResource->inventories()->sole()->inventory_reference, 'fee_policy' => 'separately_invoiced', 'automatic' => $expectedAmountMinor !== null];
             $sweep = RevenueSweep::create(['commercial_sale_id' => $sale->id, 'reference' => $reference, 'terms' => $terms, 'status' => 'held']);
             $this->positions->holdRevenueSweep($this->movement($sweep, 'hold', $terms['source'], $terms['held']));
 
@@ -77,11 +83,17 @@ final readonly class SweepProductRevenue
             return $sweep;
         }
         $request = AccountTransferRequestData::from($sweep->terms['request']);
+        if (($sweep->terms['automatic'] ?? false) && $provider !== app('emi.account-transfer.two-ledger.netbank')) {
+            throw new RuntimeException('Automatic sweeps require verification against both bank ledgers.');
+        }
         if ($provider->providerCode() !== $request->provider || DB::transactionLevel() > 0) {
             throw new RuntimeException('Sweep submission requires the commissioned provider outside a database transaction.');
         }
         if ($sweep->provider_transaction_id === null) {
-            RevenueSweep::whereKey($sweep->id)->where('status', 'held')->update(['status' => 'submitting']);
+            $claimed = RevenueSweep::whereKey($sweep->id)->where('status', 'held')->update(['status' => 'submitting']);
+            if (! $claimed && (($sweep->terms['automatic'] ?? false) || $sweep->status !== 'submitting')) {
+                return $sweep->refresh();
+            }
             $result = $provider->submit($request);
             if (blank($result->providerTransactionId)) {
                 if ($result->status === AccountTransferStatus::Rejected) {

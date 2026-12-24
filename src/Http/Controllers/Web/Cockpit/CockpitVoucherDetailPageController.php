@@ -9,7 +9,9 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Inertia\Inertia;
 use Inertia\Response;
+use LBHurtado\XChange\Contracts\CockpitTreasuryAccessContract;
 use LBHurtado\XChange\Contracts\VoucherAccessContract;
+use LBHurtado\XChange\Models\RevenueSweepRequest;
 use LBHurtado\XChange\Models\StoredValueHolderBinding;
 use LBHurtado\XChange\Services\Cockpit\CockpitPayCodeDetailAccess;
 use LBHurtado\XChange\Services\Cockpit\PayCodeTerminalControlReadModel;
@@ -47,6 +49,9 @@ class CockpitVoucherDetailPageController extends Controller
         );
 
         if ($voucher !== null) {
+            if (app(CockpitTreasuryAccessContract::class)->canViewTreasuryControls($request->user())) {
+                $props['revenue_sweep'] = RevenueSweepRequest::forVoucher($voucher->getKey());
+            }
             $props['terminal_control'] = $this->terminalControls->forVoucher(
                 $voucher,
                 $request->user(),

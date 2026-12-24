@@ -321,6 +321,23 @@ function setParam(
         </dl>
       </section>
 
+      <section v-if="props.revenue_sweep" class="rounded-lg border p-4 text-sm">
+        <h2 class="font-semibold">Revenue sweep</h2>
+        <p>
+          ₱{{ (props.revenue_sweep.amount_minor / 100).toFixed(2) }} ·
+          {{ props.revenue_sweep.status.replaceAll("_", " ") }}
+        </p>
+        <p v-if="props.revenue_sweep.reason">
+          {{ props.revenue_sweep.reason.replaceAll("_", " ") }}
+        </p>
+        <p v-if="props.revenue_sweep.reference">
+          Sweep {{ props.revenue_sweep.reference }}
+        </p>
+        <p v-if="props.revenue_sweep.provider_transaction_id">
+          Bank transaction {{ props.revenue_sweep.provider_transaction_id }}
+        </p>
+      </section>
+
       <CockpitPayCodeRecordWorkspace
         :code="code"
         :status="status"
