@@ -17,10 +17,12 @@ use LBHurtado\XChange\Data\Funding\CreateFundingRequestData;
 use LBHurtado\XChange\Enums\FundingRequestStatus;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Enums\FundingTransferWindow;
+use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Events\FundingProjectionChanged;
 use LBHurtado\XChange\Events\FundingRequestChanged;
 use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
 use LBHurtado\XChange\Models\FundingRequestTransferMatch;
+use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
 use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
@@ -538,15 +540,19 @@ it('uses the configured automatic credit freshness limit', function () {
     $this->travelBack();
 });
 
-it('recovers one exact late NetBank transfer through independent approval and credits it once', function () {
+it('recovers one exact late NetBank transfer with one authorized Treasury operator', function () {
     $this->travelTo(new DateTimeImmutable('2026-12-25T14:23:48+08:00'));
     enableNetbankTreasuryForTests();
     config()->set('x-change.funding.requests.bank_transfer.reserved_amounts.enabled', true);
     $requester = actingAsTestUser(0);
-    $maker = User::query()->create(['name' => 'Maker', 'email' => 'late-maker@example.test', 'password' => 'password']);
-    $checker = User::query()->create(['name' => 'Checker', 'email' => 'late-checker@example.test', 'password' => 'password']);
-    config()->set('x-change.funding.requests.maker_ids', [(string) $maker->getKey()]);
-    config()->set('x-change.funding.requests.checker_ids', [(string) $maker->getKey(), (string) $checker->getKey()]);
+    $operator = User::query()->create(['name' => 'Treasury Operator', 'email' => 'late-operator@example.test', 'password' => 'password']);
+    TreasuryOperatorAuthorization::query()->create([
+        'operator_type' => $operator->getMorphClass(),
+        'operator_id' => $operator->getKey(),
+        'capability' => TreasuryOperatorCapability::ExecuteReconciliation->value,
+        'authorization_reference' => 'late-transfer-fixture-operator',
+        'valid_from' => now()->subMinute(),
+    ]);
     $request = app(CreateFundingRequest::class)->handle(new CreateFundingRequestData(
         accountReference: 'wallet:'.$requester->wallet->uuid,
         requesterType: $requester::class,
@@ -584,7 +590,7 @@ it('recovers one exact late NetBank transfer through independent approval and cr
         'request' => $request->reference,
         'transaction' => '123456789',
         '--bank-time' => $bankTime->format(DATE_ATOM),
-        '--operator' => (string) $maker->getKey(),
+        '--operator' => (string) $operator->getKey(),
         '--reason' => 'Original receipt and account history reviewed.',
     ];
     $command = 'x-change:funding:recover-late-netbank-transfer';
@@ -592,23 +598,12 @@ it('recovers one exact late NetBank transfer through independent approval and cr
     $this->artisan($command, [...$arguments, '--operator' => (string) $requester->getKey(), '--commit' => true])->assertFailed();
     $this->artisan($command, $arguments)->expectsOutputToContain('preview_ready')->assertSuccessful();
     expect(ProviderFundingObservation::query()->count())->toBe(0);
-    $this->artisan($command, [...$arguments, '--commit' => true])->expectsOutputToContain('approval_required')->assertSuccessful();
-    $this->artisan($command, [...$arguments, '--commit' => true])->expectsOutputToContain('already_matched')->assertSuccessful();
-
-    expect($request->refresh()->status)->toBe(FundingRequestStatus::AwaitingApproval)
-        ->and($request->reviewed_by_id)->toBe((string) $maker->getKey())
-        ->and($request->events()->where('event_type', 'late_provider_transfer_matched_for_approval')->count())->toBe(1)
-        ->and(VoucherCollection::query()->count())->toBe(0);
-
-    $approve = app(ApproveFundingRequestAndIssueCode::class);
-    expect(fn () => $approve->approve($request, $maker::class, (string) $maker->getKey()))->toThrow(RuntimeException::class);
-    $approve->approve($request, $checker::class, (string) $checker->getKey());
-
-    $pay = app(PayApprovedFundingRequest::class);
-    $first = $pay->handle($request->voucher->refresh());
-    expect($pay->handle($request->voucher->refresh())->is($first))->toBeTrue()
-        ->and(VoucherCollection::query()->where('provider_transaction_id', '123456789')->count())->toBe(1)
-        ->and($request->refresh()->status)->toBe(FundingRequestStatus::Completed)
-        ->and((int) treasuryClientFundsLedger($requester)->balance)->toBe($amount);
+    $this->artisan($command, [...$arguments, '--commit' => true])->expectsOutputToContain('credited')->assertSuccessful();
     $this->artisan($command, [...$arguments, '--commit' => true])->expectsOutputToContain('already_credited')->assertSuccessful();
+
+    expect($request->refresh()->status)->toBe(FundingRequestStatus::Completed)
+        ->and($request->reviewed_by_id)->toBe((string) $operator->getKey())
+        ->and($request->events()->where('event_type', 'late_provider_transfer_verified')->count())->toBe(1)
+        ->and(VoucherCollection::query()->where('provider_transaction_id', '123456789')->count())->toBe(1)
+        ->and((int) treasuryClientFundsLedger($requester)->balance)->toBe($amount);
 });

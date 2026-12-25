@@ -16,11 +16,11 @@ final class RecoverLateNetbankTransferCommand extends Command
         {request : Original funding request reference}
         {transaction : NetBank transaction ID}
         {--bank-time= : Exact NetBank transaction timestamp in ISO 8601 with offset}
-        {--operator= : Configured funding maker operator ID}
+        {--operator= : Authorized Treasury reconciliation operator ID}
         {--reason= : Audit reason for attributing the transfer to this request}
-        {--commit : Stage the verified match for independent approval}';
+        {--commit : Credit the verified transfer to the original funding request}';
 
-    protected $description = 'Verify one late NetBank transfer and stage it for independent funding approval';
+    protected $description = 'Verify and credit one late NetBank transfer with an operator audit record';
 
     public function handle(CheckFundingRequestTransfer $reconciliation): int
     {

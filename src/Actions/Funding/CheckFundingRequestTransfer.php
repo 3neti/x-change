@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Actions\Funding;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +24,7 @@ use LBHurtado\XChange\Enums\FundingRequestStatus;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Enums\FundingTransferAmountReservationStatus;
 use LBHurtado\XChange\Enums\FundingTransferWindow;
+use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingRequestTransferMatch;
 use LBHurtado\XChange\Models\FundingTransferAmountReservation;
@@ -29,10 +32,10 @@ use LBHurtado\XChange\Models\VoucherCollection;
 use LBHurtado\XChange\Services\Funding\FundingInstructionFailureDetails;
 use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
-use LBHurtado\XChange\Services\Funding\FundingRequestOperatorDirectory;
 use LBHurtado\XChange\Services\Funding\FundingRequestWorkflowPublisher;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
+use LBHurtado\XChange\Services\Treasury\TreasuryOperatorAuthority;
 use RuntimeException;
 use Throwable;
 
@@ -45,7 +48,7 @@ final readonly class CheckFundingRequestTransfer
         private CompleteVoucherCollection $completeCollection,
         private FundingRequestWorkflowPublisher $workflow,
         private FundingProviderDiagnosticJournal $diagnosticJournal,
-        private FundingRequestOperatorDirectory $operators,
+        private TreasuryOperatorAuthority $operatorAuthority,
     ) {}
 
     public function handle(FundingRequest $fundingRequest, bool $acquireProviderBudget = false): FundingTransferCheckResultData
@@ -89,7 +92,15 @@ final readonly class CheckFundingRequestTransfer
 
         return $this->withRequestLock($fundingRequest, function () use ($fundingRequest, $transactionId, $bankTime, $operatorId, $reason, $commit) {
             $request = $fundingRequest->fresh(['transferMatch.providerFundingObservation', 'transferAmountReservation']);
-            $maker = $this->operators->resolve($this->operators->makersFor($request), $operatorId, 'maker');
+            $operatorClass = config('x-change.onboarding.issuer_model') ?: config('auth.providers.users.model');
+            $operator = is_string($operatorClass) && is_subclass_of($operatorClass, Model::class)
+                ? $operatorClass::query()->find($operatorId)
+                : null;
+            if (! $operator instanceof Model || ! $operator instanceof Authenticatable
+                || ! $this->operatorAuthority->allows($operator, TreasuryOperatorCapability::ExecuteReconciliation)
+            ) {
+                throw new RuntimeException('A Treasury operator authorized to execute reconciliations is required.');
+            }
             $reservation = $request->transferAmountReservation;
 
             if ($request->funding_type !== FundingRequestType::BankTransfer || $reservation?->provider_code !== 'netbank') {
@@ -160,7 +171,7 @@ final readonly class CheckFundingRequestTransfer
             }
 
             try {
-                return DB::transaction(function () use ($request, $reservation, $evidence, $transactionId, $bankTime, $deadline, $skew, $maker, $reason, $commit) {
+                return DB::transaction(function () use ($request, $reservation, $evidence, $transactionId, $bankTime, $deadline, $skew, $operator, $reason, $commit) {
                     $locked = FundingRequest::query()->lockForUpdate()->findOrFail($request->getKey());
                     if ($locked->version !== $request->version) {
                         throw new RuntimeException('The Funding Request changed during verification. Reload it before retrying.');
@@ -186,7 +197,7 @@ final readonly class CheckFundingRequestTransfer
                     if (! $commit) {
                         return new FundingTransferCheckResultData(
                             status: 'preview_ready',
-                            message: 'Exact settled late transfer verified. Commit stages it for independent checker approval.',
+                            message: 'Exact settled late transfer verified. Commit credits this original request once.',
                             credited: false,
                             providerTransactionId: $transactionId,
                         );
@@ -210,16 +221,15 @@ final readonly class CheckFundingRequestTransfer
                         throw new RuntimeException('The provider transfer could not be reserved exclusively for this request.');
                     }
 
-                    return $this->stageForApproval(
+                    return $this->creditAutomatically(
                         $locked,
                         $match,
                         $observation,
                         'netbank',
                         $reservation->connection_reference,
-                        max(1, (int) config('x-change.funding.requests.bank_transfer.automatic_credit_window_minutes', 10)),
                         [
-                            'operator_type' => $maker::class,
-                            'operator_id' => (string) $maker->getKey(),
+                            'operator_type' => $operator->getMorphClass(),
+                            'operator_id' => (string) $operator->getKey(),
                             'reason' => trim($reason),
                             'bank_time' => $bankTime->toIso8601String(),
                             'original_match_deadline' => $deadline->toIso8601String(),
@@ -589,7 +599,6 @@ final readonly class CheckFundingRequestTransfer
         string $provider,
         string $connectionReference,
         int $automaticCreditWindowMinutes,
-        ?array $lateRecovery = null,
     ): FundingTransferCheckResultData {
         $prepared = DB::transaction(function () use (
             $request,
@@ -598,7 +607,6 @@ final readonly class CheckFundingRequestTransfer
             $provider,
             $connectionReference,
             $automaticCreditWindowMinutes,
-            $lateRecovery,
         ): FundingRequest {
             $locked = FundingRequest::query()
                 ->with(['voucher', 'transferAmountReservation'])
@@ -618,8 +626,8 @@ final readonly class CheckFundingRequestTransfer
                     ?->expected_amount_minor ?? $locked->requested_value_minor,
                 'connection_reference' => $connectionReference,
                 'evidence_reference' => $provider.':'.$observation->provider_transaction_id,
-                'reviewed_by_type' => $lateRecovery['operator_type'] ?? 'system',
-                'reviewed_by_id' => $lateRecovery['operator_id'] ?? 'provider-verification',
+                'reviewed_by_type' => 'system',
+                'reviewed_by_id' => 'provider-verification',
                 'reviewed_at' => now(),
                 'metadata' => $metadata,
                 'version' => $locked->version + 1,
@@ -633,7 +641,7 @@ final readonly class CheckFundingRequestTransfer
             $this->markReservationMatched($locked->transferAmountReservation);
             $this->recordCheckEvent(
                 $locked,
-                $lateRecovery === null ? 'provider_transfer_matched_for_approval' : 'late_provider_transfer_matched_for_approval',
+                'provider_transfer_matched_for_approval',
                 [
                     'provider' => $provider,
                     'connection_reference' => $connectionReference,
@@ -646,7 +654,6 @@ final readonly class CheckFundingRequestTransfer
                         ->transferAmountReservation?->expected_amount_minor
                         ?? $locked->requested_value_minor,
                     'balance_changed' => false,
-                    ...($lateRecovery === null ? [] : ['late_transfer_recovery' => $lateRecovery]),
                 ],
                 $from,
                 FundingRequestStatus::AwaitingApproval,
@@ -681,6 +688,7 @@ final readonly class CheckFundingRequestTransfer
         ProviderFundingObservation $observation,
         string $provider,
         string $connectionReference,
+        ?array $lateRecovery = null,
     ): FundingTransferCheckResultData {
         $prepared = DB::transaction(function () use (
             $request,
@@ -688,6 +696,7 @@ final readonly class CheckFundingRequestTransfer
             $observation,
             $provider,
             $connectionReference,
+            $lateRecovery,
         ): FundingRequest {
             $locked = FundingRequest::query()
                 ->with(['voucher', 'transferAmountReservation'])
@@ -699,6 +708,11 @@ final readonly class CheckFundingRequestTransfer
                 'approved_value_minor' => $locked->transferAmountReservation
                     ?->expected_amount_minor ?? $locked->requested_value_minor,
                 'connection_reference' => $connectionReference,
+                ...($lateRecovery === null ? [] : [
+                    'reviewed_by_type' => $lateRecovery['operator_type'],
+                    'reviewed_by_id' => $lateRecovery['operator_id'],
+                    'evidence_reference' => $provider.':'.$observation->provider_transaction_id,
+                ]),
                 'reviewed_at' => now(),
                 'approved_at' => now(),
                 'version' => $locked->version + 1,
@@ -709,13 +723,14 @@ final readonly class CheckFundingRequestTransfer
             $this->markReservationMatched($locked->transferAmountReservation);
             $this->recordCheckEvent(
                 $locked,
-                'provider_transfer_verified',
+                $lateRecovery === null ? 'provider_transfer_verified' : 'late_provider_transfer_verified',
                 [
                     'provider' => $provider,
                     'connection_reference' => $connectionReference,
                     'provider_funding_observation_id' => $observation->getKey(),
                     'transfer_match_id' => $match->getKey(),
-                    'automatic_credit_eligible' => true,
+                    'automatic_credit_eligible' => $lateRecovery === null,
+                    ...($lateRecovery === null ? [] : ['late_transfer_recovery' => $lateRecovery]),
                     'requested_amount_minor' => $locked->requested_value_minor,
                     'matching_adjustment_minor' => $locked
                         ->transferAmountReservation?->matching_adjustment_minor,
