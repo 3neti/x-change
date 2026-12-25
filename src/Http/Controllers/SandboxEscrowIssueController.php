@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
+use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\ProviderAccountLink;
 use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 
@@ -53,6 +54,7 @@ final class SandboxEscrowIssueController
                 if (! isset($reserve->sandbox_allocation['submission_authorized_at'])) {
                     $allocations->claim($reserve->reference, $peer['identity'], $capability);
                     $allocations->authorizeSubmission($reserve->reference, $peer['identity'], $capability);
+                    DB::afterCommit(static fn () => AdvanceReserveIssuanceJob::dispatch($reserve->getKey()));
                 }
 
                 return $reserve->reference;
