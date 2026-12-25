@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "records",
+    "omissions"
+  ],
+  "properties": {
+    "schema": {
+      "const": "x-change.instance-keepsake.stamp-artifacts.v1"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "voucher",
+          "archive_path",
+          "sha256"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "voucher": {
+            "type": "string",
+            "pattern": "^pay-code-[0-9]{6}$"
+          },
+          "archive_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "omissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reference",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "type": "string",
+            "pattern": "^pay-code-[0-9]{6}$"
+          },
+          "reason": {
+            "const": "stamp-artifacts_unavailable"
+          }
+        }
+      }
+    }
+  }
+}

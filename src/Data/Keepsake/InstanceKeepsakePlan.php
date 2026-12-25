@@ -21,7 +21,19 @@ final readonly class InstanceKeepsakePlan
     /** @return array<string, mixed> */
     public function summary(): array
     {
+        $history = [];
+        $bytes = $this->artifactBytes;
+        foreach ($this->contributions as $section) {
+            foreach ([...$section->snapshotFiles, ...$section->blueprintFiles] as $contents) {
+                $bytes += strlen($contents);
+            }
+            if (in_array($section->key, ['redemptions', 'rider-content', 'stamp-artifacts'], true)) {
+                $history[$section->key] = $section->summary;
+            }
+        }
+
         return [
+            ...($history === [] ? [] : ['history' => $history, 'estimated_payload_bytes' => $bytes]),
             'schema' => 'x-change.instance-keepsake-plan.v1',
             'status' => $this->omissionCount === 0 ? 'ready' : 'review_required',
             'plan_hash' => $this->hash,

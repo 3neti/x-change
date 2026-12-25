@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "records",
+    "omissions"
+  ],
+  "properties": {
+    "schema": {
+      "const": "x-change.instance-keepsake.rider-content.v1"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "voucher",
+          "archive_path",
+          "message",
+          "message_format",
+          "url",
+          "redirect_url",
+          "splash",
+          "splash_format",
+          "splash_timeout",
+          "design_id",
+          "design_version",
+          "stamp",
+          "splash_sha256",
+          "stamp_settings"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "voucher": {
+            "type": "string",
+            "pattern": "^pay-code-[0-9]{6}$"
+          },
+          "archive_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "splash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "splash_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "splash_timeout": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ]
+          },
+          "design_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "design_version": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ]
+          },
+          "stamp": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "splash_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "stamp_settings": {
+            "oneOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "omissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reference",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "type": "string",
+            "pattern": "^pay-code-[0-9]{6}$"
+          },
+          "reason": {
+            "const": "rider-content_unavailable"
+          }
+        }
+      }
+    }
+  }
+}

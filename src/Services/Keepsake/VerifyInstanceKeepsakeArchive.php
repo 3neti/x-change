@@ -64,20 +64,29 @@ final readonly class VerifyInstanceKeepsakeArchive
                     throw new InstanceKeepsakeException('integrity_mismatch', 'The keepsake manifest checksum does not match.');
                 }
 
+                $schemas = new InstanceKeepsakeSchemaValidator;
+                $schemas->validate('manifest.json', $manifest);
                 $decoded = json_decode($manifest, true, flags: JSON_THROW_ON_ERROR);
-                $entries = is_array($decoded['entries'] ?? null) ? $decoded['entries'] : [];
-
+                $entries = $decoded['entries'];
+                $names = ['manifest.json' => true, 'manifest.sha256' => true];
                 foreach ($entries as $entry) {
-                    $path = (string) ($entry['path'] ?? '');
-                    $this->assertSafePath($path);
-                    $contents = $zip->getFromName($path);
-
-                    if (! is_string($contents)
-                        || strlen($contents) !== (int) ($entry['size'] ?? -1)
-                        || ! hash_equals((string) ($entry['sha256'] ?? ''), hash('sha256', $contents))) {
-                        throw new InstanceKeepsakeException('integrity_mismatch', 'A keepsake entry failed checksum verification.');
+                    if (! is_string($entry['path'])) {
+                        throw new InstanceKeepsakeException('unsafe_archive_path', 'Invalid manifest path.');
                     }
+                    $this->assertSafePath($entry['path']);
+                    $names[$entry['path']] = true;
                 }
+                for ($index = 0; $index < $zip->numFiles; $index++) {
+                    $name = $zip->getNameIndex($index);
+                    if (! is_string($name) || ! isset($names[$name])) {
+                        throw new InstanceKeepsakeException('integrity_mismatch', 'Unexpected or duplicate ZIP entry.');
+                    }
+                    unset($names[$name]);
+                }
+                if ($names !== []) {
+                    throw new InstanceKeepsakeException('integrity_mismatch', 'Missing ZIP entry.');
+                }
+                (new InstanceKeepsakeRelationships($schemas))->validateEntries($decoded, $zip->getFromName(...));
 
                 if ($extractTo !== null) {
                     $this->extract($zip, $extractTo);

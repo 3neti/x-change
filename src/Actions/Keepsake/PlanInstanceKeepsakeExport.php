@@ -21,7 +21,7 @@ use LBHurtado\XChange\Services\Keepsake\KeepsakeUserModelResolver;
 
 final readonly class PlanInstanceKeepsakeExport
 {
-    private const ALLOWED_INCLUDES = ['accounts', 'pay-codes', 'claim-evidence', 'campaigns', 'continuity', 'blueprint'];
+    private const ALLOWED_INCLUDES = ['redemptions', 'rider-content', 'stamp-artifacts', 'accounts', 'pay-codes', 'claim-evidence', 'campaigns', 'continuity', 'blueprint'];
 
     public function __construct(
         private KeepsakeUserModelResolver $users,
@@ -41,6 +41,7 @@ final readonly class PlanInstanceKeepsakeExport
         bool $includeLocationData,
         bool $allowIncomplete,
         bool $materializeArtifacts,
+        bool $includeRedeemerContacts = false,
     ): InstanceKeepsakePlan {
         $includes = $this->normalizeIncludes($includes);
 
@@ -48,6 +49,12 @@ final readonly class PlanInstanceKeepsakeExport
             throw new InstanceKeepsakeException('scope_required', 'Specify --all-users or at least one --user value.');
         }
 
+        if ($includeRedeemerContacts && ! in_array('redemptions', $includes, true)) {
+            throw new InstanceKeepsakeException('invalid_scope', 'Redeemer contacts require redemptions.');
+        }
+        if (array_intersect($includes, ['redemptions', 'rider-content', 'stamp-artifacts']) && ! in_array('pay-codes', $includes, true)) {
+            throw new InstanceKeepsakeException('invalid_scope', 'Historical scopes require pay-codes.');
+        }
         $users = $this->loadUsers($allUsers, $userIdentifiers);
         $vouchers = $this->loadVouchers($users);
         $observedAt = $this->observationWatermark($users, $vouchers, $includes);
@@ -61,6 +68,7 @@ final readonly class PlanInstanceKeepsakeExport
             allowIncomplete: $allowIncomplete,
             materializeArtifacts: $materializeArtifacts,
             observedAt: $observedAt,
+            includeRedeemerContacts: $includeRedeemerContacts,
         );
 
         $contributions = [];
@@ -70,6 +78,9 @@ final readonly class PlanInstanceKeepsakeExport
         $omissionCount = 0;
 
         foreach ($this->contributors->contributors() as $contributor) {
+            if (in_array($contributor->key(), ['redemptions', 'rider-content', 'stamp-artifacts'], true) && ! $context->includes($contributor->key())) {
+                continue;
+            }
             $contribution = $contributor->contribute($context);
 
             if ($contribution->key !== $contributor->key()) {
@@ -82,6 +93,9 @@ final readonly class PlanInstanceKeepsakeExport
 
             foreach ($contribution->artifacts as $artifact) {
                 $this->assertUniqueSafePath($artifact['path'], $paths);
+                if ($artifact['size'] > (int) config('x-change.instance_keepsake.max_item_bytes', 10485760)) {
+                    throw new InstanceKeepsakeException('limit_exceeded', 'Artwork exceeds the item limit.');
+                }
                 $artifactBytes += $artifact['size'];
                 $artifactCount++;
             }
