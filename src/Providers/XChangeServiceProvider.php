@@ -165,6 +165,7 @@ use LBHurtado\XChange\Console\Commands\Funding\QuarantineStandingFundingAddressC
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileAmbiguousStandingFundingCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileDedicatedNetbankFundingReceiptCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReconcileOpenBankTransferFundingRequestsCommand;
+use LBHurtado\XChange\Console\Commands\Funding\RecoverLateNetbankTransferCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ReleaseStandingFundingStaleLeaseCommand;
 use LBHurtado\XChange\Console\Commands\Funding\RepairStandingFundingAddressBindingEffectiveAtCommand;
 use LBHurtado\XChange\Console\Commands\Funding\ResumeStandingFundingCanaryCommand;
@@ -1971,6 +1972,7 @@ class XChangeServiceProvider extends ServiceProvider
                 RestoreUnsubmittedPayoutCorrectionCommand::class,
                 AttestAccountFundingPayCodeJournalIntegrityCommand::class,
                 ApproveFundingRequestCommand::class,
+                RecoverLateNetbankTransferCommand::class,
                 ApproveStandingFundingAddressBindingMigrationCommand::class,
                 ActivateStandingFundingAddressBindingMigrationCommand::class,
                 RepairStandingFundingAddressBindingEffectiveAtCommand::class,
