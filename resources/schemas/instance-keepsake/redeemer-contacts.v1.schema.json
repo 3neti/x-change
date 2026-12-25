@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "records"
+  ],
+  "properties": {
+    "schema": {
+      "const": "x-change.instance-keepsake.redeemer-contacts.v1"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reference",
+          "mobile"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "type": "string",
+            "pattern": "^redeemer-[0-9]{6}$"
+          },
+          "mobile": {
+            "type": "string",
+            "pattern": "^639[0-9]{9}$"
+          }
+        }
+      }
+    }
+  }
+}

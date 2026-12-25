@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Keepsake;
 
+use LBHurtado\XChange\Data\Claim\RiderStampArtifactData;
 use LBHurtado\XChange\Exceptions\InstanceKeepsakeException;
 
 final class InstanceKeepsakeSchemaValidator
@@ -20,11 +21,19 @@ final class InstanceKeepsakeSchemaValidator
             throw new InstanceKeepsakeException('schema_invalid', 'A keepsake JSON document is invalid.');
         }
 
+        if ($path === 'manifest.json' && $decoded['schema'] !== 'x-change.instance-keepsake.manifest.v1') {
+            $this->invalid();
+        }
         if (str_starts_with($path, 'blueprint/')) {
             $this->assertInertBlueprint($decoded);
         }
 
         match ($decoded['schema']) {
+            'x-change.instance-keepsake.redemptions.v1' => $this->history($decoded, ['voucher', 'reference', 'status', 'claim_type', 'settlement_mode', 'claim_number', 'currency', 'requested_amount_minor', 'disbursed_amount_minor', 'remaining_balance_minor', 'attempted_at', 'completed_at', 'redeemer'], false),
+            'x-change.instance-keepsake.redeemer-contacts.v1' => $this->history($decoded, ['reference', 'mobile'], false),
+            'x-change.instance-keepsake.rider-content.v1' => $this->history($decoded, ['voucher', 'archive_path', 'message', 'message_format', 'url', 'redirect_url', 'splash', 'splash_format', 'splash_timeout', 'design_id', 'design_version', 'stamp', 'stamp_settings', 'splash_sha256'], true),
+            'x-change.instance-keepsake.stamp-artifacts.v1' => $this->history($decoded, ['voucher', 'archive_path', 'sha256'], true),
+
             'x-change.instance-keepsake.manifest.v1' => $this->validateManifest($decoded),
             'x-change.instance-keepsake.accounts.v1' => $this->validateAccounts($decoded),
             'x-change.instance-keepsake.pay-codes.v1' => $this->validatePayCodes($decoded),
@@ -314,6 +323,38 @@ final class InstanceKeepsakeSchemaValidator
             }
 
             $this->assertExactKeys($item, $allowedItemKeys);
+        }
+    }
+
+    /** @param list<string> $fields */
+    private function history(array $document, array $fields, bool $artwork): void
+    {
+        $this->assertExactKeys($document, $artwork ? ['schema', 'records', 'omissions'] : ['schema', 'records']);
+        $this->assertList($document['records'], $fields);
+        foreach ($document['records'] as $row) {
+            foreach ($row as $name => $value) {
+                $valid = match ($name) {
+                    'voucher' => is_string($value) && preg_match('/^pay-code-[0-9]{6}$/D', $value),
+                    'reference' => is_string($value) && preg_match(isset($row['mobile']) ? '/^redeemer-[0-9]{6}$/D' : '/^claim-[0-9]{6}$/D', $value),
+                    'mobile' => is_string($value) && preg_match('/^639[0-9]{9}$/D', $value),
+                    'redeemer' => $value === null || (is_string($value) && preg_match('/^redeemer-[0-9]{6}$/D', $value)),
+                    'status' => is_string($value) && $value !== '',
+                    'claim_number' => is_int($value) && $value > 0,
+                    'currency' => $value === null || (is_string($value) && preg_match('/^[A-Z]{3}$/D', $value)),
+                    'requested_amount_minor','disbursed_amount_minor','remaining_balance_minor' => $value === null || is_int($value),
+                    'sha256','splash_sha256' => $value === null || (is_string($value) && preg_match('/^[0-9a-f]{64}$/D', $value)),
+                    'stamp_settings' => is_array($value) && ! array_diff(array_keys($value), ['theme', 'source', 'version', 'fit', 'scrim', 'position', 'show_logo', 'show_tagline', 'claim_marker', 'copy_source', 'artwork_source', 'artwork_treatment', 'claim_marker_position']) && ! array_filter($value, static fn (mixed $setting): bool => ! is_scalar($setting)),
+                    'stamp' => $value === null || (is_array($value) && ($stamp = RiderStampArtifactData::fromArray($value)) !== null && $stamp->toArray() == $value),
+                    'design_version','splash_timeout' => $value === null || is_int($value) || is_string($value),
+                    default => $value === null || is_string($value),
+                };
+                if (! $valid) {
+                    $this->invalid();
+                }
+            }
+        }
+        if ($artwork) {
+            $this->assertList($document['omissions'], ['reference', 'reason']);
         }
     }
 

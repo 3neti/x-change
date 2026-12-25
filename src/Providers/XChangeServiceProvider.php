@@ -579,6 +579,9 @@ use LBHurtado\XChange\Services\Keepsake\Contributors\ClaimEvidenceKeepsakeContri
 use LBHurtado\XChange\Services\Keepsake\Contributors\ContinuityCheckpointKeepsakeContributor;
 use LBHurtado\XChange\Services\Keepsake\Contributors\EndpointCampaignKeepsakeContributor;
 use LBHurtado\XChange\Services\Keepsake\Contributors\PayCodeSummaryKeepsakeContributor;
+use LBHurtado\XChange\Services\Keepsake\Contributors\RedemptionKeepsakeContributor;
+use LBHurtado\XChange\Services\Keepsake\Contributors\RiderContentKeepsakeContributor;
+use LBHurtado\XChange\Services\Keepsake\Contributors\StampArtifactKeepsakeContributor;
 use LBHurtado\XChange\Services\Keepsake\GrantedInstanceKeepsakeAccess;
 use LBHurtado\XChange\Services\Keepsake\InstanceKeepsakeContributorCatalog;
 use LBHurtado\XChange\Services\Leads\LeadCampaignPublicSlugService;
@@ -926,6 +929,9 @@ class XChangeServiceProvider extends ServiceProvider
             ContinuityCheckpointKeepsakeContributor::class,
             EndpointCampaignKeepsakeContributor::class,
             PayCodeSummaryKeepsakeContributor::class,
+            RedemptionKeepsakeContributor::class,
+            RiderContentKeepsakeContributor::class,
+            StampArtifactKeepsakeContributor::class,
             ClaimEvidenceKeepsakeContributor::class,
         ], InstanceKeepsakeContributor::class);
         $this->app->singleton(
