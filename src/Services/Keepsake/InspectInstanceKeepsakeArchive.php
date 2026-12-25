@@ -32,6 +32,13 @@ final readonly class InspectInstanceKeepsakeArchive
             $campaigns = $this->readOptionalJson($workspace.'/snapshot/endpoint-campaigns.json');
             $campaignBlueprints = $this->readOptionalJson($workspace.'/blueprint/endpoint-campaigns.json');
             $checkpoint = $this->readOptionalJson($workspace.'/snapshot/continuity-checkpoint.json');
+            $history = [];
+            foreach (['redemptions', 'redeemer-contacts', 'stamp-artifacts', 'rider-content'] as $scope) {
+                $section = $this->readOptionalJson($workspace.'/snapshot/'.$scope.'.json');
+                if ($section !== null) {
+                    $history[str_replace('-', '_', $scope)] = count($this->list($section, 'records'));
+                }
+            }
             $accountRows = $this->list($accounts, 'accounts');
             $payCodeRows = $this->list($payCodes, 'pay_codes');
             $evidenceRows = $this->list($evidence, 'records');
@@ -47,7 +54,7 @@ final readonly class InspectInstanceKeepsakeArchive
                 'package_version' => $manifest['package_version'] ?? null,
                 'complete' => $verification['complete'],
                 'entry_count' => $verification['entry_count'],
-                'inventory' => [
+                'inventory' => [...$history,
                     'accounts' => count($accountRows),
                     'pay_codes' => count($payCodeRows),
                     'claim_evidence_records' => count($evidenceRows),
@@ -59,7 +66,7 @@ final readonly class InspectInstanceKeepsakeArchive
                     'artifact_entries' => count(array_filter(
                         $manifest['entries'] ?? [],
                         static fn (mixed $entry): bool => is_array($entry)
-                            && str_starts_with((string) ($entry['path'] ?? ''), 'artifacts/'),
+                            && (str_starts_with((string) ($entry['path'] ?? ''), 'artifacts/') || str_starts_with((string) ($entry['mime_type'] ?? ''), 'image/')),
                     )),
                 ],
                 'financial_observation' => $this->financialObservation($accountRows),
@@ -73,7 +80,7 @@ final readonly class InspectInstanceKeepsakeArchive
                     'continuity_checkpoint' => $checkpoint !== null,
                 ],
                 'privacy' => [
-                    'personal_data_present' => $this->personalDataPresent($accountRows),
+                    'personal_data_present' => $this->personalDataPresent($accountRows) || ! empty($history['redeemer_contacts']),
                     'precise_location_sidecars' => count(array_filter(
                         $manifest['entries'] ?? [],
                         static fn (mixed $entry): bool => is_array($entry)

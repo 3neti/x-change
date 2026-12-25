@@ -67,7 +67,9 @@ HELP;
     protected $signature = 'x-change:instance-keepsake:export
         {--all-users : Include every user Account}
         {--user=* : Include specific users by email or configured model key}
-        {--include=* : accounts, pay-codes, claim-evidence, campaigns, continuity, blueprint}
+        {--include=* : accounts, pay-codes, claim-evidence, redemptions, rider-content, stamp-artifacts, campaigns, continuity, blueprint}
+        {--include-redeemer-contact-data : Include normalized claimant mobiles with redemptions}
+        {--confirm-redeemer-contact-data : Authorize sensitive redeemer contacts}
         {--include-personal-data : Include names, emails, and mobiles in the archive}
         {--include-location-data : Include precise location JSON sidecars in the archive}
         {--confirm-location-data : Separately acknowledge precise location export}
@@ -104,7 +106,11 @@ HELP;
             $includes = $this->includes();
             $includesClaimEvidence = $includes === [] || in_array('claim-evidence', $includes, true);
 
-            if (($allUsers || $includesPersonalData || $includesLocationData || $includesClaimEvidence)
+            $contacts = (bool) $this->option('include-redeemer-contact-data');
+            if ($contacts && ! $this->option('confirm-redeemer-contact-data')) {
+                throw new InstanceKeepsakeException('confirmation_required', 'Redeemer contacts require --confirm-redeemer-contact-data.');
+            }
+            if (($contacts || array_intersect($includes, ['redemptions', 'rider-content', 'stamp-artifacts']) || $allUsers || $includesPersonalData || $includesLocationData || $includesClaimEvidence)
                 && ! (bool) $this->option('confirm-sensitive-export')) {
                 throw new InstanceKeepsakeException('confirmation_required', 'Sensitive scope requires --confirm-sensitive-export.');
             }
@@ -125,6 +131,7 @@ HELP;
                 includeLocationData: $includesLocationData,
                 allowIncomplete: (bool) $this->option('allow-incomplete'),
                 materializeArtifacts: $create,
+                includeRedeemerContacts: $contacts,
             );
 
             if (! $create) {

@@ -65,6 +65,7 @@ final readonly class InstanceKeepsakeArchiveWriter
                 'entries' => $manifestEntries,
             ]);
             $this->schemas->validate('manifest.json', $manifest);
+            (new InstanceKeepsakeRelationships($this->schemas))->validateEntries(json_decode($manifest, true, flags: JSON_THROW_ON_ERROR), static fn (string $path): string => $entries[$path]['contents']);
             $manifestHash = hash('sha256', $manifest);
             $entries['manifest.json'] = ['contents' => $manifest, 'mime_type' => 'application/json'];
             $entries['manifest.sha256'] = ['contents' => $manifestHash."  manifest.json\n", 'mime_type' => 'text/plain'];

@@ -62,9 +62,14 @@ final readonly class ClaimEvidenceKeepsakeContributor implements InstanceKeepsak
         $omissions = [];
         $modern = [];
         $claims = [];
+        if ($context->includes('redemptions')) {
+            foreach ($context->claimReferences() as $id => $row) {
+                $claims[$id] = $row['reference'];
+            }
+        }
 
         VoucherClaimEvidence::query()
-            ->with('claim:id,claim_number')
+            ->with('claim:id,claim_number,voucher_id')
             ->whereIn('voucher_id', $voucherIds)
             ->whereIn('requirement_key', self::REQUIREMENTS)
             ->orderBy('id')
@@ -86,6 +91,9 @@ final readonly class ClaimEvidenceKeepsakeContributor implements InstanceKeepsak
                 }
 
                 $claimKey = (string) $evidence->voucher_claim_id;
+                if ($context->includes('redemptions') && (! isset($claims[$claimKey]) || (string) $evidence->claim?->voucher_id !== (string) $evidence->voucher_id)) {
+                    throw new InstanceKeepsakeException('invalid_claim', 'Claim evidence has no matching redemption.');
+                }
                 $claims[$claimKey] ??= 'claim-'.str_pad((string) (count($claims) + 1), 6, '0', STR_PAD_LEFT);
                 $claimReference = $claims[$claimKey];
                 $modern[$evidence->voucher_id.'|'.$evidence->requirement_key] = true;

@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "records"
+  ],
+  "properties": {
+    "schema": {
+      "const": "x-change.instance-keepsake.redemptions.v1"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "voucher",
+          "reference",
+          "status",
+          "claim_type",
+          "settlement_mode",
+          "claim_number",
+          "currency",
+          "requested_amount_minor",
+          "disbursed_amount_minor",
+          "remaining_balance_minor",
+          "attempted_at",
+          "completed_at",
+          "redeemer"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "voucher": {
+            "type": "string",
+            "pattern": "^pay-code-[0-9]{6}$"
+          },
+          "reference": {
+            "type": "string",
+            "pattern": "^claim-[0-9]{6}$"
+          },
+          "status": {
+            "type": "string"
+          },
+          "claim_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settlement_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claim_number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Z]{3}$"
+          },
+          "requested_amount_minor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "disbursed_amount_minor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remaining_balance_minor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "attempted_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redeemer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^redeemer-[0-9]{6}$"
+          }
+        }
+      }
+    }
+  }
+}
