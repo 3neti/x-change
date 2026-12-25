@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Actions\Funding;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +24,7 @@ use LBHurtado\XChange\Enums\FundingRequestStatus;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Enums\FundingTransferAmountReservationStatus;
 use LBHurtado\XChange\Enums\FundingTransferWindow;
+use LBHurtado\XChange\Enums\TreasuryOperatorCapability;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingRequestTransferMatch;
 use LBHurtado\XChange\Models\FundingTransferAmountReservation;
@@ -32,6 +35,7 @@ use LBHurtado\XChange\Services\Funding\FundingProviderDiagnosticJournal;
 use LBHurtado\XChange\Services\Funding\FundingRequestWorkflowPublisher;
 use LBHurtado\XChange\Services\Funding\StandingFundingRecognitionPolicy;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
+use LBHurtado\XChange\Services\Treasury\TreasuryOperatorAuthority;
 use RuntimeException;
 use Throwable;
 
@@ -44,9 +48,15 @@ final readonly class CheckFundingRequestTransfer
         private CompleteVoucherCollection $completeCollection,
         private FundingRequestWorkflowPublisher $workflow,
         private FundingProviderDiagnosticJournal $diagnosticJournal,
+        private TreasuryOperatorAuthority $operatorAuthority,
     ) {}
 
     public function handle(FundingRequest $fundingRequest, bool $acquireProviderBudget = false): FundingTransferCheckResultData
+    {
+        return $this->withRequestLock($fundingRequest, fn () => $this->check($fundingRequest, $acquireProviderBudget));
+    }
+
+    private function withRequestLock(FundingRequest $fundingRequest, callable $callback): FundingTransferCheckResultData
     {
         $lock = Cache::lock(
             'x-change:funding-request:provider-check:'.$fundingRequest->getKey(),
@@ -62,10 +72,174 @@ final readonly class CheckFundingRequestTransfer
         }
 
         try {
-            return $this->check($fundingRequest, $acquireProviderBudget);
+            return $callback();
         } finally {
             $lock->release();
         }
+    }
+
+    public function recoverLateNetbankTransfer(
+        FundingRequest $fundingRequest,
+        string $transactionId,
+        CarbonImmutable $bankTime,
+        string $operatorId,
+        string $reason,
+        bool $commit,
+    ): FundingTransferCheckResultData {
+        if (! ctype_digit($transactionId) || strlen($transactionId) > 32 || trim($reason) === '' || mb_strlen($reason) > 500) {
+            throw new RuntimeException('A NetBank transaction ID and a concise audit reason are required.');
+        }
+
+        return $this->withRequestLock($fundingRequest, function () use ($fundingRequest, $transactionId, $bankTime, $operatorId, $reason, $commit) {
+            $request = $fundingRequest->fresh(['transferMatch.providerFundingObservation', 'transferAmountReservation']);
+            $operatorClass = config('x-change.onboarding.issuer_model') ?: config('auth.providers.users.model');
+            $operator = is_string($operatorClass) && is_subclass_of($operatorClass, Model::class)
+                ? $operatorClass::query()->find($operatorId)
+                : null;
+            if (! $operator instanceof Model || ! $operator instanceof Authenticatable
+                || ! $this->operatorAuthority->allows($operator, TreasuryOperatorCapability::ExecuteReconciliation)
+            ) {
+                throw new RuntimeException('A Treasury operator authorized to execute reconciliations is required.');
+            }
+            $reservation = $request->transferAmountReservation;
+
+            if ($request->funding_type !== FundingRequestType::BankTransfer || $reservation?->provider_code !== 'netbank') {
+                throw new RuntimeException('A reserved NetBank Bank Transfer request is required.');
+            }
+
+            if ($request->transferMatch !== null) {
+                if ($request->transferMatch->providerFundingObservation?->provider_transaction_id !== $transactionId) {
+                    throw new RuntimeException('This request is already matched to another transfer.');
+                }
+
+                return new FundingTransferCheckResultData(
+                    status: $request->status === FundingRequestStatus::Completed ? 'already_credited' : 'already_matched',
+                    message: 'This NetBank transaction is already linked to this request.',
+                    credited: false,
+                    providerTransactionId: $transactionId,
+                );
+            }
+
+            $skew = max(0, (int) config('x-change.funding.requests.bank_transfer.clock_skew_seconds', 120));
+            $deadline = $reservation->expires_at->utc()->addSeconds($skew);
+            if (! in_array($request->status, [FundingRequestStatus::Submitted, FundingRequestStatus::UnderReview], true)
+                || ! in_array($reservation->status, [FundingTransferAmountReservationStatus::Reserved, FundingTransferAmountReservationStatus::Expired], true)
+                || $bankTime->lessThanOrEqualTo($deadline)
+                || $bankTime->greaterThan(now())
+            ) {
+                throw new RuntimeException('The request and bank timestamp are ineligible for late-transfer recovery.');
+            }
+
+            $adapter = $this->providers->for('netbank');
+            if (! $adapter instanceof ProviderFundingHistoryRequestFactory) {
+                throw new RuntimeException('NetBank account history is unavailable.');
+            }
+
+            $verification = $adapter->createFundingHistoryRequest(new ProviderFundingHistoryRequestData(
+                provider: 'netbank',
+                reference: 'funding-request:'.$request->reference,
+                connectionReference: $reservation->connection_reference,
+                expectedAmountMinor: $reservation->expected_amount_minor,
+                currency: $request->currency,
+                observedAfter: $bankTime->subMinute()->toDateTimeImmutable(),
+                observedBefore: $bankTime->addMinute()->toDateTimeImmutable(),
+            ));
+            if ($verification === null) {
+                throw new RuntimeException('NetBank could not resolve the reserved destination.');
+            }
+
+            if (! app(ProviderVerificationBudget::class)->acquire('netbank')['allowed']) {
+                throw new RuntimeException('NetBank verification budget is unavailable. Retry this recovery later.');
+            }
+
+            $evidence = $adapter->verifyFunding($verification);
+            if ($evidence->provider !== 'netbank'
+                || $evidence->providerTransactionId !== $transactionId
+                || $evidence->netAmountMinor !== $reservation->expected_amount_minor
+                || $evidence->currency !== $request->currency
+                || strtolower($evidence->providerStatus) !== 'settled'
+                || ($evidence->metadata['destination_verified'] ?? false) !== true
+                || $evidence->occurredAt === null
+                || ! $bankTime->equalTo($evidence->occurredAt)
+            ) {
+                throw new RuntimeException('NetBank evidence does not match the supplied transaction and reserved destination.');
+            }
+
+            $transactionLock = Cache::lock('x-change:late-netbank-transfer:'.$transactionId, 120);
+            if (! $transactionLock->get()) {
+                throw new RuntimeException('Another recovery is already using this NetBank transaction.');
+            }
+
+            try {
+                return DB::transaction(function () use ($request, $reservation, $evidence, $transactionId, $bankTime, $deadline, $skew, $operator, $reason, $commit) {
+                    $locked = FundingRequest::query()->lockForUpdate()->findOrFail($request->getKey());
+                    if ($locked->version !== $request->version) {
+                        throw new RuntimeException('The Funding Request changed during verification. Reload it before retrying.');
+                    }
+
+                    $existing = ProviderFundingObservation::query()->where('provider_code', 'netbank')
+                        ->where('provider_transaction_id', $transactionId)->exists();
+                    $collected = VoucherCollection::query()->where('provider', 'netbank')
+                        ->where('provider_transaction_id', $transactionId)->exists();
+                    $competing = FundingTransferAmountReservation::query()
+                        ->where('funding_request_id', '!=', $locked->getKey())
+                        ->where('provider_code', 'netbank')
+                        ->where('connection_reference', $reservation->connection_reference)
+                        ->where('currency', $reservation->currency)
+                        ->where('expected_amount_minor', $reservation->expected_amount_minor)
+                        ->where('reserved_at', '<=', $bankTime->addSeconds($skew)->utc())
+                        ->where('expires_at', '>=', $bankTime->subSeconds($skew)->utc())
+                        ->exists();
+                    if ($existing || $collected || $competing) {
+                        throw new RuntimeException('NetBank evidence is already recorded or could belong to another request. Review is required.');
+                    }
+
+                    if (! $commit) {
+                        return new FundingTransferCheckResultData(
+                            status: 'preview_ready',
+                            message: 'Exact settled late transfer verified. Commit credits this original request once.',
+                            credited: false,
+                            providerTransactionId: $transactionId,
+                        );
+                    }
+
+                    $evidence->metadata = array_merge($evidence->metadata, [
+                        'connection_reference' => $reservation->connection_reference,
+                        'funding_request_reference' => $locked->reference,
+                        'late_transfer_recovery' => true,
+                    ]);
+                    $observation = $this->recordObservation->handle($evidence);
+                    $match = $this->reserveMatch(
+                        $locked,
+                        $observation,
+                        $reservation->connection_reference,
+                        FundingTransferWindow::Recent,
+                        $bankTime->subMinute(),
+                        $bankTime->addMinute(),
+                    );
+                    if ($match === null) {
+                        throw new RuntimeException('The provider transfer could not be reserved exclusively for this request.');
+                    }
+
+                    return $this->creditAutomatically(
+                        $locked,
+                        $match,
+                        $observation,
+                        'netbank',
+                        $reservation->connection_reference,
+                        [
+                            'operator_type' => $operator->getMorphClass(),
+                            'operator_id' => (string) $operator->getKey(),
+                            'reason' => trim($reason),
+                            'bank_time' => $bankTime->toIso8601String(),
+                            'original_match_deadline' => $deadline->toIso8601String(),
+                        ],
+                    );
+                }, 3);
+            } finally {
+                $transactionLock->release();
+            }
+        });
     }
 
     private function check(FundingRequest $fundingRequest, bool $acquireProviderBudget): FundingTransferCheckResultData
@@ -514,6 +688,7 @@ final readonly class CheckFundingRequestTransfer
         ProviderFundingObservation $observation,
         string $provider,
         string $connectionReference,
+        ?array $lateRecovery = null,
     ): FundingTransferCheckResultData {
         $prepared = DB::transaction(function () use (
             $request,
@@ -521,6 +696,7 @@ final readonly class CheckFundingRequestTransfer
             $observation,
             $provider,
             $connectionReference,
+            $lateRecovery,
         ): FundingRequest {
             $locked = FundingRequest::query()
                 ->with(['voucher', 'transferAmountReservation'])
@@ -532,6 +708,11 @@ final readonly class CheckFundingRequestTransfer
                 'approved_value_minor' => $locked->transferAmountReservation
                     ?->expected_amount_minor ?? $locked->requested_value_minor,
                 'connection_reference' => $connectionReference,
+                ...($lateRecovery === null ? [] : [
+                    'reviewed_by_type' => $lateRecovery['operator_type'],
+                    'reviewed_by_id' => $lateRecovery['operator_id'],
+                    'evidence_reference' => $provider.':'.$observation->provider_transaction_id,
+                ]),
                 'reviewed_at' => now(),
                 'approved_at' => now(),
                 'version' => $locked->version + 1,
@@ -542,13 +723,14 @@ final readonly class CheckFundingRequestTransfer
             $this->markReservationMatched($locked->transferAmountReservation);
             $this->recordCheckEvent(
                 $locked,
-                'provider_transfer_verified',
+                $lateRecovery === null ? 'provider_transfer_verified' : 'late_provider_transfer_verified',
                 [
                     'provider' => $provider,
                     'connection_reference' => $connectionReference,
                     'provider_funding_observation_id' => $observation->getKey(),
                     'transfer_match_id' => $match->getKey(),
-                    'automatic_credit_eligible' => true,
+                    'automatic_credit_eligible' => $lateRecovery === null,
+                    ...($lateRecovery === null ? [] : ['late_transfer_recovery' => $lateRecovery]),
                     'requested_amount_minor' => $locked->requested_value_minor,
                     'matching_adjustment_minor' => $locked
                         ->transferAmountReservation?->matching_adjustment_minor,
