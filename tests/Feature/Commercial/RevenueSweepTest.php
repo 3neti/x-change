@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Bavix\Wallet\Models\Wallet;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
@@ -22,13 +24,16 @@ use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose as Purpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
+use LBHurtado\XChange\Actions\Commercial\RecoverIncompleteSweepRoute;
 use LBHurtado\XChange\Actions\Commercial\ReverseCommercialSale;
 use LBHurtado\XChange\Exceptions\CommercialSaleConflict;
 use LBHurtado\XChange\Models\CommercialSale;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\RevenueSweep;
 use LBHurtado\XChange\Models\RevenueSweepRequest;
 use LBHurtado\XChange\Services\Commercial\AutomaticRevenueSweep;
 use LBHurtado\XChange\Services\Commercial\SweepProductRevenue;
+use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 
 beforeEach(function () {
     Http::preventStrayRequests();
@@ -337,3 +342,67 @@ it('stops for a confirmed bank deduction even when the two-ledger reader returns
     expect($row->fresh()->status)->toBe('review_required')->and(RevenueSweep::sole()->status)->toBe('review_required')
         ->and(($this->balance)(40))->toBe(950)->and(($this->balance)(7))->toBe(0)->and($this->bank->submissions)->toBe(1);
 });
+
+it('completes the commissioned sweep route from the same settled issuance only', function (bool $wrongPair, bool $legacyReview) {
+    commissionFixtureSweep();
+    $policy = 'x-change.commercial.automatic_revenue_sweep.route';
+    $route = config($policy);
+    foreach (['customer', 'source_name', 'destination_name', 'bank_code'] as $field) {
+        unset($route[$field]);
+    }
+    config([$policy => $route]);
+    $wire = new AccountTransferRequestData('netbank', 'fixture-issue', 'fixture-key', $route['source_account'], 'fixture-customer',
+        $wrongPair ? '113-001-00007-3' : $route['destination_account'], 1700, 'PHP', 'Fixture source', 'Fixture escrow', 'TESTBANK');
+    $payload = $wire->toArray();
+    ReserveTransfer::create([
+        'reference' => $wire->reference, 'idempotency_hash' => hash('sha256', $wire->idempotencyKey),
+        'request_fingerprint' => hash('sha256', json_encode([$payload, 'connection:0068', 'connection:0019'], JSON_THROW_ON_ERROR)),
+        'provider' => 'netbank', 'request_ciphertext' => $payload, 'amount_minor' => 1700, 'currency' => 'PHP',
+        'source_treasury_connection' => 'connection:0068', 'reserve_treasury_connection' => 'connection:0019',
+        'status' => 'issued', 'transfer_kind' => 'issuance', 'voucher_id' => 1,
+        'provider_settled_at' => now(), 'treasury_posted_at' => now(), 'issued_at' => now(),
+    ]);
+    $this->bank->accounts = [$route['source_account'] => 950, $route['destination_account'] => 0];
+    app()->instance('emi.account-transfer.two-ledger.netbank', $this->bank);
+    $service = app(AutomaticRevenueSweep::class);
+    $service->capture($this->sale->fresh());
+    $request = RevenueSweepRequest::sole();
+    if ($legacyReview) {
+        $request->update(['status' => 'review_required', 'reason' => 'ErrorException', 'next_check_at' => null, 'checks' => 1, 'submission_day' => now()->toDateString()]);
+        $operator = actingAsTestUser(0);
+        $approve = fn (int $amount) => app(RecoverIncompleteSweepRoute::class)->approve($operator, $request->id, $this->sale->id, $amount, 'fixture-approval');
+        Gate::define('x-change.recovery.manage', fn () => false);
+        expect(fn () => $approve(950))->toThrow(AuthorizationException::class);
+        Gate::define('x-change.recovery.manage', fn () => true);
+        expect(fn () => $approve(951))->toThrow(RuntimeException::class);
+        $request->update(['reason' => 'unknown_submission']);
+        expect(fn () => $approve(950))->toThrow(RuntimeException::class);
+        $request->update(['reason' => 'ErrorException']);
+        DB::beginTransaction();
+        try {
+            RevenueSweep::create(['commercial_sale_id' => $this->sale->id, 'reference' => 'fixture-existing-sweep', 'terms' => [], 'status' => 'submitting']);
+            expect(fn () => $approve(950))->toThrow(RuntimeException::class, 'pre-submission failure');
+        } finally {
+            DB::rollBack();
+        }
+        $approve(950);
+        expect(fn () => $approve(950))->toThrow(RuntimeException::class);
+        $audit = ExecutionJournalEntry::where('event_type', 'revenue_sweep.route_recovery_approved')->sole();
+        expect($audit->payload['approval_reference'])->toBe('fixture-approval')
+            ->and($audit->payload['previous_reason'])->toBe('ErrorException')
+            ->and($request->fresh()->checks)->toEqual(1)->and($this->bank->submissions)->toBe(0);
+    }
+    $service->process($request->id);
+    $service->process($request->id);
+    if ($wrongPair) {
+        expect($request->fresh()->status)->toBe('review_required')->and(RevenueSweep::count())->toBe(0)
+            ->and($this->bank->submissions)->toBe(0);
+
+        return;
+    }
+    expect($request->fresh()->status)->toBe('posted')->and($this->bank->submissions)->toBe(1)
+        ->and(RevenueSweep::sole()->terms['request'])->toMatchArray([
+            'sourceCustomerId' => 'fixture-customer', 'sourceName' => 'Fixture source',
+            'destinationName' => 'Fixture escrow', 'destinationBankCode' => 'TESTBANK', 'amountMinor' => 950,
+        ]);
+})->with(['matching issued reserve' => [false, false], 'another destination' => [true, false], 'approved existing request' => [false, true]]);

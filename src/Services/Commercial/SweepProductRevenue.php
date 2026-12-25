@@ -18,7 +18,9 @@ use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Models\CommercialSale;
+use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\RevenueSweep;
+use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
 use RuntimeException;
 
 final readonly class SweepProductRevenue
@@ -63,6 +65,9 @@ final readonly class SweepProductRevenue
             if ($expectedAmountMinor !== null && $amount !== $expectedAmountMinor) {
                 throw new RuntimeException('Allocated revenue differs from the commissioned amount.');
             }
+            if ($expectedAmountMinor !== null) {
+                $route = $this->resolveAutomaticBankRoute($sale, $route, $source, $dest);
+            }
             $reference = (string) Str::uuid();
             $request = new AccountTransferRequestData($source->provider, $reference, $reference, $route['source_account'], $route['customer'],
                 $route['destination_account'], $amount, $sale->currency, $route['source_name'], $route['destination_name'], $route['bank_code']);
@@ -74,6 +79,41 @@ final readonly class SweepProductRevenue
 
             return $sweep;
         });
+    }
+
+    /** @internal Resolve bank details without reserving funds or calling the provider. */
+    public function resolveAutomaticBankRoute(CommercialSale $sale, array $route, TreasuryPosition $source, TreasuryPosition $destination): array
+    {
+        $bankFields = ['customer', 'source_name', 'destination_name', 'bank_code'];
+        if (count(array_filter($bankFields, fn (string $key): bool => is_string($route[$key] ?? null) && trim($route[$key]) !== '')) === count($bankFields)) {
+            return $route;
+        }
+
+        if (! preg_match('/^pay-code-issued:voucher:([1-9][0-9]*)$/D', $sale->acceptance_event_reference, $match)) {
+            throw new RuntimeException('The issued reserve for this revenue allocation is unavailable.');
+        }
+
+        $reserve = ReserveTransfer::query()->where('voucher_id', $match[1])->where('transfer_kind', 'issuance')
+            ->where('provider', $source->provider)->where('currency', $sale->currency)->where('status', 'issued')
+            ->where('source_treasury_connection', $source->connection_reference)
+            ->where('reserve_treasury_connection', $destination->connection_reference)
+            ->whereNotNull('provider_settled_at')->whereNotNull('treasury_posted_at')->whereNotNull('issued_at')->sole();
+        app(DurableReserveTransfer::class)->assertFrozen($reserve);
+        $issued = AccountTransferRequestData::from($reserve->request_ciphertext);
+        foreach (['source_account' => $issued->sourceAccountNumber, 'destination_account' => $issued->destinationAccountNumber] as $key => $account) {
+            if (str_replace('-', '', $account) !== str_replace('-', '', $route[$key])) {
+                throw new RuntimeException('The issued reserve differs from the commissioned sweep route.');
+            }
+        }
+        $details = ['customer' => $issued->sourceCustomerId, 'source_name' => $issued->sourceName,
+            'destination_name' => $issued->destinationName, 'bank_code' => $issued->destinationBankCode];
+        foreach ($details as $key => $value) {
+            if (isset($route[$key]) && $route[$key] !== $value) {
+                throw new RuntimeException('The commissioned bank details conflict with the issued reserve.');
+            }
+        }
+
+        return [...$route, ...$details];
     }
 
     public function advance(RevenueSweep $sweep, IdempotentAccountTransferProvider $provider): RevenueSweep

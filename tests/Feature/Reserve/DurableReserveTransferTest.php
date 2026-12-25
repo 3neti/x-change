@@ -2585,5 +2585,12 @@ it('reserves and authorizes a commissioned sandbox Issue click exactly once', fu
         ->and($reserve->sandbox_allocation['operator_type'])->toBe('sandbox_actor')
         ->and($reserve->sandbox_allocation['operator_id'])->toBe('peer:fixture:owner:17')
         ->and($reserve->submitted_at)->toBeNull()->and($balance())->toBe(0);
+    Queue::assertPushedOn('x-change-issuance', AdvanceReserveIssuanceJob::class, fn ($job) => $job->transferId === $reserve->id);
+    Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
+    $bank = app('emi.account-transfer.two-ledger.netbank');
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, 'immediate-fixture'));
+    Queue::pushed(AdvanceReserveIssuanceJob::class)->sole()->handle(app(AdvanceReserveBackedIssuance::class));
+    expect($reserve->refresh()->status)->toBe('pending')->and($reserve->provider_transaction_id)->toBe('immediate-fixture');
     Http::assertNothingSent();
 });
