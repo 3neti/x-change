@@ -14,6 +14,9 @@ final class StampCatalog
 {
     private ?Catalog $catalog = null;
 
+    /** @var array<string, string> */
+    private array $thumbnails = [];
+
     public function catalog(): Catalog
     {
         if ($this->catalog === null) {
@@ -24,6 +27,10 @@ final class StampCatalog
                     throw new RuntimeException('The Stamp design collection is not installed.');
                 }
                 $catalog->load($path);
+                if ($package === '3neti/x-stamp-designs') {
+                    $manifest = json_decode(file_get_contents($path.'/collection.json'), true, 512, JSON_THROW_ON_ERROR);
+                    $this->thumbnails = $manifest['thumbnails'] ?? [];
+                }
             }
             foreach ($catalog->all() as $design) {
                 if (str_starts_with($design->id(), 'x-change-') || array_key_exists($design->id(), (array) config('x-change.experience.stamp_designs', []))) {
@@ -150,11 +157,29 @@ final class StampCatalog
             }
         }
 
-        return array_values(array_map(static fn (Design $design): array => [
+        return array_values(array_map(fn (Design $design): array => [
             'id' => $design->id(), 'revision' => $design->revision(), 'name' => $design->document['name'],
-            'thumbnail' => '/vendor/x-stamp/designs/'.$design->id().'/'.$design->revision().'/preview.png',
+            ...$this->thumbnailOptions($design),
             'customization' => isset($design->document['customization']) ? array_replace($design->document['customization'], ['defaults' => app(StampPresentation::class)->snapshot($design)['options']]) : null,
             'presentation' => app(StampPresentation::class)->snapshot($design),
         ], $latest));
+    }
+
+    /** @return array{thumbnail: string, thumbnail_srcset?: string} */
+    private function thumbnailOptions(Design $design): array
+    {
+        $key = $design->id().'@'.$design->revision();
+        $prefix = '/vendor/x-stamp/';
+        $fallback = $prefix.'designs/'.$design->id().'/'.$design->revision().'/preview.png';
+        $small = $this->thumbnails[$key.':320'] ?? null;
+        $large = $this->thumbnails[$key.':640'] ?? null;
+        if ($small === null || $large === null) {
+            return ['thumbnail' => $fallback];
+        }
+
+        return [
+            'thumbnail' => $prefix.$small,
+            'thumbnail_srcset' => $prefix.$small.' 1x, '.$prefix.$large.' 2x',
+        ];
     }
 }

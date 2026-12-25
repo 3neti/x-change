@@ -16,6 +16,26 @@ const cats = {
     },
 };
 describe('simple Stamp designer', () => {
+    it('uses responsive thumbnails when supplied and preserves the legacy image fallback', () => {
+        const thumbnail = '/vendor/x-stamp/assets/3neti/stamps/unbearable/320.hash.webp';
+        const srcset = `${thumbnail} 1x, /vendor/x-stamp/assets/3neti/stamps/unbearable/640.hash.webp 2x`;
+        const wrapper = mount(Designer, {
+            props: {
+                designs: [cats, { id: 'unbearable', revision: 1, name: 'Unbearable', thumbnail, thumbnail_srcset: srcset }],
+                designId: 'cats',
+                revision: 7,
+                presentation: null,
+                customMessage: false,
+                message: '',
+            },
+        });
+        const [legacy, responsive] = wrapper.findAll('img');
+        expect(legacy.attributes('src')).toBe('/cats.png');
+        expect(legacy.attributes('srcset')).toBeUndefined();
+        expect(responsive.attributes('src')).toBe(thumbnail);
+        expect(responsive.attributes('srcset')).toBe(srcset);
+        wrapper.unmount();
+    });
     it('resets to template defaults and drops frozen configuration only on an explicit edit', () => {
         expect(defaultStampPresentation(cats)?.options).toEqual({
             preset: 'transparent',
