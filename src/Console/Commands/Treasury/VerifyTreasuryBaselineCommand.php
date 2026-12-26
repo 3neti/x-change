@@ -7,11 +7,13 @@ namespace LBHurtado\XChange\Console\Commands\Treasury;
 use DomainException;
 use Illuminate\Console\Command;
 use LBHurtado\XChange\Services\Treasury\TreasuryBaseline;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineManifest;
 use Throwable;
 
 final class VerifyTreasuryBaselineCommand extends Command
 {
-    protected $signature = 'x-change:treasury:baseline:verify {path : Local baseline file to verify}';
+    protected $signature = 'x-change:treasury:baseline:verify {path : Local baseline file to verify}
+        {--manifest= : Optional local YAML manifest to compare with the embedded manifest}';
 
     protected $description = 'Verify a Treasury baseline offline and report integrity and bank coverage separately';
 
@@ -30,7 +32,11 @@ final class VerifyTreasuryBaselineCommand extends Command
                 throw new DomainException('The baseline checksum does not match.');
             }
 
-            $report = $baseline->verify($snapshot);
+            $manifest = $this->option('manifest');
+            $report = $baseline->verify(
+                $snapshot,
+                $manifest === null ? null : TreasuryBaselineManifest::fromFile((string) $manifest),
+            );
             $this->line(json_encode($report, JSON_THROW_ON_ERROR));
 
             return $report['snapshot_integrity'] ? self::SUCCESS : self::FAILURE;

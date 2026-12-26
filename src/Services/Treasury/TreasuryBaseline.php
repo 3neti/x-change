@@ -15,89 +15,76 @@ use LBHurtado\XChange\Models\VoucherBankSource;
 
 final class TreasuryBaseline
 {
-    public const Account = '113-001-00001-9';
-
-    private const Connection = 'netbank-primary';
-
-    private const Resource = 'resource:netbank:corporate-vca';
-
     private const Obligations = ['pay_code_reserve', 'beneficiary_payout_payable'];
 
-    private const Historical = [
-        'cutoff' => '2026-12-26T09:01:12+08:00',
-        'bank_available_minor' => 672291,
-        'treasury_minor' => 1315064,
-        'open_shortfall_minor' => 642773,
-        'gqcc' => [
-            'request_id' => 2,
-            'sale_id' => 205,
-            'voucher_id' => 295,
-            'last_known_status' => 'review_required',
-            'recovery_paused' => true,
-            'amount_minor' => 950,
-            'opening_cash_minor' => 0,
-            'separate_principal_transaction' => '530071807',
-        ],
-    ];
-
     /** @return array<string, mixed> */
-    public function capture(NetbankFundingApiClient $bank): array
-    {
-        $account = NetbankTreasuryConnectionAccountResolver::resolve(self::Connection)['account_number'];
-
-        if (preg_replace('/\D/', '', $account) !== '113001000019') {
-            throw new DomainException('The primary Treasury connection must resolve to NetBank 0019.');
+    public function capture(
+        TreasuryBaselineManifest $manifest,
+        TreasuryProviderConnectionCatalog $catalog,
+        NetbankFundingApiClient $bank,
+    ): array {
+        $scope = $manifest->data['scope'];
+        $connection = $catalog->active([$scope['connection']])[0];
+        if ($connection->provider !== 'netbank'
+            || $connection->settlementResourceReference !== $scope['resource']
+            || $connection->currency !== $scope['currency']
+            || $connection->decimalPlaces !== 2) {
+            throw new DomainException('The manifest scope does not match the configured NetBank Treasury connection.');
         }
 
-        $before = $this->readTreasury();
+        $account = NetbankTreasuryConnectionAccountResolver::resolve($connection->reference)['account_number'];
+        if (preg_replace('/\D/', '', $account) !== preg_replace('/\D/', '', $scope['account'])) {
+            throw new DomainException('The manifest account does not match the configured NetBank account.');
+        }
+
+        $before = $this->readTreasury($scope);
         $balance = $bank->balance($account);
-        $after = $this->readTreasury();
+        $after = $this->readTreasury($scope);
 
         if ($before !== $after) {
             throw new DomainException('Treasury changed during the bank read. Capture again.');
         }
 
-        if (($balance['currency'] ?? null) !== 'PHP'
+        if (($balance['currency'] ?? null) !== $scope['currency']
             || ! is_int($balance['available_balance'] ?? null)
             || ! is_int($balance['balance'] ?? null)
             || ! is_string($balance['fetched_at'] ?? null)) {
-            throw new DomainException('NetBank did not return the required PHP balance evidence.');
+            throw new DomainException('NetBank did not return the required balance evidence for the manifest currency.');
         }
 
         return [
-            'schema' => 'x-change.treasury-baseline.v1',
-            'account' => self::Account,
-            'resource' => self::Resource,
-            'currency' => 'PHP',
+            'schema' => 'x-change.treasury-baseline.v2',
+            'manifest' => $manifest->data,
+            ...$scope,
             'observed_at' => $balance['fetched_at'],
             'bank_as_of' => $balance['as_of'] ?? null,
             'bank_available_minor' => $balance['available_balance'],
             'bank_booked_minor' => $balance['balance'],
             'bank_available_source' => isset($balance['raw']['available_balance']) ? 'reported_available' : 'booked_fallback',
-            'historical_checkpoint' => self::Historical,
-            'authority_note' => 'Users with two accounts are authorized to move funds to 0019. Attribute each later movement to its initiating account and provider transaction.',
             'adoption_status' => 'observation_only_pending_cutoff_reconciliation',
-            'spending_rule' => 'Protect existing obligations before allowing new issuance. This report does not authorize spending.',
             ...$after,
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function readTreasury(): array
+    /**
+     * @param  array<string, string>  $scope
+     * @return array<string, mixed>
+     */
+    private function readTreasury(array $scope): array
     {
         $resource = DB::table('treasury_settlement_resources')
-            ->where('resource_reference', self::Resource)->where('currency', 'PHP')->value('id');
+            ->where('resource_reference', $scope['resource'])->where('currency', $scope['currency'])->value('id');
         $inventory = DB::table('treasury_inventories')->where('settlement_resource_id', $resource)
-            ->where('currency', 'PHP')->orderBy('id')->get(['inventory_reference', 'balance_minor', 'version']);
+            ->where('currency', $scope['currency'])->orderBy('id')->get(['inventory_reference', 'balance_minor', 'version']);
 
         if ($inventory->isEmpty()) {
-            throw new DomainException('No PHP Treasury inventory exists for NetBank 0019.');
+            throw new DomainException('No Treasury inventory exists for the manifest scope.');
         }
 
         $walletTable = config('wallet.wallet.table', 'wallets');
         $positions = DB::table('treasury_positions as position')
             ->leftJoin($walletTable.' as ledger', 'position.internal_ledger_id', '=', 'ledger.id')
-            ->where('position.settlement_resource_id', $resource)->where('position.currency', 'PHP')
+            ->where('position.settlement_resource_id', $resource)->where('position.currency', $scope['currency'])
             ->orderBy('position.id')
             ->get(['position.id', 'position.position_reference', 'position.principal_reference',
                 'position.connection_reference', 'position.purpose', 'position.internal_ledger_id',
@@ -109,15 +96,15 @@ final class TreasuryBaseline
 
         $obligations = $positions->whereIn('purpose', self::Obligations)->keyBy('id');
         $ids = $obligations->keys();
-        $movements = DB::table('treasury_position_operations')->where('currency', 'PHP')
+        $movements = DB::table('treasury_position_operations')->where('currency', $scope['currency'])
             ->where('status', 'committed')
             ->where(fn ($query) => $query->whereIn('source_position_id', $ids)->orWhereIn('destination_position_id', $ids))
             ->orderBy('id')
             ->get(['source_position_id', 'destination_position_id', 'amount_minor', 'operation_reference', 'external_reference', 'metadata']);
 
-        $transfers = ReserveTransfer::query()->where('provider', 'netbank')->where('currency', 'PHP')
-            ->where(fn ($query) => $query->where('source_treasury_connection', self::Connection)
-                ->orWhere('reserve_treasury_connection', self::Connection))
+        $transfers = ReserveTransfer::query()->where('provider', 'netbank')->where('currency', $scope['currency'])
+            ->where(fn ($query) => $query->where('source_treasury_connection', $scope['connection'])
+                ->orWhere('reserve_treasury_connection', $scope['connection']))
             ->orderBy('id')->get(['id', 'reference', 'voucher_id', 'origin_reserve_transfer_id', 'transfer_kind',
                 'source_treasury_connection', 'reserve_treasury_connection', 'status', 'amount_minor',
                 'provider_transaction_id', 'hold_operation_reference', 'treasury_posted_at']);
@@ -217,7 +204,7 @@ final class TreasuryBaseline
                     'disposition' => 'match_exact_debit_and_credit_before_clearing',
                 ])->values()->all(),
             'payout_attempts_requiring_review' => DisbursementReconciliation::query()
-                ->whereIn('voucher_id', $open->keys())->where('currency', 'PHP')
+                ->whereIn('voucher_id', $open->keys())->where('currency', $scope['currency'])
                 ->where(fn ($query) => $query->whereIn('status', ['pending', 'processing', 'unknown', 'failed'])->orWhere('needs_review', true))
                 ->orderBy('id')->get(['id', 'voucher_id', 'status', 'amount', 'provider_reference', 'provider_transaction_id', 'transaction_uuid'])
                 ->map(fn ($row) => [
@@ -231,13 +218,16 @@ final class TreasuryBaseline
     /** @param array<string, mixed> $snapshot
      * @return array<string, mixed>
      */
-    public function verify(array $snapshot): array
+    public function verify(array $snapshot, ?TreasuryBaselineManifest $expected = null): array
     {
-        if (($snapshot['schema'] ?? null) !== 'x-change.treasury-baseline.v1'
-            || ($snapshot['account'] ?? null) !== self::Account
-            || ($snapshot['resource'] ?? null) !== self::Resource
-            || ($snapshot['currency'] ?? null) !== 'PHP'
-            || ($snapshot['historical_checkpoint'] ?? null) !== self::Historical
+        $manifest = TreasuryBaselineManifest::from($snapshot['manifest'] ?? null);
+        if ($expected !== null && $expected->data != $manifest->data) {
+            throw new DomainException('The snapshot does not match the supplied baseline manifest.');
+        }
+
+        $scope = $manifest->data['scope'];
+        if (($snapshot['schema'] ?? null) !== 'x-change.treasury-baseline.v2'
+            || array_intersect_key($snapshot, $scope) != $scope
             || ! is_int($snapshot['bank_available_minor'] ?? null)
             || ! is_int($snapshot['bank_booked_minor'] ?? null)
             || ! is_array($snapshot['positions'] ?? null)
@@ -315,7 +305,7 @@ final class TreasuryBaseline
             },
             'current_shortfall_minor' => max(0, $positionTotal - $snapshot['bank_available_minor']),
             'protected_obligations_shortfall_minor' => max(0, $clientFunds + $reserve + $payables - $snapshot['bank_available_minor']),
-            'historical_shortfall_open_minor' => self::Historical['open_shortfall_minor'],
+            'historical_shortfall_open_minor' => $manifest->data['historical_checkpoint']['open_shortfall_minor'],
             'in_flight_review_count' => count($snapshot['payout_attempts_requiring_review'])
                 + count($snapshot['escrow_transfers_requiring_review']),
             'adoption_status' => 'observation_only_pending_cutoff_reconciliation',

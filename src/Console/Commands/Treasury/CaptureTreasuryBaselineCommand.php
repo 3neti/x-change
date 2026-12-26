@@ -8,18 +8,25 @@ use DomainException;
 use Illuminate\Console\Command;
 use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\XChange\Services\Treasury\TreasuryBaseline;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineManifest;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use Throwable;
 
 final class CaptureTreasuryBaselineCommand extends Command
 {
-    protected $signature = 'x-change:treasury:baseline:capture {path : New local file for the private baseline}';
+    protected $signature = 'x-change:treasury:baseline:capture {path : New local file for the private baseline}
+        {--manifest= : Local YAML baseline manifest (required)}';
 
-    protected $description = 'Capture the NetBank 0019 balance and Treasury obligations without posting money';
+    protected $description = 'Capture the configured NetBank balance and Treasury obligations without posting money';
 
-    public function handle(TreasuryBaseline $baseline): int
+    public function handle(TreasuryBaseline $baseline, TreasuryProviderConnectionCatalog $catalog): int
     {
         try {
-            $snapshot = $baseline->capture(app(NetbankFundingApiClient::class));
+            $snapshot = $baseline->capture(
+                TreasuryBaselineManifest::fromFile((string) $this->option('manifest')),
+                $catalog,
+                app(NetbankFundingApiClient::class),
+            );
             $artifact = json_encode([
                 'sha256' => hash('sha256', json_encode($snapshot, JSON_THROW_ON_ERROR)),
                 'snapshot' => $snapshot,
@@ -30,7 +37,7 @@ final class CaptureTreasuryBaselineCommand extends Command
 
             return self::FAILURE;
         } catch (Throwable) {
-            $this->components->error('The 0019 baseline could not be captured.');
+            $this->components->error('The Treasury baseline could not be captured.');
 
             return self::FAILURE;
         }
