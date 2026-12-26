@@ -230,6 +230,7 @@ use LBHurtado\XChange\Console\Commands\Treasury\BackfillCommercialAccountingJour
 use LBHurtado\XChange\Console\Commands\Treasury\BackfillDisbursementSettlementJournalCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\BackfillStandingFundingPositionsCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\CapitalizeTreasuryOpeningBalanceCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\CaptureTreasuryBaselineCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\CorrectLegacyPayCodeFeePostingCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\CorrectVoucherCollectionTreasuryPostingCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\MigrateLegacyAccountBalanceCommand;
@@ -242,6 +243,7 @@ use LBHurtado\XChange\Console\Commands\Treasury\RefreshTreasuryLiquidityCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ReleaseExpiredPayCodeReservesCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\RepairMissingDisbursementPostingsCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\SimulateTreasuryProviderDepositCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\VerifyTreasuryBaselineCommand;
 use LBHurtado\XChange\Console\Commands\ValidateDeploymentManifestCommand;
 use LBHurtado\XChange\Console\Commands\ValidatePolicyCompletionTransportDispositionCommand;
 use LBHurtado\XChange\Console\Commands\ValueFlowPayoutRecoveryCommand;
@@ -2075,6 +2077,8 @@ class XChangeServiceProvider extends ServiceProvider
                 PreflightProviderCommand::class,
                 RedactTreasurySensitiveMetadataCommand::class,
                 RefreshTreasuryLiquidityCommand::class,
+                CaptureTreasuryBaselineCommand::class,
+                VerifyTreasuryBaselineCommand::class,
                 ReleaseExpiredPayCodeReservesCommand::class,
                 ProvisionSystemPrincipalCommand::class,
                 ProvisionTreasuryCommand::class,
