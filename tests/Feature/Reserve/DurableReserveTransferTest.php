@@ -8,6 +8,7 @@ use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Services\BookkeeperServiceInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -62,6 +63,7 @@ use LBHurtado\XChange\Models\CommercialSale;
 use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\FundingIntent;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Models\RevenueSweepRequest;
 use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\Banking\VoucherBankSourceSnapshot;
@@ -93,6 +95,7 @@ use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
 use LBHurtado\XChange\Services\VoucherLifecycleService;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
+use Symfony\Component\Yaml\Yaml;
 
 function reserveRequest(string $reference = 'reserve-1', int $amount = 1000): AccountTransferRequestData
 {
@@ -692,9 +695,9 @@ it('rejects unavailable claim capabilities before bank submission', function ():
     expect($held->refresh()->issuance_snapshot_fingerprint)->toBeNull();
 });
 
-function postedReserveForIssuance(bool $billable = false, bool $plain = false, bool $pendingManual = false, bool $immediatePilot = false): array
+function postedReserveForIssuance(bool $billable = false, bool $plain = false, bool $pendingManual = false, bool $immediatePilot = false, int $amount = 1000, string $source = '111-111-11111-1', string $destination = '222-222-22222-2'): array
 {
-    [$owner, $assignment] = setupReserveHoldFixture($billable ? 10000 : 1000);
+    [$owner, $assignment] = setupReserveHoldFixture($billable ? 10000 : $amount, $source, $destination);
     if (! $billable) {
         config()->set('x-change.commercial.billing.mode', 'informational');
     } else {
@@ -704,20 +707,20 @@ function postedReserveForIssuance(bool $billable = false, bool $plain = false, b
     }
     $inventory = app(TreasuryInventoryOperationContract::class);
     $inventory->registerInventory(new TreasuryInventoryData('inventory:netbank:vca-cash', 'cash_at_bank', 'PHP', 0, 'requested', 'test-source-inventory', 'resource:netbank:corporate-vca'));
-    $inventory->recognize(new TreasuryInventoryRecognitionData('test-source-recognition', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', $billable ? 10000 : 1000, 'PHP', 'requested', 'test-source-recognition-key', externalReference: 'test-provider-deposit'));
+    $inventory->recognize(new TreasuryInventoryRecognitionData('test-source-recognition', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', $billable ? 10000 : $amount, 'PHP', 'requested', 'test-source-recognition-key', externalReference: 'test-provider-deposit'));
     $provider = Mockery::mock(AccountTransferProvider::class);
     $provider->shouldReceive('providerCode')->andReturn('netbank');
     $transactionId = $pendingManual ? '123456789' : 'bank-1';
     $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, $transactionId));
     if (! $pendingManual) {
-        $provider->shouldReceive('checkStatus')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Settled, 'bank-1', new AccountTransferEvidenceData('reserve-1', '111-111-11111-1', '222-222-22222-2', '1234', 1000, 'PHP', 'DIRECT', 0)));
+        $provider->shouldReceive('checkStatus')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Settled, 'bank-1', new AccountTransferEvidenceData('reserve-1', $source, $destination, '1234', $amount, 'PHP', 'DIRECT', 0)));
     }
     $transfers = app(DurableReserveTransfer::class);
-    $held = app(ReserveTransferHold::class)->hold($transfers->prepare(reserveRequest(), 'netbank-primary', 'netbank-reserve'), $owner, $assignment->provider_account_link_id);
+    $held = app(ReserveTransferHold::class)->hold($transfers->prepare(new AccountTransferRequestData('netbank', 'reserve-1', 'stable-key', $source, '1234', $destination, $amount, 'PHP', 'Source', 'Reserve', 'NETBANK'), 'netbank-primary', 'netbank-reserve'), $owner, $assignment->provider_account_link_id);
     if ($pendingManual) {
         $held->forceFill(['manual_return' => true])->save();
     }
-    $input = validPayCodePayload(10);
+    $input = validPayCodePayload(intdiv($amount, 100));
     if ($plain) {
         $input['inputs']['fields'] = [];
     }
@@ -2593,4 +2596,77 @@ it('reserves and authorizes a commissioned sandbox Issue click exactly once', fu
     Queue::pushed(AdvanceReserveIssuanceJob::class)->sole()->handle(app(AdvanceReserveBackedIssuance::class));
     expect($reserve->refresh()->status)->toBe('pending')->and($reserve->provider_transaction_id)->toBe('immediate-fixture');
     Http::assertNothingSent();
+});
+
+it('previews the two-account cutover and closes the GQCC return and fee once', function (): void {
+    $shared = '113-001-00001-9';
+    $dedicated = '113-001-00006-8';
+    [$owner, $posted] = postedReserveForIssuance(amount: 1700, source: $dedicated, destination: $shared);
+    $voucher = app(IssueReserveBackedPayCode::class)->issue($posted, $owner);
+    $voucher->forceFill(['code' => 'GQCC'])->save();
+    config()->set([
+        'payment-gateway.netbank.funding.corporate_account_name' => 'Fixture Shared',
+        'x-change.reserve_transfer.destination_bank_code' => 'NETBANK',
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'payment-gateway.netbank.funding.treasury_connection_accounts' => [
+            'netbank-primary' => ['account_number' => $dedicated],
+            'netbank-reserve' => ['account_number' => $shared],
+        ],
+    ]);
+    app(ReleasePayCodeTerminalReserve::class)->handle($voucher, 'cancelled');
+    $return = app(PrepareReserveReturn::class)->prepare($voucher->fresh(), 'cancelled', manual: true);
+    $sale = CommercialSale::query()->create([
+        'reference' => 'fixture-sale', 'acceptance_event_reference' => 'pay-code-issued:voucher:'.$voucher->id,
+        'source_commercial_event_reference' => 'fixture-event', 'buyer_reference' => 'fixture-buyer',
+        'quote_reference' => 'fixture-quote', 'catalog_reference' => 'fixture-catalog', 'catalog_version' => 1,
+        'waterfall_policy_reference' => 'fixture-policy', 'waterfall_policy_version' => 1,
+        'attribution_reference' => 'fixture-attribution', 'attribution_version' => 1,
+        'currency' => 'PHP', 'total_price_minor' => 950, 'snapshot_hash' => str_repeat('a', 64), 'snapshot' => [],
+        'source_client_funds_position_reference' => 'fixture-source', 'commercial_clearing_position_reference' => 'fixture-clearing',
+        'status' => 'posted', 'accepted_at' => now(),
+    ]);
+    $fee = RevenueSweepRequest::query()->create([
+        'commercial_sale_id' => $sale->id, 'policy_version' => 'fixture', 'route' => [],
+        'amount_minor' => 950, 'budget_date' => today(), 'status' => 'review_required',
+    ]);
+    $recipient = actingAsTestUser(0);
+    $portfolios = app(TreasuryAccountPortfolioProvisioningContract::class);
+    $target = collect($portfolios->provision($recipient, ['netbank-reserve'])->positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+    $dedicatedTarget = collect($portfolios->provision($owner, ['netbank-primary'])->positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+    $manifest = ['mode' => 'fresh_start_preview', 'currency' => 'PHP', 'accounts' => [
+        ['account' => $shared, 'role' => 'shared', 'connection' => 'netbank-reserve', 'retain' => [], 'residual_holder' => $target->principalReference],
+        ['account' => $dedicated, 'role' => 'dedicated', 'connection' => 'netbank-primary', 'retain' => [], 'residual_holder' => $dedicatedTarget->principalReference],
+    ]];
+    $bank = $this->mock(NetbankFundingApiClient::class);
+    $balance = fn (int $minor): array => [
+        'available_balance' => $minor, 'currency' => 'PHP', 'fetched_at' => now()->toIso8601String(),
+        'raw' => ['available_balance' => ['num' => (string) $minor]],
+    ];
+    $bank->shouldReceive('balance')->with($shared)->andReturn($balance(1700));
+    $bank->shouldReceive('balance')->with($dedicated)->andReturn($balance(1), $balance(0));
+    $path = tempnam(sys_get_temp_dir(), 'cutover-');
+    file_put_contents($path, Yaml::dump($manifest));
+    try {
+        $run = function (bool $execute, string $evidence = 'fixture-review') use ($path, $return): array {
+            $exit = Artisan::call('x-change:treasury:baseline:apply', [
+                'path' => $path, '--return' => $return->reference, '--evidence' => $evidence,
+                '--execute-fixture' => $execute,
+            ]);
+
+            return [$exit, json_decode(Artisan::output(), true)];
+        };
+        expect($run(true)[1]['apply'])->toBe('blocked')
+            ->and($return->refresh()->status)->toBe('held')->and($fee->refresh()->status)->toBe('review_required');
+        [$exit, $preview] = $run(false);
+        expect($exit)->toBe(0)->and($preview['apply'])->toBe('fixture_ready')
+            ->and($return->refresh()->status)->toBe('held');
+        expect($run(true)[1]['apply'])->toBe('applied')->and($run(true)[1]['apply'])->toBe('replayed')
+            ->and($fee->refresh()->status)->toBe('closed_without_sweep')
+            ->and($return->refresh()->status)->toBe('released')->and($return->submitted_at)->toBeNull()
+            ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe(1700)
+            ->and(TreasuryPositionOperation::query()->where('operation_reference', $preview['gqcc']['reference'])->count())->toBe(1);
+        expect($run(true, 'different-review')[0])->toBe(1);
+    } finally {
+        unlink($path);
+    }
 });

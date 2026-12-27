@@ -223,6 +223,7 @@ use LBHurtado\XChange\Console\Commands\Slices\DeliverVoucherSliceExecutionJourna
 use LBHurtado\XChange\Console\Commands\StoredValue\BackfillStoredValueAuditCommand;
 use LBHurtado\XChange\Console\Commands\StoredValue\DeliverStoredValueAuditJournalCommand;
 use LBHurtado\XChange\Console\Commands\StoredValue\ReconcileStoredValueAuditCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\ApplyTreasuryFreshStartCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\AttestCommercialAccountingCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\AuditProviderAttributionCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\AuthorizeTreasuryOperatorCommand;
@@ -2081,6 +2082,7 @@ class XChangeServiceProvider extends ServiceProvider
                 CaptureTreasuryBaselineCommand::class,
                 VerifyTreasuryBaselineCommand::class,
                 ValidateTreasuryFreshStartCommand::class,
+                ApplyTreasuryFreshStartCommand::class,
                 ReleaseExpiredPayCodeReservesCommand::class,
                 ProvisionSystemPrincipalCommand::class,
                 ProvisionTreasuryCommand::class,
