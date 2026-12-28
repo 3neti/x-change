@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
 use Laravel\Passport\Client;
@@ -28,7 +29,6 @@ use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\PaymentGateway\Adapters\NetbankAccountTransferProvider;
-use LBHurtado\PaymentGateway\Data\NetbankAccountTransferCheckResult;
 use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
@@ -3104,7 +3104,7 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $pending->reference]);
     $job = new AdvanceReserveIssuanceJob($pending->id);
     $advance = app(AdvanceReserveBackedIssuance::class);
-    $reportsDetailedEvidence = class_exists(NetbankAccountTransferCheckResult::class);
+    Log::spy();
     foreach ([
         ['debit_missing', 10, 0],
         ['credit_missing', 10, 1],
@@ -3113,15 +3113,19 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
         ['credit_missing', 60, 4],
         ['credit_conflicting', 10, 4],
     ] as [$evidenceOutcome, $delay, $misses]) {
-        if (! $reportsDetailedEvidence) {
-            [$evidenceOutcome, $delay, $misses] = ['uncertain', 10, 0];
-        }
         $job->handle($advance);
         $this->getJson($status)->assertOk()->assertJsonPath('status', 'processing')
             ->assertJsonPath('pay_code', null)->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
             ->assertJsonPath('escrow_check.evidence_outcome', $evidenceOutcome)
             ->assertJsonPath('escrow_check.credit_missing_checks', $misses)
             ->assertJsonPath('escrow_check.retry_at', now()->timestamp + $delay);
+        Log::shouldHaveReceived('info')->withArgs(
+            fn (string $message, array $context): bool => $message === 'Reserve escrow verification'
+                && $context['provider_transaction_id'] === $transaction
+                && $context['evidence_outcome'] === $evidenceOutcome
+                && $context['credit_missing_checks'] === $misses
+                && $context['retry_at'] === now()->timestamp + $delay,
+        )->once();
         expect($pending->refresh()->treasury_posted_at)->toBeNull();
         $this->travel($delay - 1)->seconds();
         $job->handle($advance);
@@ -3132,7 +3136,7 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     $issued = $this->getJson($status)->assertOk()->assertJsonPath('status', 'issued')
         ->assertJsonPath('voucher.amount', 500)->assertJsonPath('escrow_check.outcome', 'verified')
         ->assertJsonPath('escrow_check.trigger', 'worker')
-        ->assertJsonPath('escrow_check.evidence_outcome', $reportsDetailedEvidence ? 'both_ledgers_verified' : 'settled')
+        ->assertJsonPath('escrow_check.evidence_outcome', 'both_ledgers_verified')
         ->assertJsonStructure(['voucher' => ['stamp_presentation', 'claim_qr', 'share_card_url']]);
     $code = $issued->json('voucher.code');
     expect($code)->toBeString();
