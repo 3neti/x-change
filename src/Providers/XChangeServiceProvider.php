@@ -243,6 +243,7 @@ use LBHurtado\XChange\Console\Commands\Treasury\RedactTreasurySensitiveMetadataC
 use LBHurtado\XChange\Console\Commands\Treasury\RefreshTreasuryLiquidityCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ReleaseExpiredPayCodeReservesCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\RepairMissingDisbursementPostingsCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\ReviewTreasuryProductionCutoverCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\SimulateTreasuryProviderDepositCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ValidateTreasuryFreshStartCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\VerifyTreasuryBaselineCommand;
@@ -2082,6 +2083,7 @@ class XChangeServiceProvider extends ServiceProvider
                 CaptureTreasuryBaselineCommand::class,
                 VerifyTreasuryBaselineCommand::class,
                 ValidateTreasuryFreshStartCommand::class,
+                ReviewTreasuryProductionCutoverCommand::class,
                 ApplyTreasuryFreshStartCommand::class,
                 ReleaseExpiredPayCodeReservesCommand::class,
                 ProvisionSystemPrincipalCommand::class,
