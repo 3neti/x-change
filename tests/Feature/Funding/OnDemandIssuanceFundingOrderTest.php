@@ -3325,3 +3325,77 @@ it('serves the local browser fixture through the real funding routes', function 
     expect(FundingSettlement::query()->where('funding_intent_id', $intent->getKey())->count())->toBe(1);
     expect($order->events()->where('event_type', 'pay_code_issued')->count())->toBe(1);
 });
+
+it('closes a failed public batch backed by an already credited depleted funding hold', function (): void {
+    Queue::fake();
+    enableNetbankTreasuryForTests();
+    $user = actingAsTestUser(0);
+    $wallet = $user->wallet()->where('slug', 'platform')->sole();
+    $order = issuanceFundingOrder($user, 'depleted-batch-opening-cutover');
+    $order->forceFill([
+        'account_reference' => 'wallet:'.$wallet->uuid,
+        'required_amount_minor' => 8500, 'on_demand_amount_minor' => 8500, 'expected_payment_minor' => 8500,
+        'metadata' => ['source' => 'public.auto-generate.batch'],
+    ])->saveQuietly();
+    $intent = onDemandFundingIntent($wallet->uuid, onDemandFundingObservation(8500), 8500);
+    $order->forceFill(['funding_intent_id' => $intent->id])->saveQuietly();
+    app(SettleVerifiedFundingIntent::class)->handle($intent);
+    $order->refresh();
+
+    $hold = TreasuryAllocation::query()->with('releasePosition')->where('allocation_reference', $order->treasury_hold_reference)->sole();
+    app(TreasuryHoldOperationContract::class)->consume(new \LBHurtado\Wallet\Treasury\Data\TreasuryHoldConsumptionData(
+        'fixture-batch-order-draw', $hold->allocation_reference, $hold->releasePosition->position_reference,
+        8500, 'PHP', 'fixture-batch-order-draw', 'issuance-funding-order:'.$order->reference,
+    ));
+    $draw = $hold->operations()->where('operation_type', 'draw')->sole();
+    $order->forceFill(['status' => PayCodeIssuanceFundingOrderStatus::IssuanceAttention, 'version' => $order->version + 2])->saveQuietly();
+    foreach (['issuance_batch_issued', 'batch_issuance_failure_reclassified'] as $offset => $event) {
+        $order->events()->create([
+            'event_type' => $event, 'sequence' => $order->version - 1 + $offset,
+            'to_status' => $offset === 0 ? 'issued' : 'issuance_attention',
+            'actor_type' => 'fixture', 'actor_id' => 'fixture', 'occurred_at' => now(),
+        ]);
+    }
+    $batch = \LBHurtado\XChange\Models\IssuanceBatch::query()->create([
+        'funding_order_id' => $order->id, 'source' => 'public.auto-generate.batch', 'status' => 'partially_issued',
+        'currency' => 'PHP', 'normalized_fingerprint' => str_repeat('a', 64),
+    ]);
+    $batch->items()->create([
+        'ordinal' => 1, 'source_row' => 1, 'status' => 'failed', 'currency' => 'PHP',
+        'amount_minor' => 8500, 'row_fingerprint' => str_repeat('b', 64),
+    ]);
+    $checkout = \LBHurtado\XChange\Models\Checkout::query()->create([
+        'funding_order_id' => $order->id, 'source' => 'public.auto-generate.batch', 'status' => 'attention',
+        'owner_type' => $user::class, 'owner_id' => (string) $user->id,
+    ]);
+
+    $approved = [
+        'id' => $order->id, 'batch_id' => $batch->id, 'draw_id' => $draw->id,
+        'posting_id' => $draw->position_operation_id, 'amount_minor' => 8500, 'evidence' => 'fixture-existing-credit',
+    ];
+    $close = fn (array $entry) => app(\LBHurtado\XChange\Services\Treasury\CloseDepletedBatchOrderForCutover::class)->run(
+        $entry, 'netbank-primary', str_repeat('f', 64), 'fixture-operator',
+    );
+    $positionOperations = TreasuryPositionOperation::query()->count();
+    $balance = treasuryClientFundsLedger($user)->getBalanceIntAttribute();
+    expect($balance)->toBe(8500);
+    expect(fn () => DB::transaction(fn () => $close([...$approved, 'posting_id' => 99999])))
+        ->toThrow(DomainException::class, 'exact, unreversed Client Funds posting');
+    expect(fn () => DB::transaction(function () use ($close, $approved): void {
+        $close($approved);
+        throw new RuntimeException('fixture order rollback');
+    }))->toThrow(RuntimeException::class, 'fixture order rollback');
+    expect($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::IssuanceAttention)
+        ->and($batch->refresh()->status->value)->toBe('partially_issued')
+        ->and($checkout->refresh()->status)->toBe('attention');
+
+    expect(DB::transaction(fn () => $close($approved)))->toBe($order->id)
+        ->and($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Cancelled)
+        ->and($batch->refresh()->status->value)->toBe('cancelled')
+        ->and($checkout->refresh()->status)->toBe('cancelled')
+        ->and(data_get($order->metadata, 'opening_cutover.new_credit_minor'))->toBe(0);
+    expect(fn () => DB::transaction(fn () => $close($approved)))->toThrow(DomainException::class, 'approved closure')
+        ->and($order->events()->where('event_type', 'opening_cutover_depleted_batch_closed')->count())->toBe(1)
+        ->and(TreasuryPositionOperation::query()->count())->toBe($positionOperations)
+        ->and(treasuryClientFundsLedger($user)->getBalanceIntAttribute())->toBe($balance);
+});

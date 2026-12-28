@@ -40,6 +40,7 @@ final readonly class ApplyProductionTreasuryCutover
         private CloseStoredValueForCutover $storedValue,
         private CloseRejectedPayoutForCutover $rejectedPayouts,
         private CloseFundingResidualForCutover $fundingResiduals,
+        private CloseDepletedBatchOrderForCutover $depletedOrders,
         private TreasuryOpeningCutoverContract $wallet,
         private TreasuryInventoryOperationContract $inventory,
         private TreasuryInventoryPositionReadModelContract $inventoryRead,
@@ -94,6 +95,10 @@ final readonly class ApplyProductionTreasuryCutover
                 $closedReturns[] = $this->heldReturns->run(
                     $return, $plans['shared']['connection'], $plans['dedicated']['connection'], $residual['position'], $digest,
                 );
+            }
+            $closedOrders = [];
+            foreach ($manifest['depleted_orders'] ?? [] as $entry) {
+                $closedOrders[] = $this->depletedOrders->run($entry, $plans['shared']['connection'], $digest, $manifest['operator']);
             }
             $this->assertNoProviderWork($plans->pluck('connection')->all());
 
@@ -173,6 +178,7 @@ final readonly class ApplyProductionTreasuryCutover
                 'checkpoints' => $manifest['checkpoints'],
                 'reversed_pay_codes' => $releases,
                 'closed_returns' => $closedReturns,
+                'closed_orders' => $closedOrders,
                 'closed_stored_value' => $closedStoredValue,
                 'closed_payouts' => $closedPayouts,
                 'closed_residuals' => $closedResiduals,
@@ -206,7 +212,9 @@ final readonly class ApplyProductionTreasuryCutover
                 config('wallet.wallet.table', 'wallets'),
                 'vouchers', 'voucher_claims', 'x_change_voucher_slice_executions', 'x_change_stored_value_holder_bindings',
                 'x_change_reserve_transfers', 'disbursement_reconciliations',
-                'x_change_pay_code_issuance_funding_orders', 'x_change_revenue_sweeps', 'x_change_revenue_sweep_requests',
+                'x_change_pay_code_issuance_funding_orders', 'x_change_pay_code_issuance_funding_order_events',
+                'x_change_issuance_batches', 'x_change_issuance_batch_items', 'x_change_checkouts',
+                'x_change_checkout_refund_cases', 'x_change_revenue_sweeps', 'x_change_revenue_sweep_requests',
             ];
             $grammar = $database->getQueryGrammar();
             $quoted = array_map($grammar->wrapTable(...), $tables);
@@ -280,7 +288,7 @@ final readonly class ApplyProductionTreasuryCutover
     private function validate(array $manifest): void
     {
         $rules = [
-            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,stored_value,rejected_payouts,funding_residuals,adjustments,operator',
+            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,stored_value,rejected_payouts,funding_residuals,depleted_orders,adjustments,operator',
             'plan.opening' => 'required|array:mode,currency,accounts',
             'plan.gqcc' => 'required|array:return,evidence,fee_evidence',
             'plan.gqcc.return' => 'required|string|max:191',
@@ -326,6 +334,14 @@ final readonly class ApplyProductionTreasuryCutover
             'plan.funding_residuals.*.order' => 'required|string|max:191|distinct:strict',
             'plan.funding_residuals.*.amount_minor' => 'required|integer:strict|min:1',
             'plan.funding_residuals.*.evidence' => 'required|string|max:191',
+            'plan.depleted_orders' => 'sometimes|array|list',
+            'plan.depleted_orders.*' => 'required|array:id,batch_id,draw_id,posting_id,amount_minor,evidence',
+            'plan.depleted_orders.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.batch_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.draw_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.posting_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.depleted_orders.*.evidence' => 'required|string|max:191',
             'plan.adjustments' => 'present|array|list',
             'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence,royalty_principal',
             'plan.adjustments.*.position' => 'required|string|max:191|distinct:strict',
