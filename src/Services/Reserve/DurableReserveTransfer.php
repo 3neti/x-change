@@ -11,7 +11,6 @@ use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
-use LBHurtado\PaymentGateway\Data\NetbankAccountTransferCheckResult;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionOperationType;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
@@ -212,11 +211,20 @@ final class DurableReserveTransfer
             $checked->status === 'review_required' => 'frozen_transfer_evidence_mismatch',
             $result->providerTransactionId !== $current->provider_transaction_id => 'transaction_id_mismatch',
             $lookupFailed => 'transfer_lookup_failed',
-            $result instanceof NetbankAccountTransferCheckResult => $result->evidenceOutcome,
-            default => $result->status->value,
+            default => $this->reportedEvidenceOutcome($result),
         };
 
         return [$checked, $outcome];
+    }
+
+    private function reportedEvidenceOutcome(AccountTransferResultData $result): string
+    {
+        // Adapters can report a diagnostic field on the EMI result without changing the settlement contract.
+        $outcome = $result->toArray()['evidenceOutcome'] ?? null;
+
+        return is_string($outcome) && preg_match('/\A[a-z][a-z_]{0,63}\z/', $outcome) === 1
+            ? $outcome
+            : $result->status->value;
     }
 
     private function assertSandboxProvider(ReserveTransfer $transfer, AccountTransferProvider $provider): void
