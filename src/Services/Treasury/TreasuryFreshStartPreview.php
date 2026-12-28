@@ -98,7 +98,7 @@ final readonly class TreasuryFreshStartPreview
                 $bankStatus = 'treasury_changed_during_bank_read';
             }
 
-            $reports[] = $this->compare($plan, $resource, $after, $bank, $bankAt, $bankStatus);
+            $reports[] = $this->compare($plan, $resource, $after, $bank, $bankAt, $bankStatus) + ['inventory_reference' => $inventory, 'resource' => $resource];
         }
 
         return [

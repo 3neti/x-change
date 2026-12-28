@@ -6,6 +6,7 @@ namespace LBHurtado\XChange\Services\Treasury;
 
 use DomainException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReleaseData;
@@ -23,13 +24,14 @@ final readonly class TreasuryFreshStartApply
         private DurableReserveTransfer $transfers,
         private TreasuryPositionOperationContract $positions,
         private ReserveTransferJournal $journal,
+        private TreasuryFreshStartFixturePostings $openingEntries,
     ) {}
 
     /** @return array<string, mixed> */
     public function run(array $manifest, string $returnReference, string $evidence, bool $execute): array
     {
-        if ($execute && ! app()->environment('testing')) {
-            throw new DomainException('Fresh-start execution is enabled only in the test environment.');
+        if ($execute && ! $this->openingEntries->isFixtureDatabase()) {
+            throw new DomainException('Fresh-start execution is enabled only against the in-memory fixture database.');
         }
         if (! preg_match('/\A[A-Za-z0-9._:-]{1,120}\z/', $evidence)) {
             throw new DomainException('Supply the reference to the approval and no-submission evidence.');
@@ -57,7 +59,23 @@ final readonly class TreasuryFreshStartApply
             $this->transfers->assertHold($return);
             $hold = TreasuryPositionOperation::query()->with('destinationPosition')
                 ->where('operation_reference', $return->hold_operation_reference)->firstOrFail();
-            $report = $this->preview->validate($manifest);
+            $approved = $manifest['opening_entries'] ?? null;
+            $approvedRules = [
+                'entries' => 'required|array:bank,positions',
+                'entries.bank' => 'required|array:shared,dedicated',
+                'entries.bank.shared' => 'required|integer|min:0',
+                'entries.bank.dedicated' => 'required|integer|min:0',
+                'entries.positions' => 'present|array|list',
+                'entries.positions.*' => 'required|array:position,opening_minor,closing_minor,disposition',
+                'entries.positions.*.position' => 'required|string|distinct:strict',
+                'entries.positions.*.opening_minor' => 'required|integer|min:0',
+                'entries.positions.*.closing_minor' => 'required|integer|min:0',
+                'entries.positions.*.disposition' => 'required|string|max:191',
+            ];
+            if ($approved !== null && Validator::make(['entries' => $approved], $approvedRules)->fails()) {
+                throw new DomainException('Invalid opening entries. Specify bank checkpoints and each position’s opening, closing, and disposition.');
+            }
+            $report = $this->preview->validate(array_diff_key($manifest, ['opening_entries' => true]));
             $accounts = collect($report['accounts'])->keyBy('role');
             $shared = $accounts['shared'];
             $dedicated = $accounts['dedicated'];
@@ -83,13 +101,41 @@ final readonly class TreasuryFreshStartApply
                 throw new DomainException('GQCC state does not match this cutover or its original receipt.');
             }
 
-            $expected = $replay ? [] : [$source => -1700, $destination => 1700];
-            $changes = collect($report['accounts'])->flatMap(fn (array $account): array => $account['positions'])
-                ->filter(fn (array $row): bool => $row['change_minor'] !== 0)->pluck('change_minor', 'position')->all();
-            ksort($expected);
-            ksort($changes);
-            $ready = $report['bank_reads_verified'] && $accounts->every('target_available') && $changes === $expected;
+            $gqcc = $replay ? [] : [$source => -1700, $destination => 1700];
+            $approvedRows = array_column($approved['positions'] ?? [], null, 'position');
+            $postings = [];
+            $ready = $report['bank_reads_verified'] && $accounts->every('target_available');
+            foreach ($report['accounts'] as $account) {
+                if ($approved !== null && $account['bank_available_minor'] !== $approved['bank'][$account['role']]) {
+                    $ready = false;
+                }
+                foreach ($account['positions'] as $row) {
+                    $position = $row['position'];
+                    $opening = $row['amount_minor'] + ($gqcc[$position] ?? 0);
+                    $closing = $row['target_minor'];
+                    if ($closing === null || $opening === $closing) {
+                        continue;
+                    }
+                    $entry = $approvedRows[$position] ?? [];
+                    $ready = $ready && ! $replay && $opening >= 0
+                        && $opening === ($entry['opening_minor'] ?? null)
+                        && $closing === ($entry['closing_minor'] ?? null);
+                    $postings[] = [
+                        'account' => $account['account'],
+                        'position' => $position,
+                        'opening_minor' => $opening,
+                        'closing_minor' => $closing,
+                        'delta_minor' => $closing - $opening,
+                        'disposition' => $entry['disposition'] ?? null,
+                    ];
+                    unset($approvedRows[$position]);
+                }
+            }
+            $ready = $ready && ($replay || $approvedRows === []);
             $report['apply'] = $ready ? 'fixture_ready' : 'blocked';
+            $report['position_postings_after_gqcc'] = $postings;
+            $report['inventory_postings'] = $accounts->map(fn (array $account): ?int => $account['current_gap_minor'] === null
+                ? null : -$account['current_gap_minor'])->all();
             $report['gqcc'] = [
                 'reference' => $reference,
                 'evidence' => $evidence,
@@ -116,6 +162,7 @@ final readonly class TreasuryFreshStartApply
                 ));
                 $return->forceFill(['status' => 'released'])->save();
                 $this->journal->recordHoldRelease($return, 'fresh_start_cancelled_before_submission');
+                $this->openingEntries->post($report['accounts'], $postings, $audit, $evidence);
                 $fee->forceFill(['status' => 'closed_without_sweep', 'reason' => $reason, 'next_check_at' => null])->save();
             }
             $report['apply'] = $replay ? 'replayed' : 'applied';

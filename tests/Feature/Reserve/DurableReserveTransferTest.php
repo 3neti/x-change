@@ -32,13 +32,16 @@ use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionProvisioningContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDefinitionData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryInventory;
+use LBHurtado\Wallet\Treasury\Models\TreasuryInventoryOperation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
@@ -2598,7 +2601,7 @@ it('reserves and authorizes a commissioned sandbox Issue click exactly once', fu
     Http::assertNothingSent();
 });
 
-it('previews the two-account cutover and closes the GQCC return and fee once', function (): void {
+it('previews the two-account cutover and closes the GQCC return and fee once', function (bool $full): void {
     $shared = '113-001-00001-9';
     $dedicated = '113-001-00006-8';
     [$owner, $posted] = postedReserveForIssuance(amount: 1700, source: $dedicated, destination: $shared);
@@ -2637,13 +2640,82 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
         ['account' => $shared, 'role' => 'shared', 'connection' => 'netbank-reserve', 'retain' => [], 'residual_holder' => $target->principalReference],
         ['account' => $dedicated, 'role' => 'dedicated', 'connection' => 'netbank-primary', 'retain' => [], 'residual_holder' => $dedicatedTarget->principalReference],
     ]];
+    $seedRows = [];
+    if ($full) {
+        $arnel = actingAsTestUser(0);
+        $arnelPosition = collect($portfolios->provision($arnel, ['netbank-reserve'])->positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+        $manifest['accounts'][0]['retain'] = [['principal' => $arnelPosition->principalReference, 'amount' => '20.60']];
+        $seed = function ($position, int $amount) use (&$seedRows): void {
+            $row = TreasuryPosition::query()->where('position_reference', $position->positionReference)->sole();
+            $wallet = Wallet::query()->findOrFail($row->internal_ledger_id);
+            Wallet::query()->whereKey($wallet->id)->update(['balance' => $amount]);
+            app(BookkeeperServiceInterface::class)->forget($wallet);
+            $seedRows[$position->positionReference] = $amount;
+        };
+        $create = function ($principal, $template, TreasuryPositionPurpose $purpose, string $name) {
+            $ref = 'fixture-cutover:'.$name;
+
+            return app(TreasuryPositionProvisioningContract::class)->provision(
+                $principal,
+                new TreasuryPositionDefinitionData(
+                    $ref, $template->principalReference, $ref, $template->settlementResourceReference,
+                    'cash_at_bank', 'netbank', $template->connectionReference, 'PHP', 2,
+                    $purpose, $template->custodyMode, $template->legalProfile, $template->legalProfileVersion, $ref,
+                ),
+            );
+        };
+        $seed($target, 510287);
+        $seed($arnelPosition, 2060);
+        $seed($dedicatedTarget, 599);
+        $dedicatedRevenue = $create($owner, $dedicatedTarget, TreasuryPositionPurpose::ProductRevenue, 'dedicated-product');
+        $seed($dedicatedRevenue, 28250);
+        foreach ([9390, 70480, 20000] as $amount) {
+            $other = actingAsTestUser(0);
+            $otherPosition = collect($portfolios->provision($other, ['netbank-reserve'])->positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+            $seed($otherPosition, $amount);
+        }
+        foreach ([
+            [TreasuryPositionPurpose::PayCodeReserve, 65550],
+            [TreasuryPositionPurpose::BeneficiaryPayoutPayable, 15537],
+            [TreasuryPositionPurpose::AccountFundingReserve, 408370],
+            [TreasuryPositionPurpose::ProductRevenue, 155570],
+            [TreasuryPositionPurpose::RoyaltyPayable, 56120],
+        ] as [$purpose, $amount]) {
+            $principal = actingAsTestUser(0);
+            $template = collect($portfolios->provision($principal, ['netbank-reserve'])->positions)->firstWhere('purpose', TreasuryPositionPurpose::ClientFunds);
+            $position = match ($purpose) {
+                TreasuryPositionPurpose::PayCodeReserve, TreasuryPositionPurpose::BeneficiaryPayoutPayable => collect($portfolios->provision($principal, ['netbank-reserve'])->positions)->firstWhere('purpose', $purpose),
+                default => $create($principal, $template, $purpose, $purpose->value),
+            };
+            $seed($position, $amount);
+        }
+        $inventory = app(TreasuryInventoryOperationContract::class);
+        $inventory->recognize(new TreasuryInventoryRecognitionData('fixture-shared-opening', 'inventory:reserve', 'resource:reserve', 1315064 - 1700, 'PHP', 'requested', 'fixture-shared-opening', externalReference: 'fixture-seed'));
+        $inventory->recognize(new TreasuryInventoryRecognitionData('fixture-dedicated-opening', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', 28849, 'PHP', 'requested', 'fixture-dedicated-opening', externalReference: 'fixture-seed'));
+
+        unset($seedRows[$arnelPosition->positionReference]);
+        $seedRows[$target->positionReference] += 1700;
+        $entries = [];
+        foreach ($seedRows as $ref => $amount) {
+            $entries[] = [
+                'position' => $ref, 'opening_minor' => $amount,
+                'closing_minor' => match ($ref) {
+                    $target->positionReference => 670231,
+                    $dedicatedTarget->positionReference => 117750,
+                    default => 0,
+                },
+                'disposition' => 'fixture-approved-opening',
+            ];
+        }
+        $manifest['opening_entries'] = ['bank' => ['shared' => 672291, 'dedicated' => 117750], 'positions' => $entries];
+    }
     $bank = $this->mock(NetbankFundingApiClient::class);
     $balance = fn (int $minor): array => [
         'available_balance' => $minor, 'currency' => 'PHP', 'fetched_at' => now()->toIso8601String(),
         'raw' => ['available_balance' => ['num' => (string) $minor]],
     ];
-    $bank->shouldReceive('balance')->with($shared)->andReturn($balance(1700));
-    $bank->shouldReceive('balance')->with($dedicated)->andReturn($balance(1), $balance(0));
+    $bank->shouldReceive('balance')->with($shared)->andReturn($balance($full ? 672291 : 1700));
+    $bank->shouldReceive('balance')->with($dedicated)->andReturn($balance(1), $balance($full ? 117750 : 0));
     $path = tempnam(sys_get_temp_dir(), 'cutover-');
     file_put_contents($path, Yaml::dump($manifest));
     try {
@@ -2660,13 +2732,45 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
         [$exit, $preview] = $run(false);
         expect($exit)->toBe(0)->and($preview['apply'])->toBe('fixture_ready')
             ->and($return->refresh()->status)->toBe('held');
-        expect($run(true)[1]['apply'])->toBe('applied')->and($run(true)[1]['apply'])->toBe('replayed')
+        if ($full) {
+            expect($preview['inventory_postings'])->toBe(['shared' => -642773, 'dedicated' => 88901])
+                ->and($preview['position_postings_after_gqcc'])->toHaveCount(11);
+            $fail = true;
+            TreasuryInventoryOperation::creating(function ($operation) use (&$fail): void {
+                if ($fail && str_starts_with($operation->operation_reference, 'fresh-start-inventory:')
+                    && $operation->amount_minor === 88901) {
+                    throw new RuntimeException('Fixture failure after shared inventory posting.');
+                }
+            });
+            expect($run(true)[0])->toBe(1)
+                ->and($return->refresh()->status)->toBe('held')
+                ->and($fee->refresh()->status)->toBe('review_required')
+                ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(0)
+                ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(0);
+            $fail = false;
+            $afterRollback = $run(false)[1];
+            expect($afterRollback['apply'])->toBe('fixture_ready')
+                ->and($afterRollback['position_postings_after_gqcc'])->toBe($preview['position_postings_after_gqcc'])
+                ->and($afterRollback['inventory_postings'])->toBe($preview['inventory_postings']);
+        }
+        expect($run(true)[1]['apply'])->toBe('applied');
+        $replay = $run(true)[1];
+        expect($replay['apply'])->toBe('replayed')
+            ->and($replay['position_postings_after_gqcc'])->toBe([])
+            ->and($replay['inventory_postings'])->toBe(['shared' => 0, 'dedicated' => 0])
             ->and($fee->refresh()->status)->toBe('closed_without_sweep')
             ->and($return->refresh()->status)->toBe('released')->and($return->submitted_at)->toBeNull()
-            ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe(1700)
+            ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe($full ? 670231 : 1700)
             ->and(TreasuryPositionOperation::query()->where('operation_reference', $preview['gqcc']['reference'])->count())->toBe(1);
+        if ($full) {
+            $balances = app(TreasuryAccountBalanceReadModel::class);
+            expect($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(117750)
+                ->and($balances->connectionBalanceMinor($arnel, 'netbank', 'netbank-reserve', 'PHP'))->toBe(2060)
+                ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(12)
+                ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(2);
+        }
         expect($run(true, 'different-review')[0])->toBe(1);
     } finally {
         unlink($path);
     }
-});
+})->with([false, true]);
