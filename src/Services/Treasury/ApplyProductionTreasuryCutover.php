@@ -36,6 +36,11 @@ final readonly class ApplyProductionTreasuryCutover
     public function __construct(
         private TreasuryFreshStartApply $preview,
         private ReverseSystemFundingPayCodeForCutover $fundingCodes,
+        private CloseHeldReturnForCutover $heldReturns,
+        private CloseStoredValueForCutover $storedValue,
+        private CloseRejectedPayoutForCutover $rejectedPayouts,
+        private CloseFundingResidualForCutover $fundingResiduals,
+        private CloseDepletedBatchOrderForCutover $depletedOrders,
         private TreasuryOpeningCutoverContract $wallet,
         private TreasuryInventoryOperationContract $inventory,
         private TreasuryInventoryPositionReadModelContract $inventoryRead,
@@ -80,7 +85,39 @@ final readonly class ApplyProductionTreasuryCutover
                     throw new DomainException('The reviewed bank or inventory checkpoint changed.');
                 }
             }
+            $shared = collect($report['accounts'])->firstWhere('role', 'shared');
+            $residual = collect($shared['positions'])->first(
+                fn (array $row): bool => $row['purpose'] === 'client_funds'
+                    && $row['principal'] === $plans['shared']['residual_holder'],
+            );
+            $closedReturns = [];
+            foreach ($manifest['held_returns'] ?? [] as $return) {
+                $closedReturns[] = $this->heldReturns->run(
+                    $return, $plans['shared']['connection'], $plans['dedicated']['connection'], $residual['position'], $digest,
+                );
+            }
+            $closedOrders = [];
+            foreach ($manifest['depleted_orders'] ?? [] as $entry) {
+                $closedOrders[] = $this->depletedOrders->run($entry, $plans['shared']['connection'], $digest, $manifest['operator']);
+            }
             $this->assertNoProviderWork($plans->pluck('connection')->all());
+
+            $closedStoredValue = [];
+            foreach ($manifest['stored_value'] ?? [] as $entry) {
+                $closedStoredValue[] = $this->storedValue->run($entry, $plans['shared']['connection'], $digest);
+            }
+
+            $closedPayouts = [];
+            foreach ($manifest['rejected_payouts'] ?? [] as $entry) {
+                $closedPayouts[] = $this->rejectedPayouts->run(
+                    $entry, $plans['shared']['connection'], $residual['position'], $digest,
+                );
+            }
+
+            $closedResiduals = [];
+            foreach ($manifest['funding_residuals'] ?? [] as $entry) {
+                $closedResiduals[] = $this->fundingResiduals->run($entry, $plans['shared']['connection'], $digest);
+            }
 
             $releases = [];
             foreach ($manifest['system_pay_codes'] as $code) {
@@ -98,7 +135,11 @@ final readonly class ApplyProductionTreasuryCutover
                     TreasuryPositionPurpose::AccountFundingReserve,
                 ];
                 foreach ($current as $position) {
-                    if (! in_array($position->purpose, $adjustable, true)
+                    $row = $expected[$position->positionReference] ?? [];
+                    $royaltyClosure = $position->purpose === TreasuryPositionPurpose::RoyaltyPayable
+                        && isset($row['royalty_principal'])
+                        && $row['closing_minor'] === 0;
+                    if (! in_array($position->purpose, $adjustable, true) && ! $royaltyClosure
                         && $position->balanceMinor !== ($targets[$position->positionReference] ?? 0)) {
                         throw new DomainException('An obligation remains open in '.$position->positionReference.'. Resolve it before adjusting opening balances.');
                     }
@@ -136,6 +177,11 @@ final readonly class ApplyProductionTreasuryCutover
                 'approval' => $digest,
                 'checkpoints' => $manifest['checkpoints'],
                 'reversed_pay_codes' => $releases,
+                'closed_returns' => $closedReturns,
+                'closed_orders' => $closedOrders,
+                'closed_stored_value' => $closedStoredValue,
+                'closed_payouts' => $closedPayouts,
+                'closed_residuals' => $closedResiduals,
                 'adjustments' => $manifest['adjustments'],
                 'gqcc_retirement_reference' => $report['gqcc']['reference'],
                 'gqcc_credit_minor' => 0,
@@ -162,10 +208,13 @@ final readonly class ApplyProductionTreasuryCutover
             // Hold the accounting and claim write fence only for this bounded transaction.
             $tables = [
                 'treasury_inventories', 'treasury_positions', 'treasury_position_operations',
+                'treasury_allocations', 'treasury_allocation_operations',
                 config('wallet.wallet.table', 'wallets'),
                 'vouchers', 'voucher_claims', 'x_change_voucher_slice_executions', 'x_change_stored_value_holder_bindings',
                 'x_change_reserve_transfers', 'disbursement_reconciliations',
-                'x_change_pay_code_issuance_funding_orders', 'x_change_revenue_sweeps', 'x_change_revenue_sweep_requests',
+                'x_change_pay_code_issuance_funding_orders', 'x_change_pay_code_issuance_funding_order_events',
+                'x_change_issuance_batches', 'x_change_issuance_batch_items', 'x_change_checkouts',
+                'x_change_checkout_refund_cases', 'x_change_revenue_sweeps', 'x_change_revenue_sweep_requests',
             ];
             $grammar = $database->getQueryGrammar();
             $quoted = array_map($grammar->wrapTable(...), $tables);
@@ -186,7 +235,7 @@ final readonly class ApplyProductionTreasuryCutover
                 ->orWhereIn('reserve_treasury_connection', $connections))
             ->whereNotIn('status', ['issued', 'returned', 'released'])->exists()
             || DisbursementReconciliation::query()->where('provider', 'netbank')
-                ->whereIn('status', ['pending', 'processing', 'unknown', 'submitted', 'indeterminate'])->exists()
+                ->whereIn('status', ['intent', 'pending', 'processing', 'unknown', 'submitted', 'indeterminate'])->exists()
             || PayCodeIssuanceFundingOrder::query()->whereIn('connection_reference', $connections)
                 ->whereNotIn('status', ['issued', 'cancelled', 'expired'])->exists()
             || RevenueSweepRequest::query()->whereIn('status', ['queued', 'checking'])->exists()
@@ -200,6 +249,13 @@ final readonly class ApplyProductionTreasuryCutover
         $delta = $row['closing_minor'] - $row['opening_minor'];
         $reference = 'production-opening-position:'.hash('sha256', $digest.':'.$row['position']);
         $metadata = ['opening_approval' => $digest, 'disposition_evidence' => $row['evidence']];
+        if (isset($row['royalty_principal'])) {
+            if ($row['opening_minor'] <= 0 || $row['closing_minor'] !== 0) {
+                throw new DomainException('A system royalty closure requires the full positive payable balance.');
+            }
+            $metadata['opening_disposition'] = 'system_royalty_closure';
+            $metadata['expected_principal_reference'] = $row['royalty_principal'];
+        }
         if ($delta > 0) {
             $this->wallet->creditOpeningPosition(new TreasuryPositionRecognitionData(
                 $reference, $row['position'], $delta, 'PHP', $reference, $row['evidence'], metadata: $metadata,
@@ -232,7 +288,7 @@ final readonly class ApplyProductionTreasuryCutover
     private function validate(array $manifest): void
     {
         $rules = [
-            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,adjustments,operator',
+            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,stored_value,rejected_payouts,funding_residuals,depleted_orders,adjustments,operator',
             'plan.opening' => 'required|array:mode,currency,accounts',
             'plan.gqcc' => 'required|array:return,evidence,fee_evidence',
             'plan.gqcc.return' => 'required|string|max:191',
@@ -250,12 +306,49 @@ final readonly class ApplyProductionTreasuryCutover
             'plan.system_pay_codes.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
             'plan.system_pay_codes.*.reservation' => 'required|string|max:191|distinct:strict',
             'plan.system_pay_codes.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.held_returns' => 'sometimes|array|list',
+            'plan.held_returns.*' => 'required|array:id,code,amount_minor,hold,evidence',
+            'plan.held_returns.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.held_returns.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.held_returns.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.held_returns.*.hold' => 'required|string|max:191|distinct:strict',
+            'plan.held_returns.*.evidence' => 'required|string|max:191',
+            'plan.stored_value' => 'sometimes|array|list',
+            'plan.stored_value.*' => 'required|array:id,code,amount_minor,principal,evidence',
+            'plan.stored_value.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.stored_value.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.stored_value.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.stored_value.*.principal' => 'required|string|max:191',
+            'plan.stored_value.*.evidence' => 'required|string|max:191',
+            'plan.rejected_payouts' => 'sometimes|array|list',
+            'plan.rejected_payouts.*' => 'required|array:id,code,amount_minor,transaction,hold,evidence',
+            'plan.rejected_payouts.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.rejected_payouts.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.rejected_payouts.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.rejected_payouts.*.transaction' => 'required|string|max:191|distinct:strict',
+            'plan.rejected_payouts.*.hold' => 'required|string|max:191|distinct:strict',
+            'plan.rejected_payouts.*.evidence' => 'required|string|max:191',
+            'plan.funding_residuals' => 'sometimes|array|list',
+            'plan.funding_residuals.*' => 'required|array:operation_id,order,amount_minor,evidence',
+            'plan.funding_residuals.*.operation_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.funding_residuals.*.order' => 'required|string|max:191|distinct:strict',
+            'plan.funding_residuals.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.funding_residuals.*.evidence' => 'required|string|max:191',
+            'plan.depleted_orders' => 'sometimes|array|list',
+            'plan.depleted_orders.*' => 'required|array:id,batch_id,draw_id,posting_id,amount_minor,evidence',
+            'plan.depleted_orders.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.batch_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.draw_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.posting_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.depleted_orders.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.depleted_orders.*.evidence' => 'required|string|max:191',
             'plan.adjustments' => 'present|array|list',
-            'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence',
+            'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence,royalty_principal',
             'plan.adjustments.*.position' => 'required|string|max:191|distinct:strict',
             'plan.adjustments.*.opening_minor' => 'required|integer:strict|min:0',
             'plan.adjustments.*.closing_minor' => 'required|integer:strict|min:0',
             'plan.adjustments.*.evidence' => 'required|string|max:191',
+            'plan.adjustments.*.royalty_principal' => 'sometimes|required|string|max:191',
         ];
         if (Validator::make(['plan' => $manifest], $rules)->fails()) {
             throw new DomainException('Invalid production opening manifest.');
