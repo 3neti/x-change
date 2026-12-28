@@ -3055,3 +3055,75 @@ it('closes an exact unsubmitted held return without a provider call and restores
         ->toThrow(DomainException::class, 'approved, unsubmitted')
         ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-held-return:%')->count())->toBe(1);
 });
+
+it('issues the PPDW-shaped escrow once when the exact destination credit becomes available', function (): void {
+    $source = '113-001-00006-8';
+    $destination = '113-001-00001-9';
+    [$owner, $pending] = postedReserveForIssuance(
+        pendingManual: true, amount: 50000, source: $source, destination: $destination,
+    );
+    $transaction = $pending->provider_transaction_id;
+    $details = [
+        'transaction_id' => $transaction,
+        'reference_id' => $pending->reference,
+        'source_account' => ['account_number' => $source],
+        'destination_account' => ['account_number' => $destination],
+        'customer_id' => '1234',
+        'amount' => ['cur' => 'PHP', 'num' => '50000'],
+        'fees' => [],
+        'status' => 'Settled',
+        'settlement_rail' => 'DIRECT',
+    ];
+    $entry = [
+        'transaction_id' => $transaction,
+        'reference_id' => $pending->reference,
+        'type' => 'Debit',
+        'status' => 'Settled',
+        'settlement_rail' => 'DIRECT',
+        'amount' => $details['amount'],
+    ];
+    $credit = [...$entry, 'type' => 'Credit'];
+    $client = Mockery::mock(NetbankFundingApiClient::class);
+    $client->shouldNotReceive('submitAccountTransfer');
+    $client->shouldReceive('accountTransferStatus')->with($transaction)->times(4)->andReturn($details);
+    $client->shouldReceive('accountTransactionsByReference')->with($source, $pending->reference)->times(4)
+        ->andReturn([], [$entry], [$entry], [$entry]);
+    $client->shouldReceive('accountTransactionsByReference')->with($destination, $pending->reference)->times(3)
+        ->andReturn([], [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '49999']]], [$credit]);
+    app()->instance(AccountTransferProvider::class, new NetbankAccountTransferProvider($client, requireBothLedgers: true));
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => AccountTransferProvider::class,
+        'x-change.reserve_transfer.manual_return_account_links' => [],
+    ]);
+
+    $this->actingAs($owner);
+    $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $pending->reference]);
+    $job = new AdvanceReserveIssuanceJob($pending->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    foreach (range(1, 3) as $attempt) {
+        $this->travel(10)->seconds();
+        $job->handle($advance);
+        $this->getJson($status)->assertOk()->assertJsonPath('status', 'processing')
+            ->assertJsonPath('pay_code', null)->assertJsonPath('escrow_check.outcome', 'awaiting_evidence');
+        expect($pending->refresh()->treasury_posted_at)->toBeNull();
+    }
+
+    $this->travel(10)->seconds();
+    $job->handle($advance);
+    $issued = $this->getJson($status)->assertOk()->assertJsonPath('status', 'issued')
+        ->assertJsonPath('voucher.amount', 500)->assertJsonPath('escrow_check.outcome', 'verified')
+        ->assertJsonPath('escrow_check.trigger', 'worker')
+        ->assertJsonStructure(['voucher' => ['stamp_presentation', 'claim_qr', 'share_card_url']]);
+    $code = $issued->json('voucher.code');
+    expect($code)->toBeString();
+    $job->handle($advance);
+    $this->getJson($status)->assertOk()->assertJsonPath('voucher.code', $code);
+    expect($pending->refresh()->provider_transaction_id)->toBe($transaction)
+        ->and(ReserveTransfer::query()->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.collect_attested')->count())->toBe(0);
+});

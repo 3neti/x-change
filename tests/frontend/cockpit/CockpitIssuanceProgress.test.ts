@@ -168,7 +168,7 @@ it("keeps QR Ph selected during real parent-owned status and verification pollin
   expect(qrTab().attributes("aria-selected")).toBe("true");
 });
 
-it("opens the escrow stamp and refreshes the selected account balance without reloading", async () => {
+it("opens the escrow stamp after delayed credit verification and refreshes the selected account balance without reloading", async () => {
   const pending = {
     reference: "rsv-1",
     status: "processing",
@@ -183,6 +183,7 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   const voucher = { ...issued().order.voucher!, amount: 10 };
   const preflightUrl = "/x/cockpit/quick-generate/funding-preflight";
   let preflightReads = 0;
+  let escrowReads = 0;
   let returnFreshBalance!: (value: Response) => void;
   const freshBalance = new Promise<Response>((resolve) => { returnFreshBalance = resolve; });
   const response = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
@@ -194,7 +195,9 @@ it("opens the escrow stamp and refreshes the selected account balance without re
     }
     if (String(url) === "/reserve") return response({ issuances: [pending] });
     if (String(url) === pending.status_url) {
-      return response({ ...pending, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher });
+      return ++escrowReads === 1
+        ? response(pending)
+        : response({ ...pending, status: "issued", pay_code: voucher.code, detail_url: voucher.detail_url, voucher });
     }
     return response({});
   });
@@ -214,6 +217,9 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
 
   await vi.advanceTimersByTimeAsync(4500);
+  expect(wrapper.findComponent(IssuedDialog).props("open")).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(5000);
 
   const dialog = wrapper.findComponent(IssuedDialog);
   expect(dialog.props("open")).toBe(true);
@@ -226,7 +232,8 @@ it("opens the escrow stamp and refreshes the selected account balance without re
   expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱1.49");
   expect(wrapper.get('[data-testid="cockpit-funding-summary"]').text()).toContain("₱13.51");
   expect(preflightReads).toBe(2);
-  expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url, init]) => String(url) === pending.status_url && !init?.method)).toHaveLength(2);
+  expect(fetch.mock.calls.some(([url, init]) => init?.method === "POST" && /check-escrow|confirm-collect/.test(String(url)))).toBe(false);
 });
 
 it("checks immediately when polling first discovers the transaction and opens its stamp before a worker tick", async () => {
