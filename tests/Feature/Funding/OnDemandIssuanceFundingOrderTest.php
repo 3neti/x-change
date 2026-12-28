@@ -2690,7 +2690,29 @@ it('contains a leased transfer amount adjustment outside spendable client funds'
         ->and($residualHold->refresh()->balance_minor)->toBe(1)
         ->and($residualHold->status)->toBe('active')
         ->and($payCodeReserveLedger->refresh()->getBalanceIntAttribute())->toBe(1);
+
+    $entry = [
+        'operation_id' => (int) $residualHold->backing_position_operation_id,
+        'order' => $order->reference,
+        'amount_minor' => 1,
+        'evidence' => 'fixture-residual-disposition',
+    ];
+    $close = fn (array $approved) => app(\LBHurtado\XChange\Services\Treasury\CloseFundingResidualForCutover::class)->run(
+        $approved, $order->connection_reference, str_repeat('f', 64),
+    );
+    expect(fn () => DB::transaction(fn () => $close([...$entry, 'amount_minor' => 2])))
+        ->toThrow(DomainException::class, 'approved terminal order');
+    expect(fn () => DB::transaction(function () use ($close, $entry): void {
+        $close($entry);
+        throw new RuntimeException('fixture residual rollback');
+    }))->toThrow(RuntimeException::class, 'fixture residual rollback');
+    expect($residualHold->refresh()->balance_minor)->toBe(1);
+    DB::transaction(fn () => $close($entry));
+    expect($residualHold->refresh()->balance_minor)->toBe(0)
+        ->and($residualHold->status)->toBe('released')
+        ->and($order->refresh()->status)->toBe(PayCodeIssuanceFundingOrderStatus::Issued);
 });
+
 
 it('rolls back settlement when the leased transfer adjustment drifts', function (): void {
     Queue::fake();

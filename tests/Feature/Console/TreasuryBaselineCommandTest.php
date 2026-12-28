@@ -285,4 +285,31 @@ it('attributes a stored value spend without voucher metadata to its backing Pay 
 
     expect(array_column($snapshot['pay_codes'][0]['positions'], 'balance_minor'))->toBe([16500])
         ->and(array_filter($snapshot['unattributed_obligation_minor']))->toBe([]);
+
+    $allocation = \LBHurtado\Wallet\Treasury\Models\TreasuryAllocation::query()->sole();
+    $entry = [
+        'id' => $allocation->id,
+        'code' => $voucher->code,
+        'amount_minor' => 16500,
+        'principal' => $client->principal_reference,
+        'evidence' => 'fixture-holder-disposition',
+    ];
+    $close = fn (array $row) => app(\LBHurtado\XChange\Services\Treasury\CloseStoredValueForCutover::class)->run(
+        $row, 'netbank-primary', str_repeat('d', 64),
+    );
+    expect(fn () => DB::transaction(fn () => $close([...$entry, 'amount_minor' => 20000])))
+        ->toThrow(DomainException::class, 'approved cutover record');
+    expect(fn () => DB::transaction(function () use ($close, $entry): void {
+        $close($entry);
+        throw new RuntimeException('fixture opening rollback');
+    }))->toThrow(RuntimeException::class, 'fixture opening rollback');
+    expect($allocation->refresh()->balance_minor)->toBe(16500)
+        ->and(StoredValueHolderBinding::query()->sole()->status)->toBe('active')
+        ->and($voucher->refresh()->closed_at)->toBeNull();
+
+    DB::transaction(fn () => $close($entry));
+    expect($allocation->refresh()->balance_minor)->toBe(0)
+        ->and($allocation->status)->toBe('released')
+        ->and(StoredValueHolderBinding::query()->sole()->status)->toBe('released')
+        ->and($voucher->refresh()->closed_at)->not->toBeNull();
 });

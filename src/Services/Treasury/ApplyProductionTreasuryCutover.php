@@ -37,6 +37,9 @@ final readonly class ApplyProductionTreasuryCutover
         private TreasuryFreshStartApply $preview,
         private ReverseSystemFundingPayCodeForCutover $fundingCodes,
         private CloseHeldReturnForCutover $heldReturns,
+        private CloseStoredValueForCutover $storedValue,
+        private CloseRejectedPayoutForCutover $rejectedPayouts,
+        private CloseFundingResidualForCutover $fundingResiduals,
         private TreasuryOpeningCutoverContract $wallet,
         private TreasuryInventoryOperationContract $inventory,
         private TreasuryInventoryPositionReadModelContract $inventoryRead,
@@ -93,6 +96,23 @@ final readonly class ApplyProductionTreasuryCutover
                 );
             }
             $this->assertNoProviderWork($plans->pluck('connection')->all());
+
+            $closedStoredValue = [];
+            foreach ($manifest['stored_value'] ?? [] as $entry) {
+                $closedStoredValue[] = $this->storedValue->run($entry, $plans['shared']['connection'], $digest);
+            }
+
+            $closedPayouts = [];
+            foreach ($manifest['rejected_payouts'] ?? [] as $entry) {
+                $closedPayouts[] = $this->rejectedPayouts->run(
+                    $entry, $plans['shared']['connection'], $residual['position'], $digest,
+                );
+            }
+
+            $closedResiduals = [];
+            foreach ($manifest['funding_residuals'] ?? [] as $entry) {
+                $closedResiduals[] = $this->fundingResiduals->run($entry, $plans['shared']['connection'], $digest);
+            }
 
             $releases = [];
             foreach ($manifest['system_pay_codes'] as $code) {
@@ -153,6 +173,9 @@ final readonly class ApplyProductionTreasuryCutover
                 'checkpoints' => $manifest['checkpoints'],
                 'reversed_pay_codes' => $releases,
                 'closed_returns' => $closedReturns,
+                'closed_stored_value' => $closedStoredValue,
+                'closed_payouts' => $closedPayouts,
+                'closed_residuals' => $closedResiduals,
                 'adjustments' => $manifest['adjustments'],
                 'gqcc_retirement_reference' => $report['gqcc']['reference'],
                 'gqcc_credit_minor' => 0,
@@ -179,6 +202,7 @@ final readonly class ApplyProductionTreasuryCutover
             // Hold the accounting and claim write fence only for this bounded transaction.
             $tables = [
                 'treasury_inventories', 'treasury_positions', 'treasury_position_operations',
+                'treasury_allocations', 'treasury_allocation_operations',
                 config('wallet.wallet.table', 'wallets'),
                 'vouchers', 'voucher_claims', 'x_change_voucher_slice_executions', 'x_change_stored_value_holder_bindings',
                 'x_change_reserve_transfers', 'disbursement_reconciliations',
@@ -203,7 +227,7 @@ final readonly class ApplyProductionTreasuryCutover
                 ->orWhereIn('reserve_treasury_connection', $connections))
             ->whereNotIn('status', ['issued', 'returned', 'released'])->exists()
             || DisbursementReconciliation::query()->where('provider', 'netbank')
-                ->whereIn('status', ['pending', 'processing', 'unknown', 'submitted', 'indeterminate'])->exists()
+                ->whereIn('status', ['intent', 'pending', 'processing', 'unknown', 'submitted', 'indeterminate'])->exists()
             || PayCodeIssuanceFundingOrder::query()->whereIn('connection_reference', $connections)
                 ->whereNotIn('status', ['issued', 'cancelled', 'expired'])->exists()
             || RevenueSweepRequest::query()->whereIn('status', ['queued', 'checking'])->exists()
@@ -256,7 +280,7 @@ final readonly class ApplyProductionTreasuryCutover
     private function validate(array $manifest): void
     {
         $rules = [
-            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,adjustments,operator',
+            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,stored_value,rejected_payouts,funding_residuals,adjustments,operator',
             'plan.opening' => 'required|array:mode,currency,accounts',
             'plan.gqcc' => 'required|array:return,evidence,fee_evidence',
             'plan.gqcc.return' => 'required|string|max:191',
@@ -281,6 +305,27 @@ final readonly class ApplyProductionTreasuryCutover
             'plan.held_returns.*.amount_minor' => 'required|integer:strict|min:1',
             'plan.held_returns.*.hold' => 'required|string|max:191|distinct:strict',
             'plan.held_returns.*.evidence' => 'required|string|max:191',
+            'plan.stored_value' => 'sometimes|array|list',
+            'plan.stored_value.*' => 'required|array:id,code,amount_minor,principal,evidence',
+            'plan.stored_value.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.stored_value.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.stored_value.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.stored_value.*.principal' => 'required|string|max:191',
+            'plan.stored_value.*.evidence' => 'required|string|max:191',
+            'plan.rejected_payouts' => 'sometimes|array|list',
+            'plan.rejected_payouts.*' => 'required|array:id,code,amount_minor,transaction,hold,evidence',
+            'plan.rejected_payouts.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.rejected_payouts.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.rejected_payouts.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.rejected_payouts.*.transaction' => 'required|string|max:191|distinct:strict',
+            'plan.rejected_payouts.*.hold' => 'required|string|max:191|distinct:strict',
+            'plan.rejected_payouts.*.evidence' => 'required|string|max:191',
+            'plan.funding_residuals' => 'sometimes|array|list',
+            'plan.funding_residuals.*' => 'required|array:operation_id,order,amount_minor,evidence',
+            'plan.funding_residuals.*.operation_id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.funding_residuals.*.order' => 'required|string|max:191|distinct:strict',
+            'plan.funding_residuals.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.funding_residuals.*.evidence' => 'required|string|max:191',
             'plan.adjustments' => 'present|array|list',
             'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence,royalty_principal',
             'plan.adjustments.*.position' => 'required|string|max:191|distinct:strict',

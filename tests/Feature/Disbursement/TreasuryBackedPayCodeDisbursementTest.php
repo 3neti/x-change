@@ -728,6 +728,33 @@ it('holds a provider-rejected payout for beneficiary correction without changing
             ->where('subject_id', (string) $voucher->getKey())
             ->count())->toBe(1);
     $provider->assertDisburseCalledTimes(1);
+    $holdReference = data_get($voucher->metadata, 'treasury.pay_code_reservation.recovery_operation_reference');
+    $hold = \LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation::query()
+        ->where('operation_reference', $holdReference)->sole();
+    $connection = $hold->destinationPosition->connection_reference;
+    $destination = \LBHurtado\Wallet\Treasury\Models\TreasuryPosition::query()->whereMorphedTo('principal', $issuer)
+        ->where('connection_reference', $connection)->where('purpose', TreasuryPositionPurpose::ClientFunds)->sole();
+    $entry = [
+        'id' => $reconciliation->id, 'code' => $voucher->code, 'amount_minor' => 2000,
+        'transaction' => 'NETBANK-TREASURY-REJECTED-1', 'hold' => $holdReference,
+        'evidence' => 'fixture-provider-rejection',
+    ];
+    $close = fn (array $approved) => app(\LBHurtado\XChange\Services\Treasury\CloseRejectedPayoutForCutover::class)->run(
+        $approved, $connection, $destination->position_reference, str_repeat('e', 64),
+    );
+    expect(fn () => \Illuminate\Support\Facades\DB::transaction(fn () => $close([...$entry, 'transaction' => 'wrong'])))
+        ->toThrow(DomainException::class, 'approved cutover record');
+    expect(fn () => \Illuminate\Support\Facades\DB::transaction(function () use ($close, $entry): void {
+        $close($entry);
+        throw new RuntimeException('fixture payout rollback');
+    }))->toThrow(RuntimeException::class, 'fixture payout rollback');
+    expect($reconciliation->refresh()->internal_status)->toBe('recovery_opened');
+    \Illuminate\Support\Facades\DB::transaction(fn () => $close($entry));
+    expect($reconciliation->refresh()->internal_status)->toBe('recovery_closed')
+        ->and($voucher->refresh()->state->value)->toBe('cancelled')
+        ->and((int) TreasuryInventory::query()->sum('balance_minor'))->toBe($inventoryBefore)
+        ->and($provider->disburseCallCount)->toBe(1)
+        ->and($provider->checkStatusCallCount)->toBe(0);
 });
 
 it('refurbishes the same pay code with an immutable corrected destination and settles once', function (): void {
