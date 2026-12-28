@@ -2769,6 +2769,18 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
             expect($afterRollback['apply'])->toBe('fixture_ready')
                 ->and($afterRollback['position_postings_after_gqcc'])->toBe($preview['position_postings_after_gqcc'])
                 ->and($afterRollback['inventory_postings'])->toBe($preview['inventory_postings']);
+
+            $retire = fn (): array => app(TreasuryFreshStartApply::class)->run(
+                array_diff_key($manifest, ['opening_entries' => true]),
+                $return->reference, 'fixture-review', false, $feeEvidence, retireOnly: true,
+            );
+            expect($retire()['apply'])->toBe('gqcc_retired')
+                ->and($retire()['apply'])->toBe('replayed')
+                ->and($voucher->refresh()->state->value)->toBe('expired')
+                ->and($fee->refresh()->status)->toBe('closed_without_sweep')
+                ->and($return->refresh()->provider_transaction_id)->toBeNull()
+                ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe(511987)
+                ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(0);
         }
         expect($apply(true)[1]['apply'])->toBe('applied');
         $replay = $apply(true)[1];

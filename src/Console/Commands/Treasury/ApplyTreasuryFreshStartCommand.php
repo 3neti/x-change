@@ -17,7 +17,8 @@ final class ApplyTreasuryFreshStartCommand extends Command
         {--return= : Frozen GQCC return reference}
         {--evidence= : Approval and no-submission evidence reference}
         {--fee-no-submission-evidence= : Evidence that the dated fee attempt stopped before bank submission}
-        {--execute-fixture : Post only in the testing environment}';
+        {--execute-fixture : Apply the full cutover in fixtures}
+        {--retire-gqcc-only : Close GQCC and release its exact held principal by internal posting}';
 
     protected $description = 'Preview the Treasury cutover or apply a supported cutover in fixtures';
 
@@ -35,6 +36,7 @@ final class ApplyTreasuryFreshStartCommand extends Command
                 (string) $this->option('evidence'),
                 (bool) $this->option('execute-fixture'),
                 $this->option('fee-no-submission-evidence'),
+                (bool) $this->option('retire-gqcc-only'),
             );
             $this->line(json_encode($result, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
 

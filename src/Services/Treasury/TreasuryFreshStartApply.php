@@ -29,16 +29,19 @@ final readonly class TreasuryFreshStartApply
     ) {}
 
     /** @return array<string, mixed> */
-    public function run(array $manifest, string $returnReference, string $evidence, bool $execute, ?string $feeEvidence = null): array
+    public function run(array $manifest, string $returnReference, string $evidence, bool $execute, ?string $feeEvidence = null, bool $retireOnly = false): array
     {
         if ($execute && ! $this->openingEntries->isFixtureDatabase()) {
             throw new DomainException('Fresh-start execution is enabled only against the in-memory fixture database.');
+        }
+        if ($retireOnly && ($execute || ! preg_match('/\A[A-Za-z0-9._:-]{1,120}\z/', $feeEvidence ?? ''))) {
+            throw new DomainException('GQCC-only retirement requires dated fee evidence and its own execution option.');
         }
         if (! preg_match('/\A[A-Za-z0-9._:-]{1,120}\z/', $evidence)) {
             throw new DomainException('Supply the reference to the approval and no-submission evidence.');
         }
 
-        return DB::transaction(function () use ($manifest, $returnReference, $evidence, $execute, $feeEvidence): array {
+        return DB::transaction(function () use ($manifest, $returnReference, $evidence, $execute, $feeEvidence, $retireOnly): array {
             $return = ReserveTransfer::query()->where('reference', $returnReference)->lockForUpdate()->firstOrFail();
             $origin = $return->originReserveTransfer()->firstOrFail();
             $voucher = Voucher::query()->lockForUpdate()->findOrFail($origin->voucher_id);
@@ -72,6 +75,9 @@ final readonly class TreasuryFreshStartApply
             $hold = TreasuryPositionOperation::query()->with('destinationPosition')
                 ->where('operation_reference', $return->hold_operation_reference)->firstOrFail();
             $approved = $manifest['opening_entries'] ?? null;
+            if ($retireOnly && $approved !== null) {
+                throw new DomainException('Use the opening-balance manifest without posting directives for GQCC-only retirement.');
+            }
             $approvedRules = [
                 'entries' => 'required|array:bank,positions',
                 'entries.bank' => 'required|array:shared,dedicated',
@@ -101,8 +107,11 @@ final readonly class TreasuryFreshStartApply
             $source = $hold->destinationPosition->position_reference;
             $destination = collect($shared['positions'])->first(fn (array $row): bool => $row['purpose'] === 'client_funds'
                 && $row['principal'] === $plan['shared']['residual_holder'])['position'];
+            if ($retireOnly && ! $this->openingEntries->isFixtureDatabase()) {
+                $this->assertPayoutRetirementScope($return, $voucher, $fee, $hold, $destination);
+            }
             $reference = 'fresh-start-return:'.hash('sha256', $return->reference);
-            $auditInputs = [$manifest, $returnReference, $evidence];
+            $auditInputs = [array_diff_key($manifest, ['opening_entries' => true]), $returnReference, $evidence];
             if ($feeEvidence !== null) {
                 $auditInputs[] = ['fee_submission_day' => $fee->submission_day, 'fee_no_submission_evidence' => $feeEvidence];
             }
@@ -112,7 +121,8 @@ final readonly class TreasuryFreshStartApply
                 ->where('operation_reference', $reference)->first();
             $replay = $receipt !== null;
             if ($replay ? ($return->status !== 'released' || $fee->status !== 'closed_without_sweep'
-                || $fee->reason !== $reason || $receipt->destinationPosition?->position_reference !== $destination)
+                || $fee->reason !== $reason || $receipt->destinationPosition?->position_reference !== $destination
+                || $voucher->state?->value !== $terminalReason || $voucher->closed_at === null)
                 : ($return->status !== 'held' || $fee->status !== 'review_required')) {
                 throw new DomainException('GQCC state does not match this cutover or its original receipt.');
             }
@@ -133,7 +143,7 @@ final readonly class TreasuryFreshStartApply
                         continue;
                     }
                     $entry = $approvedRows[$position] ?? [];
-                    $ready = $ready && ! $replay && $opening >= 0
+                    $ready = $ready && $opening >= 0
                         && $opening === ($entry['opening_minor'] ?? null)
                         && $closing === ($entry['closing_minor'] ?? null);
                     $postings[] = [
@@ -147,7 +157,11 @@ final readonly class TreasuryFreshStartApply
                     unset($approvedRows[$position]);
                 }
             }
-            $ready = $ready && ($replay || $approvedRows === []);
+            $fullReplay = $replay && $postings === [];
+            $ready = $ready && ($fullReplay || $approvedRows === []);
+            if ($retireOnly) {
+                $ready = $shared['ledger_matches_inventory'];
+            }
             $report['apply'] = $ready ? 'fixture_ready' : 'blocked';
             $report['position_postings_after_gqcc'] = $postings;
             $report['inventory_postings'] = $accounts->map(fn (array $account): ?int => $account['current_gap_minor'] === null
@@ -165,7 +179,7 @@ final readonly class TreasuryFreshStartApply
                 'replayed' => $replay,
             ];
 
-            if (! $execute || ! $ready) {
+            if ((! $execute && ! $retireOnly) || ! $ready) {
                 return $report;
             }
             if (! $replay) {
@@ -193,12 +207,37 @@ final readonly class TreasuryFreshStartApply
                 } else {
                     $lifecycle->cancel($voucher->code, $payload);
                 }
-                $this->openingEntries->post($report['accounts'], $postings, $audit, $evidence);
                 $fee->forceFill(['status' => 'closed_without_sweep', 'reason' => $reason, 'next_check_at' => null])->save();
             }
-            $report['apply'] = $replay ? 'replayed' : 'applied';
+            if ($retireOnly) {
+                $report['apply'] = $replay ? 'replayed' : 'gqcc_retired';
+
+                return $report;
+            }
+            if (! $fullReplay) {
+                $openingAudit = hash('sha256', json_encode([$audit, $approved], JSON_THROW_ON_ERROR));
+                $this->openingEntries->post($report['accounts'], $postings, $openingAudit, $evidence);
+            }
+            $report['apply'] = $fullReplay ? 'replayed' : 'applied';
 
             return $report;
         }, attempts: 3);
+    }
+
+    private function assertPayoutRetirementScope(
+        ReserveTransfer $return,
+        Voucher $voucher,
+        RevenueSweepRequest $fee,
+        TreasuryPositionOperation $hold,
+        string $destination,
+    ): void {
+        $target = $hold->destinationPosition->newQuery()->where('position_reference', $destination)->firstOrFail();
+        if ($return->id !== 26 || $voucher->id !== 295 || $fee->id !== 2 || $fee->commercial_sale_id !== 205
+            || $fee->submission_day !== '2026-12-25' || $fee->checks !== 1 || $fee->next_check_at !== null
+            || ($fee->status === 'review_required' && $fee->reason !== 'ErrorException')
+            || $hold->id !== 123120 || $hold->destination_position_id !== 22
+            || $target->id !== 27 || $target->connection_reference !== $return->source_treasury_connection) {
+            throw new DomainException('GQCC-only retirement is restricted to the verified Payout records and destination.');
+        }
     }
 }
