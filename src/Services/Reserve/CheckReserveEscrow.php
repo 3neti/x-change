@@ -47,19 +47,31 @@ final readonly class CheckReserveEscrow
 
             $started = hrtime(true);
             try {
-                $checked = $this->transfers->check($current, $provider);
+                [$checked, $evidenceOutcome] = $this->transfers->checkWithEvidenceOutcome($current, $provider);
             } catch (Throwable $exception) {
                 $this->record($current, $operator, $queueDelayMs, 'check_failed', $this->elapsed($started));
 
                 throw $exception;
             }
 
+            $creditMisses = (int) ($last['credit_missing_checks'] ?? 0);
+            if ($checked->status === 'pending' && $evidenceOutcome === 'credit_missing') {
+                $creditMisses++;
+            }
+            $retryAfter = $evidenceOutcome === 'credit_missing'
+                ? match ($creditMisses) {
+                    1 => 10,
+                    2 => 20,
+                    3 => 40,
+                    default => 60,
+                }
+            : 10;
             $this->record($current, $operator, $queueDelayMs, match ($checked->status) {
                 'provider_settled', 'treasury_posted', 'issued' => 'verified',
                 'rejected' => 'rejected',
                 'review_required' => 'needs_review',
                 default => 'awaiting_evidence',
-            }, $this->elapsed($started));
+            }, $this->elapsed($started), retryAfter: $retryAfter, evidenceOutcome: $evidenceOutcome, creditMisses: $creditMisses);
 
             $this->checkDebitForCollect($checked, $provider);
 
@@ -116,7 +128,7 @@ final readonly class CheckReserveEscrow
         return (int) round((hrtime(true) - $started) / 1_000_000);
     }
 
-    private function record(ReserveTransfer $transfer, bool $operator, ?int $queueDelayMs, string $outcome, ?int $durationMs = null, int $retryAfter = 10, ?string $reason = null): void
+    private function record(ReserveTransfer $transfer, bool $operator, ?int $queueDelayMs, string $outcome, ?int $durationMs = null, int $retryAfter = 10, ?string $reason = null, ?string $evidenceOutcome = null, ?int $creditMisses = null): void
     {
         $now = now();
         $observation = [
@@ -128,8 +140,10 @@ final readonly class CheckReserveEscrow
             'check_duration_ms' => $durationMs,
             'retry_at' => $now->timestamp + $retryAfter,
             'reason' => $reason,
+            'evidence_outcome' => $evidenceOutcome,
+            'credit_missing_checks' => $creditMisses ?? $this->latest($transfer)['credit_missing_checks'] ?? 0,
         ];
         Cache::put($this->key($transfer), $observation, now()->addDay());
-        Log::info('Reserve escrow verification', ['reserve_reference' => $transfer->reference, 'provider' => $transfer->provider, ...$observation]);
+        Log::info('Reserve escrow verification', ['reserve_reference' => $transfer->reference, 'provider' => $transfer->provider, 'provider_transaction_id' => $transfer->provider_transaction_id, ...$observation]);
     }
 }

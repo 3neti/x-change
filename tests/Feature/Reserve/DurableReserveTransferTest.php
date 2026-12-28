@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
 use Laravel\Passport\Client;
@@ -3054,4 +3055,96 @@ it('closes an exact unsubmitted held return without a provider call and restores
     expect(fn () => DB::transaction(fn () => $close($approved)))
         ->toThrow(DomainException::class, 'approved, unsubmitted')
         ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-held-return:%')->count())->toBe(1);
+});
+
+it('issues the PPDW-shaped escrow once when the exact destination credit becomes available', function (): void {
+    $source = '113-001-00006-8';
+    $destination = '113-001-00001-9';
+    [$owner, $pending] = postedReserveForIssuance(
+        pendingManual: true, amount: 50000, source: $source, destination: $destination,
+    );
+    $transaction = $pending->provider_transaction_id;
+    $details = [
+        'transaction_id' => $transaction,
+        'reference_id' => $pending->reference,
+        'source_account' => ['account_number' => $source],
+        'destination_account' => ['account_number' => $destination],
+        'customer_id' => '1234',
+        'amount' => ['cur' => 'PHP', 'num' => '50000'],
+        'fees' => [],
+        'status' => 'Settled',
+        'settlement_rail' => 'DIRECT',
+    ];
+    $entry = [
+        'transaction_id' => $transaction,
+        'reference_id' => $pending->reference,
+        'type' => 'Debit',
+        'status' => 'Settled',
+        'settlement_rail' => 'DIRECT',
+        'amount' => $details['amount'],
+    ];
+    $credit = [...$entry, 'type' => 'Credit'];
+    $client = Mockery::mock(NetbankFundingApiClient::class);
+    $client->shouldNotReceive('submitAccountTransfer');
+    $client->shouldReceive('accountTransferStatus')->with($transaction)->times(7)->andReturn($details);
+    $client->shouldReceive('accountTransactionsByReference')->with($source, $pending->reference)->times(7)
+        ->andReturn([], ...array_fill(0, 6, [$entry]));
+    $client->shouldReceive('accountTransactionsByReference')->with($destination, $pending->reference)->times(6)
+        ->andReturn([], [], [], [], [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '49999']]], [$credit]);
+    app()->instance(AccountTransferProvider::class, new NetbankAccountTransferProvider($client, requireBothLedgers: true));
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.provider_class' => AccountTransferProvider::class,
+        'x-change.reserve_transfer.manual_return_account_links' => [],
+    ]);
+
+    $this->actingAs($owner);
+    $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $pending->reference]);
+    $job = new AdvanceReserveIssuanceJob($pending->id);
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    Log::spy();
+    foreach ([
+        ['debit_missing', 10, 0],
+        ['credit_missing', 10, 1],
+        ['credit_missing', 20, 2],
+        ['credit_missing', 40, 3],
+        ['credit_missing', 60, 4],
+        ['credit_conflicting', 10, 4],
+    ] as [$evidenceOutcome, $delay, $misses]) {
+        $job->handle($advance);
+        $this->getJson($status)->assertOk()->assertJsonPath('status', 'processing')
+            ->assertJsonPath('pay_code', null)->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
+            ->assertJsonPath('escrow_check.evidence_outcome', $evidenceOutcome)
+            ->assertJsonPath('escrow_check.credit_missing_checks', $misses)
+            ->assertJsonPath('escrow_check.retry_at', now()->timestamp + $delay);
+        Log::shouldHaveReceived('info')->withArgs(
+            fn (string $message, array $context): bool => $message === 'Reserve escrow verification'
+                && $context['provider_transaction_id'] === $transaction
+                && $context['evidence_outcome'] === $evidenceOutcome
+                && $context['credit_missing_checks'] === $misses
+                && $context['retry_at'] === now()->timestamp + $delay,
+        )->once();
+        expect($pending->refresh()->treasury_posted_at)->toBeNull();
+        $this->travel($delay - 1)->seconds();
+        $job->handle($advance);
+        $this->travel(1)->seconds();
+    }
+
+    $job->handle($advance);
+    $issued = $this->getJson($status)->assertOk()->assertJsonPath('status', 'issued')
+        ->assertJsonPath('voucher.amount', 500)->assertJsonPath('escrow_check.outcome', 'verified')
+        ->assertJsonPath('escrow_check.trigger', 'worker')
+        ->assertJsonPath('escrow_check.evidence_outcome', 'both_ledgers_verified')
+        ->assertJsonStructure(['voucher' => ['stamp_presentation', 'claim_qr', 'share_card_url']]);
+    $code = $issued->json('voucher.code');
+    expect($code)->toBeString();
+    $job->handle($advance);
+    $this->getJson($status)->assertOk()->assertJsonPath('voucher.code', $code);
+    expect($pending->refresh()->provider_transaction_id)->toBe($transaction)
+        ->and(ReserveTransfer::query()->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.collect_attested')->count())->toBe(0);
 });
