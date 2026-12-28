@@ -2851,6 +2851,9 @@ it('applies the reviewed production cutover and reverses system codes once, with
     $systemPositions = TreasuryPosition::query()->whereMorphedTo('principal', $system)->where('connection_reference', 'netbank-reserve')->get()->keyBy('purpose');
     $clearing = $systemPositions['treasury_clearing']->position_reference;
     $fundingReserve = $systemPositions['account_funding_reserve']->position_reference;
+    $royalty = $systemPositions['royalty_payable'];
+    $royaltyLedger = Wallet::query()->findOrFail($royalty->internal_ledger_id);
+    $royaltyLedger->deposit(56120);
     $positions = app(TreasuryPositionOperationContract::class);
     $positions->recognize(new TreasuryPositionRecognitionData(
         'fixture-system-cash', $clearing, 20000, 'PHP', 'fixture-system-cash', 'fixture-bank-cash',
@@ -2860,7 +2863,7 @@ it('applies the reviewed production cutover and reverses system codes once, with
     ));
     $inventory = app(TreasuryInventoryOperationContract::class);
     $inventory->recognize(new TreasuryInventoryRecognitionData(
-        'fixture-system-inventory', 'inventory:reserve', 'resource:reserve', 20000, 'PHP', 'requested',
+        'fixture-system-inventory', 'inventory:reserve', 'resource:reserve', 76120, 'PHP', 'requested',
         'fixture-system-inventory', externalReference: 'fixture-bank-cash',
     ));
     $codes = [];
@@ -2878,11 +2881,12 @@ it('applies the reviewed production cutover and reverses system codes once, with
         'gqcc' => $proof,
         'operator' => 'fixture-treasury',
         'checkpoints' => [
-            'shared' => ['bank_minor' => 17229, 'inventory_minor' => 21700],
+            'shared' => ['bank_minor' => 17229, 'inventory_minor' => 77820],
             'dedicated' => ['bank_minor' => 11775, 'inventory_minor' => 0],
         ],
         'system_pay_codes' => $codes,
         'adjustments' => [
+            ['position' => $royalty->position_reference, 'opening_minor' => 56120, 'closing_minor' => 0, 'evidence' => 'fixture-royalty-closure', 'royalty_principal' => $royalty->principal_reference],
             ['position' => $fundingReserve, 'opening_minor' => 20000, 'closing_minor' => 0, 'evidence' => 'fixture-platform-capital-disposition'],
             ['position' => $target->positionReference, 'opening_minor' => 1700, 'closing_minor' => 17229, 'evidence' => 'fixture-shared-opening'],
             ['position' => $dedicatedTarget->positionReference, 'opening_minor' => 0, 'closing_minor' => 11775, 'evidence' => 'fixture-dedicated-opening'],
@@ -2908,6 +2912,7 @@ it('applies the reviewed production cutover and reverses system codes once, with
     expect(Voucher::query()->whereIn('id', array_column($codes, 'voucher_id'))->where('state', 'active')->count())->toBe(2)
         ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-funding-return:%')->count())->toBe(0)
         ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'production-opening-inventory:%')->count())->toBe(0);
+    expect((int) $royaltyLedger->getAvailableBalanceAttribute())->toBe(56120);
     $fail = false;
     expect($apply->run($manifest, $digest)['status'])->toBe('applied')
         ->and($apply->run($manifest, $digest)['status'])->toBe('replayed')
@@ -2918,6 +2923,7 @@ it('applies the reviewed production cutover and reverses system codes once, with
         ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(11775)
         ->and($gqcc->refresh()->state->value)->toBe('expired')
         ->and($fee->refresh()->status)->toBe('closed_without_sweep');
+    expect((int) $royaltyLedger->getAvailableBalanceAttribute())->toBe(0);
     $changed = $manifest;
     $changed['operator'] = 'different-review';
     expect(fn () => $apply->run($changed, hash('sha256', json_encode($changed, JSON_THROW_ON_ERROR))))

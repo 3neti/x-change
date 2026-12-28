@@ -98,7 +98,11 @@ final readonly class ApplyProductionTreasuryCutover
                     TreasuryPositionPurpose::AccountFundingReserve,
                 ];
                 foreach ($current as $position) {
-                    if (! in_array($position->purpose, $adjustable, true)
+                    $row = $expected[$position->positionReference] ?? [];
+                    $royaltyClosure = $position->purpose === TreasuryPositionPurpose::RoyaltyPayable
+                        && isset($row['royalty_principal'])
+                        && $row['closing_minor'] === 0;
+                    if (! in_array($position->purpose, $adjustable, true) && ! $royaltyClosure
                         && $position->balanceMinor !== ($targets[$position->positionReference] ?? 0)) {
                         throw new DomainException('An obligation remains open in '.$position->positionReference.'. Resolve it before adjusting opening balances.');
                     }
@@ -200,6 +204,13 @@ final readonly class ApplyProductionTreasuryCutover
         $delta = $row['closing_minor'] - $row['opening_minor'];
         $reference = 'production-opening-position:'.hash('sha256', $digest.':'.$row['position']);
         $metadata = ['opening_approval' => $digest, 'disposition_evidence' => $row['evidence']];
+        if (isset($row['royalty_principal'])) {
+            if ($row['opening_minor'] <= 0 || $row['closing_minor'] !== 0) {
+                throw new DomainException('A system royalty closure requires the full positive payable balance.');
+            }
+            $metadata['opening_disposition'] = 'system_royalty_closure';
+            $metadata['expected_principal_reference'] = $row['royalty_principal'];
+        }
         if ($delta > 0) {
             $this->wallet->creditOpeningPosition(new TreasuryPositionRecognitionData(
                 $reference, $row['position'], $delta, 'PHP', $reference, $row['evidence'], metadata: $metadata,
@@ -251,11 +262,12 @@ final readonly class ApplyProductionTreasuryCutover
             'plan.system_pay_codes.*.reservation' => 'required|string|max:191|distinct:strict',
             'plan.system_pay_codes.*.amount_minor' => 'required|integer:strict|min:1',
             'plan.adjustments' => 'present|array|list',
-            'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence',
+            'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence,royalty_principal',
             'plan.adjustments.*.position' => 'required|string|max:191|distinct:strict',
             'plan.adjustments.*.opening_minor' => 'required|integer:strict|min:0',
             'plan.adjustments.*.closing_minor' => 'required|integer:strict|min:0',
             'plan.adjustments.*.evidence' => 'required|string|max:191',
+            'plan.adjustments.*.royalty_principal' => 'sometimes|required|string|max:191',
         ];
         if (Validator::make(['plan' => $manifest], $rules)->fails()) {
             throw new DomainException('Invalid production opening manifest.');
