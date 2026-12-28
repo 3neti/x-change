@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use LBHurtado\XChange\Services\Treasury\ApplyProductionTreasuryCutover;
 use LBHurtado\XChange\Services\Treasury\TreasuryProductionCutoverReview;
 
 function productionCutoverReviewFixture(): array
@@ -57,4 +60,31 @@ it('blocks over-attribution and mismatched bank evidence in a production review'
 
     $fixture['accounts'][0]['bank_available_minor']++;
     expect(fn () => $service->build($fixture, []))->toThrow(DomainException::class, 'checkpoints');
+});
+
+it('fences a concurrent Treasury writer on PostgreSQL before applying a cutover', function (): void {
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Requires the isolated PostgreSQL fixture.');
+    }
+
+    $fence = new ReflectionMethod(ApplyProductionTreasuryCutover::class, 'fence');
+    $service = app(ApplyProductionTreasuryCutover::class);
+    config()->set('database.connections.cutover_contender', config('database.connections.testing'));
+    $contender = DB::connection('cutover_contender');
+    $contender->beginTransaction();
+    try {
+        $contender->statement('LOCK TABLE treasury_positions IN ROW EXCLUSIVE MODE');
+        expect(fn () => DB::transaction(fn () => $fence->invoke($service)))
+            ->toThrow(QueryException::class, 'could not obtain lock');
+    } finally {
+        $contender->rollBack();
+    }
+
+    DB::transaction(function () use ($fence, $service): void {
+        $fence->invoke($service);
+        $lock = DB::selectOne(
+            "SELECT count(*) AS count FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'ShareRowExclusiveLock' AND relation = 'treasury_positions'::regclass AND granted"
+        );
+        expect((int) $lock->count)->toBe(1);
+    });
 });
