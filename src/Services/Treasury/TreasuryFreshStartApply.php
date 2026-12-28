@@ -16,6 +16,7 @@ use LBHurtado\XChange\Models\RevenueSweep;
 use LBHurtado\XChange\Models\RevenueSweepRequest;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferJournal;
+use LBHurtado\XChange\Services\VoucherLifecycleService;
 
 final readonly class TreasuryFreshStartApply
 {
@@ -28,7 +29,7 @@ final readonly class TreasuryFreshStartApply
     ) {}
 
     /** @return array<string, mixed> */
-    public function run(array $manifest, string $returnReference, string $evidence, bool $execute): array
+    public function run(array $manifest, string $returnReference, string $evidence, bool $execute, ?string $feeEvidence = null): array
     {
         if ($execute && ! $this->openingEntries->isFixtureDatabase()) {
             throw new DomainException('Fresh-start execution is enabled only against the in-memory fixture database.');
@@ -37,10 +38,10 @@ final readonly class TreasuryFreshStartApply
             throw new DomainException('Supply the reference to the approval and no-submission evidence.');
         }
 
-        return DB::transaction(function () use ($manifest, $returnReference, $evidence, $execute): array {
+        return DB::transaction(function () use ($manifest, $returnReference, $evidence, $execute, $feeEvidence): array {
             $return = ReserveTransfer::query()->where('reference', $returnReference)->lockForUpdate()->firstOrFail();
             $origin = $return->originReserveTransfer()->firstOrFail();
-            $voucher = Voucher::query()->findOrFail($origin->voucher_id);
+            $voucher = Voucher::query()->lockForUpdate()->findOrFail($origin->voucher_id);
             $fee = RevenueSweepRequest::query()
                 ->whereIn('commercial_sale_id', DB::table('x_change_commercial_sales')->select('id')
                     ->where('acceptance_event_reference', 'pay-code-issued:voucher:'.$voucher->id))
@@ -50,9 +51,20 @@ final readonly class TreasuryFreshStartApply
                 || $return->amount_minor !== 1700 || $return->currency !== 'PHP' || $return->fee_minor !== 0
                 || $return->submitted_at !== null || $return->provider_transaction_id !== null
                 || $return->provider_settled_at !== null || $return->treasury_posted_at !== null
-                || $fee->amount_minor !== 950 || $fee->submission_day !== null
+                || $fee->amount_minor !== 950
                 || RevenueSweep::query()->where('commercial_sale_id', $fee->commercial_sale_id)->exists()) {
                 throw new DomainException('GQCC does not match the frozen unsubmitted return and unswept fee.');
+            }
+
+            if (($fee->submission_day !== null || $feeEvidence !== null)
+                && ! preg_match('/\A[A-Za-z0-9._:-]{1,120}\z/', $feeEvidence ?? '')) {
+                throw new DomainException('A dated GQCC fee attempt requires evidence that it stopped before bank submission.');
+            }
+
+            $terminalReason = $return->terminal_reason;
+            if (! in_array($terminalReason, ['expired', 'cancelled'], true)
+                || data_get($voucher->metadata, 'treasury.terminal_release.terminal_reason') !== $terminalReason) {
+                throw new DomainException('GQCC must have a matching terminal reserve release before retirement.');
             }
 
             $this->transfers->assertFrozen($return);
@@ -90,7 +102,11 @@ final readonly class TreasuryFreshStartApply
             $destination = collect($shared['positions'])->first(fn (array $row): bool => $row['purpose'] === 'client_funds'
                 && $row['principal'] === $plan['shared']['residual_holder'])['position'];
             $reference = 'fresh-start-return:'.hash('sha256', $return->reference);
-            $audit = hash('sha256', json_encode([$manifest, $returnReference, $evidence], JSON_THROW_ON_ERROR));
+            $auditInputs = [$manifest, $returnReference, $evidence];
+            if ($feeEvidence !== null) {
+                $auditInputs[] = ['fee_submission_day' => $fee->submission_day, 'fee_no_submission_evidence' => $feeEvidence];
+            }
+            $audit = hash('sha256', json_encode($auditInputs, JSON_THROW_ON_ERROR));
             $reason = 'fresh_start_waived:'.$audit;
             $receipt = TreasuryPositionOperation::query()->with('destinationPosition')
                 ->where('operation_reference', $reference)->first();
@@ -143,6 +159,9 @@ final readonly class TreasuryFreshStartApply
                 'source' => $source,
                 'destination' => $destination,
                 'fee_closed_without_posting_minor' => 950,
+                'fee_submission_day' => $fee->submission_day,
+                'fee_no_submission_evidence' => $feeEvidence,
+                'voucher_terminal_state' => $terminalReason,
                 'replayed' => $replay,
             ];
 
@@ -158,10 +177,22 @@ final readonly class TreasuryFreshStartApply
                     currency: 'PHP',
                     idempotencyKey: $reference,
                     externalReference: 'reserve-transfer:'.$return->reference,
-                    metadata: ['manifest_hash' => $audit, 'evidence' => $evidence],
+                    metadata: [
+                        'manifest_hash' => $audit,
+                        'evidence' => $evidence,
+                        'fee_submission_day' => $fee->submission_day,
+                        'fee_no_submission_evidence' => $feeEvidence,
+                    ],
                 ));
                 $return->forceFill(['status' => 'released'])->save();
                 $this->journal->recordHoldRelease($return, 'fresh_start_cancelled_before_submission');
+                $lifecycle = app(VoucherLifecycleService::class);
+                $payload = ['reason' => 'Audited GQCC fresh-start retirement'];
+                if ($terminalReason === 'expired') {
+                    $lifecycle->expire($voucher->code, $payload);
+                } else {
+                    $lifecycle->cancel($voucher->code, $payload);
+                }
                 $this->openingEntries->post($report['accounts'], $postings, $audit, $evidence);
                 $fee->forceFill(['status' => 'closed_without_sweep', 'reason' => $reason, 'next_check_at' => null])->save();
             }

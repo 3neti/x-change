@@ -16,6 +16,7 @@ final class ApplyTreasuryFreshStartCommand extends Command
         {path : Local YAML manifest}
         {--return= : Frozen GQCC return reference}
         {--evidence= : Approval and no-submission evidence reference}
+        {--fee-no-submission-evidence= : Evidence that the dated fee attempt stopped before bank submission}
         {--execute-fixture : Post only in the testing environment}';
 
     protected $description = 'Preview the Treasury cutover or apply a supported cutover in fixtures';
@@ -29,7 +30,11 @@ final class ApplyTreasuryFreshStartCommand extends Command
             }
 
             $result = app(TreasuryFreshStartApply::class)->run(
-                Yaml::parseFile($path), (string) $this->option('return'), (string) $this->option('evidence'), (bool) $this->option('execute-fixture'),
+                Yaml::parseFile($path),
+                (string) $this->option('return'),
+                (string) $this->option('evidence'),
+                (bool) $this->option('execute-fixture'),
+                $this->option('fee-no-submission-evidence'),
             );
             $this->line(json_encode($result, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
 

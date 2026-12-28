@@ -92,6 +92,7 @@ use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryConfigurationValidator;
+use LBHurtado\XChange\Services\Treasury\TreasuryFreshStartApply;
 use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
@@ -2616,8 +2617,12 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
             'netbank-reserve' => ['account_number' => $shared],
         ],
     ]);
-    app(ReleasePayCodeTerminalReserve::class)->handle($voucher, 'cancelled');
-    $return = app(PrepareReserveReturn::class)->prepare($voucher->fresh(), 'cancelled', manual: true);
+    $terminalReason = $full ? 'expired' : 'cancelled';
+    if ($full) {
+        $voucher->forceFill(['expires_at' => now()->subMinute()])->save();
+    }
+    app(ReleasePayCodeTerminalReserve::class)->handle($voucher, $terminalReason);
+    $return = app(PrepareReserveReturn::class)->prepare($voucher->fresh(), $terminalReason, manual: true);
     $sale = CommercialSale::query()->create([
         'reference' => 'fixture-sale', 'acceptance_event_reference' => 'pay-code-issued:voucher:'.$voucher->id,
         'source_commercial_event_reference' => 'fixture-event', 'buyer_reference' => 'fixture-buyer',
@@ -2631,6 +2636,7 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
     $fee = RevenueSweepRequest::query()->create([
         'commercial_sale_id' => $sale->id, 'policy_version' => 'fixture', 'route' => [],
         'amount_minor' => 950, 'budget_date' => today(), 'status' => 'review_required',
+        'submission_day' => $full ? '2026-12-25' : null, 'reason' => $full ? 'ErrorException' : null,
     ]);
     $recipient = actingAsTestUser(0);
     $portfolios = app(TreasuryAccountPortfolioProvisioningContract::class);
@@ -2716,20 +2722,30 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
     ];
     $bank->shouldReceive('balance')->with($shared)->andReturn($balance($full ? 672291 : 1700));
     $bank->shouldReceive('balance')->with($dedicated)->andReturn($balance(1), $balance($full ? 117750 : 0));
+    $this->actingAs($owner);
     $path = tempnam(sys_get_temp_dir(), 'cutover-');
     file_put_contents($path, Yaml::dump($manifest));
     try {
-        $run = function (bool $execute, string $evidence = 'fixture-review') use ($path, $return): array {
+        $run = function (bool $execute, string $evidence = 'fixture-review', ?string $feeEvidence = null) use ($path, $return): array {
             $exit = Artisan::call('x-change:treasury:baseline:apply', [
                 'path' => $path, '--return' => $return->reference, '--evidence' => $evidence,
-                '--execute-fixture' => $execute,
+                '--execute-fixture' => $execute, '--fee-no-submission-evidence' => $feeEvidence,
             ]);
 
             return [$exit, json_decode(Artisan::output(), true)];
         };
-        expect($run(true)[1]['apply'])->toBe('blocked')
+        $feeEvidence = $full ? 'fixture-budget-claimed-no-bank-submission' : null;
+        if ($full) {
+            expect(fn () => app(TreasuryFreshStartApply::class)
+                ->run($manifest, $return->reference, 'fixture-review', true))
+                ->toThrow(DomainException::class, 'requires evidence that it stopped before bank submission');
+            expect($return->refresh()->status)->toBe('held')
+                ->and($fee->refresh()->status)->toBe('review_required');
+        }
+        $apply = fn (bool $execute): array => $run($execute, 'fixture-review', $feeEvidence);
+        expect($apply(true)[1]['apply'])->toBe('blocked')
             ->and($return->refresh()->status)->toBe('held')->and($fee->refresh()->status)->toBe('review_required');
-        [$exit, $preview] = $run(false);
+        [$exit, $preview] = $apply(false);
         expect($exit)->toBe(0)->and($preview['apply'])->toBe('fixture_ready')
             ->and($return->refresh()->status)->toBe('held');
         if ($full) {
@@ -2745,20 +2761,24 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
             expect($run(true)[0])->toBe(1)
                 ->and($return->refresh()->status)->toBe('held')
                 ->and($fee->refresh()->status)->toBe('review_required')
+                ->and($voucher->refresh()->closed_at)->toBeNull()
                 ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(0)
                 ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(0);
             $fail = false;
-            $afterRollback = $run(false)[1];
+            $afterRollback = $apply(false)[1];
             expect($afterRollback['apply'])->toBe('fixture_ready')
                 ->and($afterRollback['position_postings_after_gqcc'])->toBe($preview['position_postings_after_gqcc'])
                 ->and($afterRollback['inventory_postings'])->toBe($preview['inventory_postings']);
         }
-        expect($run(true)[1]['apply'])->toBe('applied');
-        $replay = $run(true)[1];
+        expect($apply(true)[1]['apply'])->toBe('applied');
+        $replay = $apply(true)[1];
         expect($replay['apply'])->toBe('replayed')
             ->and($replay['position_postings_after_gqcc'])->toBe([])
             ->and($replay['inventory_postings'])->toBe(['shared' => 0, 'dedicated' => 0])
             ->and($fee->refresh()->status)->toBe('closed_without_sweep')
+            ->and($fee->submission_day)->toBe($full ? '2026-12-25' : null)
+            ->and($voucher->refresh()->state->value)->toBe($terminalReason)
+            ->and($voucher->closed_at)->not->toBeNull()
             ->and($return->refresh()->status)->toBe('released')->and($return->submitted_at)->toBeNull()
             ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe($full ? 670231 : 1700)
             ->and(TreasuryPositionOperation::query()->where('operation_reference', $preview['gqcc']['reference'])->count())->toBe(1);
@@ -2769,7 +2789,11 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
                 ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(12)
                 ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'fresh-start-%')->count())->toBe(2);
         }
-        expect($run(true, 'different-review')[0])->toBe(1);
+        expect($run(true, 'different-review', $feeEvidence)[0])->toBe(1);
+        if ($full) {
+            expect($replay['gqcc']['fee_no_submission_evidence'])->toBe($feeEvidence)
+                ->and($run(true, 'fixture-review', 'different-fee-evidence')[0])->toBe(1);
+        }
     } finally {
         unlink($path);
     }
