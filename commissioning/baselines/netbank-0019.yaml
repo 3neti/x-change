@@ -1,0 +1,27 @@
+schema: x-change.treasury-baseline-manifest.v1
+scope:
+  connection: netbank-primary
+  account: '113-001-00001-9'
+  resource: 'resource:netbank:corporate-vca'
+  currency: PHP
+historical_checkpoint:
+  cutoff: '2026-12-26T09:01:12+08:00'
+  bank_available_minor: 672291
+  treasury_minor: 1315064
+  open_shortfall_minor: 642773
+  recovery_exceptions:
+    - reference: GQCC
+      request_id: 2
+      sale_id: 205
+      voucher_id: 295
+      last_known_status: review_required
+      recovery_paused: true
+      amount_minor: 950
+      opening_cash_minor: 0
+      separate_principal_transaction: '530071807'
+authority_note: >-
+  Users with two accounts are authorized to move funds to 0019.
+  Attribute each later movement to its initiating account and provider transaction.
+spending_rule: >-
+  Protect existing obligations before allowing new issuance.
+  This report does not authorize spending.
