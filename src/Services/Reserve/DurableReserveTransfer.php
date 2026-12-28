@@ -11,6 +11,7 @@ use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
+use LBHurtado\PaymentGateway\Data\NetbankAccountTransferCheckResult;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionOperationType;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
@@ -147,6 +148,12 @@ final class DurableReserveTransfer
 
     public function check(ReserveTransfer $transfer, AccountTransferProvider $provider): ReserveTransfer
     {
+        return $this->checkWithEvidenceOutcome($transfer, $provider)[0];
+    }
+
+    /** @return array{ReserveTransfer, string} */
+    public function checkWithEvidenceOutcome(ReserveTransfer $transfer, AccountTransferProvider $provider): array
+    {
         $current = $transfer->fresh();
         if ($current->provider !== $provider->providerCode() || $current->status !== 'pending' || ! is_string($current->provider_transaction_id)) {
             throw new RuntimeException('The transfer is not ready for a provider status check.');
@@ -155,14 +162,16 @@ final class DurableReserveTransfer
         $detailBinding = 'emi.account-transfer.sandbox-disburse-detail.netbank';
         $useDisburseDetail = $current->sandbox_allocation !== null && $current->transfer_kind === 'issuance'
             && $current->provider === 'netbank' && app()->bound($detailBinding);
+        $lookupFailed = false;
         try {
             $checker = $useDisburseDetail ? app($detailBinding) : $provider;
             $result = $checker->checkStatus($current->provider_transaction_id);
         } catch (Throwable) {
+            $lookupFailed = true;
             $result = new AccountTransferResultData(AccountTransferStatus::Uncertain, $current->provider_transaction_id);
         }
 
-        return DB::transaction(function () use ($current, $result, $useDisburseDetail): ReserveTransfer {
+        $checked = DB::transaction(function () use ($current, $result, $useDisburseDetail): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($current->getKey());
             if ($locked->status !== 'pending' || $locked->provider_transaction_id !== $current->provider_transaction_id) {
                 return $locked;
@@ -198,6 +207,16 @@ final class DurableReserveTransfer
 
             return $locked;
         }, attempts: 3);
+
+        $outcome = match (true) {
+            $checked->status === 'review_required' => 'frozen_transfer_evidence_mismatch',
+            $result->providerTransactionId !== $current->provider_transaction_id => 'transaction_id_mismatch',
+            $lookupFailed => 'transfer_lookup_failed',
+            $result instanceof NetbankAccountTransferCheckResult => $result->evidenceOutcome,
+            default => $result->status->value,
+        };
+
+        return [$checked, $outcome];
     }
 
     private function assertSandboxProvider(ReserveTransfer $transfer, AccountTransferProvider $provider): void

@@ -28,6 +28,7 @@ use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\PaymentGateway\Adapters\NetbankAccountTransferProvider;
+use LBHurtado\PaymentGateway\Data\NetbankAccountTransferCheckResult;
 use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
@@ -3085,11 +3086,11 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     $credit = [...$entry, 'type' => 'Credit'];
     $client = Mockery::mock(NetbankFundingApiClient::class);
     $client->shouldNotReceive('submitAccountTransfer');
-    $client->shouldReceive('accountTransferStatus')->with($transaction)->times(4)->andReturn($details);
-    $client->shouldReceive('accountTransactionsByReference')->with($source, $pending->reference)->times(4)
-        ->andReturn([], [$entry], [$entry], [$entry]);
-    $client->shouldReceive('accountTransactionsByReference')->with($destination, $pending->reference)->times(3)
-        ->andReturn([], [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '49999']]], [$credit]);
+    $client->shouldReceive('accountTransferStatus')->with($transaction)->times(7)->andReturn($details);
+    $client->shouldReceive('accountTransactionsByReference')->with($source, $pending->reference)->times(7)
+        ->andReturn([], ...array_fill(0, 6, [$entry]));
+    $client->shouldReceive('accountTransactionsByReference')->with($destination, $pending->reference)->times(6)
+        ->andReturn([], [], [], [], [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '49999']]], [$credit]);
     app()->instance(AccountTransferProvider::class, new NetbankAccountTransferProvider($client, requireBothLedgers: true));
     config()->set([
         'x-change.reserve_transfer.enabled' => true,
@@ -3103,19 +3104,35 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $pending->reference]);
     $job = new AdvanceReserveIssuanceJob($pending->id);
     $advance = app(AdvanceReserveBackedIssuance::class);
-    foreach (range(1, 3) as $attempt) {
-        $this->travel(10)->seconds();
+    $reportsDetailedEvidence = class_exists(NetbankAccountTransferCheckResult::class);
+    foreach ([
+        ['debit_missing', 10, 0],
+        ['credit_missing', 10, 1],
+        ['credit_missing', 20, 2],
+        ['credit_missing', 40, 3],
+        ['credit_missing', 60, 4],
+        ['credit_conflicting', 10, 4],
+    ] as [$evidenceOutcome, $delay, $misses]) {
+        if (! $reportsDetailedEvidence) {
+            [$evidenceOutcome, $delay, $misses] = ['uncertain', 10, 0];
+        }
         $job->handle($advance);
         $this->getJson($status)->assertOk()->assertJsonPath('status', 'processing')
-            ->assertJsonPath('pay_code', null)->assertJsonPath('escrow_check.outcome', 'awaiting_evidence');
+            ->assertJsonPath('pay_code', null)->assertJsonPath('escrow_check.outcome', 'awaiting_evidence')
+            ->assertJsonPath('escrow_check.evidence_outcome', $evidenceOutcome)
+            ->assertJsonPath('escrow_check.credit_missing_checks', $misses)
+            ->assertJsonPath('escrow_check.retry_at', now()->timestamp + $delay);
         expect($pending->refresh()->treasury_posted_at)->toBeNull();
+        $this->travel($delay - 1)->seconds();
+        $job->handle($advance);
+        $this->travel(1)->seconds();
     }
 
-    $this->travel(10)->seconds();
     $job->handle($advance);
     $issued = $this->getJson($status)->assertOk()->assertJsonPath('status', 'issued')
         ->assertJsonPath('voucher.amount', 500)->assertJsonPath('escrow_check.outcome', 'verified')
         ->assertJsonPath('escrow_check.trigger', 'worker')
+        ->assertJsonPath('escrow_check.evidence_outcome', $reportsDetailedEvidence ? 'both_ledgers_verified' : 'settled')
         ->assertJsonStructure(['voucher' => ['stamp_presentation', 'claim_qr', 'share_card_url']]);
     $code = $issued->json('voucher.code');
     expect($code)->toBeString();
