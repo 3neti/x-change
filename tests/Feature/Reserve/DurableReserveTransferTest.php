@@ -2929,3 +2929,40 @@ it('applies the reviewed production cutover and reverses system codes once, with
     expect(fn () => $apply->run($changed, hash('sha256', json_encode($changed, JSON_THROW_ON_ERROR))))
         ->toThrow(DomainException::class, 'already completed under a different approval');
 });
+
+it('closes an exact unsubmitted held return without a provider call and restores it on rollback', function (): void {
+    [, , $owner, $voucher, $return, , , , $recipient] = prepareGqccOpeningFixture(true);
+    $this->actingAs($owner);
+    $voucher->forceFill(['code' => 'FIXTURE-RETURN'])->save();
+    $approved = [
+        'id' => $return->id,
+        'code' => $voucher->code,
+        'amount_minor' => 1700,
+        'hold' => $return->hold_operation_reference,
+        'evidence' => 'fixture-approved-closure',
+    ];
+    $close = fn (array $row) => app(\LBHurtado\XChange\Services\Treasury\CloseHeldReturnForCutover::class)->run(
+        $row, 'netbank-reserve', 'netbank-primary', $recipient->positionReference, str_repeat('c', 64),
+    );
+    expect(fn () => DB::transaction(fn () => $close([...$approved, 'amount_minor' => 1699])))
+        ->toThrow(DomainException::class, 'approved, unsubmitted');
+    $return->forceFill(['submitted_at' => now()])->save();
+    expect(fn () => DB::transaction(fn () => $close($approved)))
+        ->toThrow(DomainException::class, 'approved, unsubmitted');
+    $return->forceFill(['submitted_at' => null])->save();
+
+    expect(fn () => DB::transaction(function () use ($close, $approved): void {
+        $close($approved);
+        throw new RuntimeException('fixture cutover rollback');
+    }))->toThrow(RuntimeException::class, 'fixture cutover rollback');
+    expect($return->refresh()->status)->toBe('held')
+        ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-held-return:%')->count())->toBe(0);
+
+    DB::transaction(fn () => $close($approved));
+    expect($return->refresh()->status)->toBe('released')
+        ->and($return->provider_transaction_id)->toBeNull()
+        ->and($voucher->refresh()->state->value)->toBe('expired');
+    expect(fn () => DB::transaction(fn () => $close($approved)))
+        ->toThrow(DomainException::class, 'approved, unsubmitted')
+        ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-held-return:%')->count())->toBe(1);
+});

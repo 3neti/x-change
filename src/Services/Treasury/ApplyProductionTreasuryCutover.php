@@ -36,6 +36,7 @@ final readonly class ApplyProductionTreasuryCutover
     public function __construct(
         private TreasuryFreshStartApply $preview,
         private ReverseSystemFundingPayCodeForCutover $fundingCodes,
+        private CloseHeldReturnForCutover $heldReturns,
         private TreasuryOpeningCutoverContract $wallet,
         private TreasuryInventoryOperationContract $inventory,
         private TreasuryInventoryPositionReadModelContract $inventoryRead,
@@ -79,6 +80,17 @@ final readonly class ApplyProductionTreasuryCutover
                     || $checkpoint['inventory_minor'] !== $account['treasury_inventory_minor']) {
                     throw new DomainException('The reviewed bank or inventory checkpoint changed.');
                 }
+            }
+            $shared = collect($report['accounts'])->firstWhere('role', 'shared');
+            $residual = collect($shared['positions'])->first(
+                fn (array $row): bool => $row['purpose'] === 'client_funds'
+                    && $row['principal'] === $plans['shared']['residual_holder'],
+            );
+            $closedReturns = [];
+            foreach ($manifest['held_returns'] ?? [] as $return) {
+                $closedReturns[] = $this->heldReturns->run(
+                    $return, $plans['shared']['connection'], $plans['dedicated']['connection'], $residual['position'], $digest,
+                );
             }
             $this->assertNoProviderWork($plans->pluck('connection')->all());
 
@@ -140,6 +152,7 @@ final readonly class ApplyProductionTreasuryCutover
                 'approval' => $digest,
                 'checkpoints' => $manifest['checkpoints'],
                 'reversed_pay_codes' => $releases,
+                'closed_returns' => $closedReturns,
                 'adjustments' => $manifest['adjustments'],
                 'gqcc_retirement_reference' => $report['gqcc']['reference'],
                 'gqcc_credit_minor' => 0,
@@ -243,7 +256,7 @@ final readonly class ApplyProductionTreasuryCutover
     private function validate(array $manifest): void
     {
         $rules = [
-            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,adjustments,operator',
+            'plan' => 'required|array:opening,gqcc,checkpoints,system_pay_codes,held_returns,adjustments,operator',
             'plan.opening' => 'required|array:mode,currency,accounts',
             'plan.gqcc' => 'required|array:return,evidence,fee_evidence',
             'plan.gqcc.return' => 'required|string|max:191',
@@ -261,6 +274,13 @@ final readonly class ApplyProductionTreasuryCutover
             'plan.system_pay_codes.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
             'plan.system_pay_codes.*.reservation' => 'required|string|max:191|distinct:strict',
             'plan.system_pay_codes.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.held_returns' => 'sometimes|array|list',
+            'plan.held_returns.*' => 'required|array:id,code,amount_minor,hold,evidence',
+            'plan.held_returns.*.id' => 'required|integer:strict|min:1|distinct:strict',
+            'plan.held_returns.*.code' => 'required|string|max:32|distinct:strict|not_in:GQCC',
+            'plan.held_returns.*.amount_minor' => 'required|integer:strict|min:1',
+            'plan.held_returns.*.hold' => 'required|string|max:191|distinct:strict',
+            'plan.held_returns.*.evidence' => 'required|string|max:191',
             'plan.adjustments' => 'present|array|list',
             'plan.adjustments.*' => 'required|array:position,opening_minor,closing_minor,evidence,royalty_principal',
             'plan.adjustments.*.position' => 'required|string|max:191|distinct:strict',
