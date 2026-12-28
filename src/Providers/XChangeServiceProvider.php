@@ -223,6 +223,7 @@ use LBHurtado\XChange\Console\Commands\Slices\DeliverVoucherSliceExecutionJourna
 use LBHurtado\XChange\Console\Commands\StoredValue\BackfillStoredValueAuditCommand;
 use LBHurtado\XChange\Console\Commands\StoredValue\DeliverStoredValueAuditJournalCommand;
 use LBHurtado\XChange\Console\Commands\StoredValue\ReconcileStoredValueAuditCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\ApplyProductionTreasuryCutoverCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ApplyTreasuryFreshStartCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\AttestCommercialAccountingCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\AuditProviderAttributionCommand;
@@ -243,6 +244,7 @@ use LBHurtado\XChange\Console\Commands\Treasury\RedactTreasurySensitiveMetadataC
 use LBHurtado\XChange\Console\Commands\Treasury\RefreshTreasuryLiquidityCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ReleaseExpiredPayCodeReservesCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\RepairMissingDisbursementPostingsCommand;
+use LBHurtado\XChange\Console\Commands\Treasury\ReviewTreasuryProductionCutoverCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\SimulateTreasuryProviderDepositCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\ValidateTreasuryFreshStartCommand;
 use LBHurtado\XChange\Console\Commands\Treasury\VerifyTreasuryBaselineCommand;
@@ -2082,7 +2084,9 @@ class XChangeServiceProvider extends ServiceProvider
                 CaptureTreasuryBaselineCommand::class,
                 VerifyTreasuryBaselineCommand::class,
                 ValidateTreasuryFreshStartCommand::class,
+                ReviewTreasuryProductionCutoverCommand::class,
                 ApplyTreasuryFreshStartCommand::class,
+                ApplyProductionTreasuryCutoverCommand::class,
                 ReleaseExpiredPayCodeReservesCommand::class,
                 ProvisionSystemPrincipalCommand::class,
                 ProvisionTreasuryCommand::class,

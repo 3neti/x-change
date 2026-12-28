@@ -4,13 +4,21 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use LBHurtado\Wallet\Treasury\Contracts\TreasuryAllocationOperationContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
+use LBHurtado\Wallet\Treasury\Data\TreasuryAllocationActivationData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryAllocationMovementData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionPayoutRecoveryData;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
+use LBHurtado\XChange\Models\StoredValueHolderBinding;
 use LBHurtado\XChange\Models\VoucherBankSource;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaseline;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineBank;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineManifest;
 use LBHurtado\XChange\Services\Treasury\TreasuryPayCodeAccountingService;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use Symfony\Component\Yaml\Yaml;
 
 it('carries each owner and each Pay Code forward without posting money or clearing the opening gap', function () {
@@ -235,4 +243,46 @@ it('captures a different configured NetBank account and uses its own checkpoint'
             }
         }
     }
+});
+
+it('attributes a stored value spend without voucher metadata to its backing Pay Code', function (): void {
+    enableNetbankTreasuryForTests();
+    config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00001-9');
+    $owner = actingAsTestUser();
+    $voucher = issueVoucher();
+    fundTestUserClientFunds($owner, 20000);
+    registerBaselineInventory(20000);
+    $reservation = app(TreasuryPayCodeAccountingService::class)->reserve($owner, $voucher, 'netbank-primary', 20000, 'PHP');
+    $client = TreasuryPosition::query()->whereMorphedTo('principal', $owner)->where('purpose', 'client_funds')->sole();
+    $allocations = app(TreasuryAllocationOperationContract::class);
+    $allocations->activate(new TreasuryAllocationActivationData(
+        'fixture-stored-activation', 'fixture-stored-allocation', $reservation->operationReference,
+        20000, 20000, 'PHP', false, 'fixture-stored-activation', 'fixture-stored-voucher',
+    ));
+    StoredValueHolderBinding::query()->create([
+        'voucher_id' => $voucher->id, 'allocation_reference' => 'fixture-stored-allocation',
+        'reservation_operation_reference' => $reservation->operationReference,
+        'activation_operation_reference' => 'fixture-stored-activation',
+        'holder_type' => $owner->getMorphClass(), 'holder_id' => $owner->id,
+        'holder_principal_reference' => $client->principal_reference, 'holder_authority_reference' => 'fixture-holder',
+        'currency' => 'PHP', 'activated_at' => now(),
+    ]);
+    $draw = $allocations->draw(new TreasuryAllocationMovementData(
+        'fixture-stored-draw', 'fixture-stored-allocation', $client->position_reference,
+        3500, 'PHP', 'fixture-stored-draw', 'stored-value-execution:fixture',
+    ));
+    expect($draw->balanceAfterMinor)->toBe(16500);
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldReceive('handle')->once()->andReturn([
+        'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time',
+        'balance_minor' => 20000, 'available_balance_minor' => 20000, 'currency' => 'PHP',
+        'fetched_at' => now()->toIso8601String(),
+    ]);
+    $snapshot = app(TreasuryBaseline::class)->capture(
+        TreasuryBaselineManifest::fromFile(baselineManifestPath()),
+        app(TreasuryProviderConnectionCatalog::class),
+        app(TreasuryBaselineBank::class),
+    );
+
+    expect(array_column($snapshot['pay_codes'][0]['positions'], 'balance_minor'))->toBe([16500])
+        ->and(array_filter($snapshot['unattributed_obligation_minor']))->toBe([]);
 });

@@ -95,11 +95,19 @@ final class TreasuryBaseline
 
         $obligations = $positions->whereIn('purpose', self::Obligations)->keyBy('id');
         $ids = $obligations->keys();
-        $movements = DB::table('treasury_position_operations')->where('currency', $scope['currency'])
+        $movementScope = DB::table('treasury_position_operations')->where('currency', $scope['currency'])
             ->where('status', 'committed')
-            ->where(fn ($query) => $query->whereIn('source_position_id', $ids)->orWhereIn('destination_position_id', $ids))
-            ->orderBy('id')
-            ->get(['source_position_id', 'destination_position_id', 'amount_minor', 'operation_reference', 'external_reference', 'metadata']);
+            ->where(fn ($query) => $query->whereIn('source_position_id', $ids)->orWhereIn('destination_position_id', $ids));
+        $movements = (clone $movementScope)->orderBy('id')
+            ->get(['id', 'source_position_id', 'destination_position_id', 'amount_minor', 'operation_reference', 'external_reference', 'metadata']);
+        $storedValueVouchers = DB::table('treasury_allocation_operations as movement')
+            ->join('treasury_allocations as allocation', 'allocation.id', '=', 'movement.allocation_id')
+            ->join('x_change_stored_value_holder_bindings as binding', 'binding.allocation_reference', '=', 'allocation.allocation_reference')
+            ->where('movement.status', 'committed')
+            ->whereIn('movement.position_operation_id', $movementScope->select('id'))
+            ->get(['movement.position_operation_id', 'binding.voucher_id', 'allocation.reserve_position_id'])
+            ->groupBy('position_operation_id')
+            ->map(fn ($rows) => $rows->count() === 1 ? $rows->first() : null);
 
         $transfers = ReserveTransfer::query()->where('provider', 'netbank')->where('currency', $scope['currency'])
             ->where(fn ($query) => $query->where('source_treasury_connection', $scope['connection'])
@@ -118,11 +126,16 @@ final class TreasuryBaseline
             $metadata = json_decode($movement->metadata ?? '{}', true, flags: JSON_THROW_ON_ERROR);
             $transfer = $transfersByReference->get($movement->external_reference);
             $origin = $transfersById->get($transfer?->origin_reserve_transfer_id);
+            $storedValue = $storedValueVouchers->get($movement->id);
+            $storedValueVoucherId = $storedValue !== null
+                && in_array($storedValue->reserve_position_id, [$movement->source_position_id, $movement->destination_position_id], true)
+                ? $storedValue->voucher_id : null;
             $voucherId = filter_var(
                 $metadata['pay_code_id']
                     ?? $issuedTransfers->get($movement->operation_reference)?->voucher_id
                     ?? $transfer?->voucher_id
-                    ?? $origin?->voucher_id,
+                    ?? $origin?->voucher_id
+                    ?? $storedValueVoucherId,
                 FILTER_VALIDATE_INT,
             );
             $legs = [

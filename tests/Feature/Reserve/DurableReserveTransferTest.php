@@ -36,7 +36,9 @@ use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionProvisioningContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionAllocationData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDefinitionData;
+use LBHurtado\Wallet\Treasury\Data\TreasuryPositionRecognitionData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
@@ -91,9 +93,11 @@ use LBHurtado\XChange\Services\Reserve\ReserveReturnTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferHold;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
+use LBHurtado\XChange\Services\Treasury\ApplyProductionTreasuryCutover;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryConfigurationValidator;
 use LBHurtado\XChange\Services\Treasury\TreasuryFreshStartApply;
+use LBHurtado\XChange\Services\Treasury\TreasuryPayCodeAccountingService;
 use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
@@ -2604,8 +2608,8 @@ it('reserves and authorizes a commissioned sandbox Issue click exactly once', fu
     Http::assertNothingSent();
 });
 
-it('previews the two-account cutover and closes the GQCC return and fee once', function (bool $full): void {
-    app()->bind(TreasuryFreshStartFixtureWriter::class, TreasuryFreshStartFixturePostings::class);
+function prepareGqccOpeningFixture(bool $full): array
+{
     $shared = '113-001-00001-9';
     $dedicated = '113-001-00006-8';
     [$owner, $posted] = postedReserveForIssuance(amount: 1700, source: $dedicated, destination: $shared);
@@ -2649,6 +2653,13 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
         ['account' => $shared, 'role' => 'shared', 'connection' => 'netbank-reserve', 'retain' => [], 'residual_holder' => $target->principalReference],
         ['account' => $dedicated, 'role' => 'dedicated', 'connection' => 'netbank-primary', 'retain' => [], 'residual_holder' => $dedicatedTarget->principalReference],
     ]];
+
+    return [$shared, $dedicated, $owner, $voucher, $return, $fee, $recipient, $portfolios, $target, $dedicatedTarget, $manifest];
+}
+
+it('previews the two-account cutover and closes the GQCC return and fee once', function (bool $full): void {
+    app()->bind(TreasuryFreshStartFixtureWriter::class, TreasuryFreshStartFixturePostings::class);
+    [$shared, $dedicated, $owner, $voucher, $return, $fee, $recipient, $portfolios, $target, $dedicatedTarget, $manifest] = prepareGqccOpeningFixture($full);
     $seedRows = [];
     if ($full) {
         $arnel = actingAsTestUser(0);
@@ -2792,7 +2803,7 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
             ->and($replay['inventory_postings'])->toBe(['shared' => 0, 'dedicated' => 0])
             ->and($fee->refresh()->status)->toBe('closed_without_sweep')
             ->and($fee->submission_day)->toBe($full ? '2026-12-25' : null)
-            ->and($voucher->refresh()->state->value)->toBe($terminalReason)
+            ->and($voucher->refresh()->state->value)->toBe($full ? 'expired' : 'cancelled')
             ->and($voucher->closed_at)->not->toBeNull()
             ->and($return->refresh()->status)->toBe('released')->and($return->submitted_at)->toBeNull()
             ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe($full ? 670231 : 1700)
@@ -2813,3 +2824,102 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
         unlink($path);
     }
 })->with([false, true]);
+
+it('applies the reviewed production cutover and reverses system codes once, with atomic rollback', function (): void {
+    [$shared, $dedicated, $owner, $gqcc, $return, $fee, $recipient, , $target, $dedicatedTarget, $opening] = prepareGqccOpeningFixture(true);
+    $mockBank = function (int $sharedCash, int $dedicatedCash) use ($shared, $dedicated): void {
+        $bank = $this->mock(CheckProviderSourceAccountReadiness::class);
+        $balance = fn (int $amount): array => [
+            'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time',
+            'available_balance_minor' => $amount, 'currency' => 'PHP', 'fetched_at' => now()->toIso8601String(),
+        ];
+        $bank->shouldReceive('handle')->with(null, 'netbank', $shared)->andReturn($balance($sharedCash));
+        $bank->shouldReceive('handle')->with(null, 'netbank', $dedicated)->andReturn($balance($dedicatedCash));
+    };
+    $this->actingAs($owner);
+    $mockBank(1700, 0);
+    $proof = ['return' => $return->reference, 'evidence' => 'fixture-retirement', 'fee_evidence' => 'fixture-no-fee-submission'];
+    expect(app(TreasuryFreshStartApply::class)->run(
+        $opening, $proof['return'], $proof['evidence'], false, $proof['fee_evidence'], retireOnly: true,
+    )['apply'])->toBe('gqcc_retired');
+
+    app(TreasuryProvisioningService::class)->provision(['netbank-reserve']);
+    $system = TreasuryPosition::query()->where('connection_reference', 'netbank-reserve')
+        ->where('purpose', TreasuryPositionPurpose::AccountFundingReserve)->sole()->principal;
+    $this->actingAs($system);
+    app(TreasuryAccountPortfolioProvisioningContract::class)->provision($system, ['netbank-reserve']);
+    $systemPositions = TreasuryPosition::query()->whereMorphedTo('principal', $system)->where('connection_reference', 'netbank-reserve')->get()->keyBy('purpose');
+    $clearing = $systemPositions['treasury_clearing']->position_reference;
+    $fundingReserve = $systemPositions['account_funding_reserve']->position_reference;
+    $positions = app(TreasuryPositionOperationContract::class);
+    $positions->recognize(new TreasuryPositionRecognitionData(
+        'fixture-system-cash', $clearing, 20000, 'PHP', 'fixture-system-cash', 'fixture-bank-cash',
+    ));
+    $positions->allocate(new TreasuryPositionAllocationData(
+        'fixture-system-capital', $clearing, $fundingReserve, 20000, 'PHP', 'fixture-system-capital', 'fixture-capital-authority',
+    ));
+    $inventory = app(TreasuryInventoryOperationContract::class);
+    $inventory->recognize(new TreasuryInventoryRecognitionData(
+        'fixture-system-inventory', 'inventory:reserve', 'resource:reserve', 20000, 'PHP', 'requested',
+        'fixture-system-inventory', externalReference: 'fixture-bank-cash',
+    ));
+    $codes = [];
+    foreach (['MAKE-Q33Y', 'CHKR-WHR8'] as $value) {
+        $voucher = issueVoucher();
+        $voucher->forceFill(['code' => $value])->save();
+        $hold = app(TreasuryPayCodeAccountingService::class)
+            ->reserveAccountFunding($system, $voucher, 'netbank-reserve', 10000, 'PHP');
+        $codes[] = ['voucher_id' => $voucher->id, 'code' => $value, 'reservation' => $hold->operationReference, 'amount_minor' => 10000];
+    }
+
+    $mockBank(17229, 11775);
+    $manifest = [
+        'opening' => $opening,
+        'gqcc' => $proof,
+        'operator' => 'fixture-treasury',
+        'checkpoints' => [
+            'shared' => ['bank_minor' => 17229, 'inventory_minor' => 21700],
+            'dedicated' => ['bank_minor' => 11775, 'inventory_minor' => 0],
+        ],
+        'system_pay_codes' => $codes,
+        'adjustments' => [
+            ['position' => $fundingReserve, 'opening_minor' => 20000, 'closing_minor' => 0, 'evidence' => 'fixture-platform-capital-disposition'],
+            ['position' => $target->positionReference, 'opening_minor' => 1700, 'closing_minor' => 17229, 'evidence' => 'fixture-shared-opening'],
+            ['position' => $dedicatedTarget->positionReference, 'opening_minor' => 0, 'closing_minor' => 11775, 'evidence' => 'fixture-dedicated-opening'],
+        ],
+    ];
+    $digest = hash('sha256', json_encode($manifest, JSON_THROW_ON_ERROR));
+    $apply = app(ApplyProductionTreasuryCutover::class);
+    expect(fn () => $apply->run($manifest, str_repeat('0', 64)))->toThrow(DomainException::class, 'reviewed SHA-256');
+    $incomplete = $manifest;
+    array_pop($incomplete['system_pay_codes']);
+    expect(fn () => $apply->run($incomplete, hash('sha256', json_encode($incomplete, JSON_THROW_ON_ERROR))))
+        ->toThrow(DomainException::class, 'An obligation remains open')
+        ->and(Voucher::query()->whereIn('id', array_column($codes, 'voucher_id'))->where('state', 'active')->count())->toBe(2)
+        ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-funding-return:%')->count())->toBe(0);
+    $fail = true;
+    TreasuryInventoryOperation::creating(function ($operation) use (&$fail): void {
+        if ($fail && str_starts_with($operation->operation_reference, 'production-opening-inventory:')
+            && $operation->amount_minor === 11775) {
+            throw new RuntimeException('Dedicated inventory write failed.');
+        }
+    });
+    expect(fn () => $apply->run($manifest, $digest))->toThrow(RuntimeException::class, 'Dedicated inventory write failed');
+    expect(Voucher::query()->whereIn('id', array_column($codes, 'voucher_id'))->where('state', 'active')->count())->toBe(2)
+        ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-funding-return:%')->count())->toBe(0)
+        ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'production-opening-inventory:%')->count())->toBe(0);
+    $fail = false;
+    expect($apply->run($manifest, $digest)['status'])->toBe('applied')
+        ->and($apply->run($manifest, $digest)['status'])->toBe('replayed')
+        ->and(Voucher::query()->whereIn('id', array_column($codes, 'voucher_id'))->where('state', 'cancelled')->count())->toBe(2)
+        ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-funding-return:%')->count())->toBe(2)
+        ->and(TreasuryInventoryOperation::query()->where('operation_reference', 'like', 'production-opening-inventory:%')->count())->toBe(2)
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($recipient, 'netbank', 'netbank-reserve', 'PHP'))->toBe(17229)
+        ->and(app(TreasuryAccountBalanceReadModel::class)->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))->toBe(11775)
+        ->and($gqcc->refresh()->state->value)->toBe('expired')
+        ->and($fee->refresh()->status)->toBe('closed_without_sweep');
+    $changed = $manifest;
+    $changed['operator'] = 'different-review';
+    expect(fn () => $apply->run($changed, hash('sha256', json_encode($changed, JSON_THROW_ON_ERROR))))
+        ->toThrow(DomainException::class, 'already completed under a different approval');
+});
