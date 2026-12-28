@@ -6,8 +6,6 @@ namespace LBHurtado\XChange\Services\Treasury;
 
 use DomainException;
 use Illuminate\Support\Facades\Validator;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
-use LBHurtado\PaymentGateway\Support\NetbankTreasuryConnectionAccountResolver;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionData;
@@ -19,7 +17,7 @@ final readonly class TreasuryFreshStartPreview
         private TreasuryProviderConnectionCatalog $connections,
         private TreasuryPositionReadModelContract $positions,
         private TreasuryInventoryPositionReadModelContract $inventories,
-        private NetbankFundingApiClient $bank,
+        private TreasuryBaselineBank $bank,
     ) {}
 
     /** @return array<string, mixed> */
@@ -49,7 +47,7 @@ final readonly class TreasuryFreshStartPreview
         $seenResources = [];
         foreach ($manifest['accounts'] as $plan) {
             $connection = $this->connections->active([$plan['connection']])[0];
-            $account = NetbankTreasuryConnectionAccountResolver::resolve($connection->reference)['account_number'];
+            $account = $this->bank->account($connection->reference);
             $resource = $connection->settlementResourceReference;
             if ($connection->provider !== 'netbank' || $connection->currency !== 'PHP'
                 || $connection->decimalPlaces !== 2 || isset($seenResources[$resource])
@@ -76,15 +74,14 @@ final readonly class TreasuryFreshStartPreview
             ];
             $before = $read();
             try {
-                $response = $this->bank->balance($account);
-                $bank = isset($response['raw']['available_balance'])
-                    && ($response['currency'] ?? null) === 'PHP'
-                    && is_int($response['available_balance'] ?? null)
-                    && $response['available_balance'] >= 0
-                    && filled($response['fetched_at'] ?? null)
-                    ? $response['available_balance'] : null;
+                $response = $this->bank->read($account);
+                $bank = ($response['currency'] ?? null) === 'PHP'
+                    && is_int($response['available_balance_minor'] ?? null)
+                    && $response['available_balance_minor'] >= 0
+                    && filled($response['as_of'] ?? $response['fetched_at'] ?? null)
+                    ? $response['available_balance_minor'] : null;
                 $bankStatus = $bank === null ? 'available_balance_unverified' : 'observed';
-                $bankAt = $bank === null ? null : $response['fetched_at'];
+                $bankAt = $bank === null ? null : ($response['as_of'] ?? $response['fetched_at']);
             } catch (Throwable) {
                 $bank = null;
                 $bankAt = null;

@@ -2,36 +2,24 @@
 
 declare(strict_types=1);
 
-namespace LBHurtado\XChange\Services\Treasury;
+namespace LBHurtado\XChange\Tests\Support;
 
 use Bavix\Wallet\Models\Wallet;
 use DomainException;
-use Illuminate\Support\Facades\DB;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryAdjustmentData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionOperationType;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
+use LBHurtado\XChange\Contracts\TreasuryFreshStartFixtureWriter;
 
-final readonly class TreasuryFreshStartFixturePostings
+final readonly class TreasuryFreshStartFixturePostings implements TreasuryFreshStartFixtureWriter
 {
     public function __construct(private TreasuryInventoryOperationContract $inventory) {}
 
-    public function isFixtureDatabase(): bool
-    {
-        $database = DB::connection();
-
-        return app()->environment('testing') && $database->getDriverName() === 'sqlite'
-            && $database->getDatabaseName() === ':memory:';
-    }
-
     public function post(array $accounts, array $postings, string $audit, string $evidence): void
     {
-        if (! $this->isFixtureDatabase() || DB::transactionLevel() === 0) {
-            throw new DomainException('Opening entries require an isolated fixture transaction.');
-        }
-
         foreach ($postings as $posting) {
             $position = TreasuryPosition::query()->where('position_reference', $posting['position'])->lockForUpdate()->firstOrFail();
             $wallet = Wallet::query()->lockForUpdate()->findOrFail($position->internal_ledger_id);

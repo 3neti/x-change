@@ -6,8 +6,6 @@ namespace LBHurtado\XChange\Services\Treasury;
 
 use DomainException;
 use Illuminate\Support\Facades\DB;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
-use LBHurtado\PaymentGateway\Support\NetbankTreasuryConnectionAccountResolver;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\ReserveTransfer;
@@ -21,7 +19,7 @@ final class TreasuryBaseline
     public function capture(
         TreasuryBaselineManifest $manifest,
         TreasuryProviderConnectionCatalog $catalog,
-        NetbankFundingApiClient $bank,
+        TreasuryBaselineBank $bank,
     ): array {
         $scope = $manifest->data['scope'];
         $connection = $catalog->active([$scope['connection']])[0];
@@ -32,23 +30,24 @@ final class TreasuryBaseline
             throw new DomainException('The manifest scope does not match the configured NetBank Treasury connection.');
         }
 
-        $account = NetbankTreasuryConnectionAccountResolver::resolve($connection->reference)['account_number'];
+        $account = $bank->account($connection->reference);
         if (preg_replace('/\D/', '', $account) !== preg_replace('/\D/', '', $scope['account'])) {
             throw new DomainException('The manifest account does not match the configured NetBank account.');
         }
 
         $before = $this->readTreasury($scope);
-        $balance = $bank->balance($account);
-        $after = $this->readTreasury($scope);
-
-        if ($before !== $after) {
-            throw new DomainException('Treasury changed during the bank read. Capture again.');
+        try {
+            $balance = $bank->read($account);
+        } finally {
+            if ($before !== $this->readTreasury($scope)) {
+                throw new DomainException('Treasury changed during the bank read. Capture again.');
+            }
         }
 
         if (($balance['currency'] ?? null) !== $scope['currency']
-            || ! is_int($balance['available_balance'] ?? null)
-            || ! is_int($balance['balance'] ?? null)
-            || ! is_string($balance['fetched_at'] ?? null)) {
+            || ! is_int($balance['available_balance_minor'] ?? null)
+            || ! is_int($balance['balance_minor'] ?? null)
+            || ! is_string($balance['fetched_at'] ?? $balance['as_of'] ?? null)) {
             throw new DomainException('NetBank did not return the required balance evidence for the manifest currency.');
         }
 
@@ -56,13 +55,13 @@ final class TreasuryBaseline
             'schema' => 'x-change.treasury-baseline.v2',
             'manifest' => $manifest->data,
             ...$scope,
-            'observed_at' => $balance['fetched_at'],
+            'observed_at' => $balance['fetched_at'] ?? $balance['as_of'],
             'bank_as_of' => $balance['as_of'] ?? null,
-            'bank_available_minor' => $balance['available_balance'],
-            'bank_booked_minor' => $balance['balance'],
-            'bank_available_source' => isset($balance['raw']['available_balance']) ? 'reported_available' : 'booked_fallback',
+            'bank_available_minor' => $balance['available_balance_minor'],
+            'bank_booked_minor' => $balance['balance_minor'],
+            'bank_available_source' => 'reported_available',
             'adoption_status' => 'observation_only_pending_cutoff_reconciliation',
-            ...$after,
+            ...$before,
         ];
     }
 

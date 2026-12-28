@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryPositionData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryCustodyMode;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
+use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineBank;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use Symfony\Component\Yaml\Yaml;
 
@@ -73,14 +74,14 @@ it('validates both fresh-start targets without posting and leaves unavailable ba
         'inventory:dedicated', 'resource:dedicated', 'cash_at_bank', 'PHP', 'active', 28849, 1, null, true,
     ));
     $balance = fn (int $minor) => [
-        'available_balance' => $minor,
+        'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time', 'available_balance_minor' => $minor,
         'currency' => 'PHP',
         'fetched_at' => now()->toIso8601String(),
         'raw' => ['available_balance' => ['num' => (string) $minor]],
     ];
-    $bank = $this->mock(NetbankFundingApiClient::class);
-    $bank->shouldReceive('balance')->once()->with($s['account'])->andReturn($balance(672291));
-    $dedicated = $bank->shouldReceive('balance')->once()->with($d['account']);
+    $bank = $this->mock(CheckProviderSourceAccountReadiness::class);
+    $bank->shouldReceive('handle')->once()->with(null, 'netbank', $s['account'])->andReturn($balance(672291));
+    $dedicated = $bank->shouldReceive('handle')->once()->with(null, 'netbank', $d['account']);
     if ($bankAvailable) {
         $dedicated->andReturn($balance(117750));
     } else {
@@ -108,7 +109,18 @@ it('validates both fresh-start targets without posting and leaves unavailable ba
 })->with([true, false]);
 
 it('requires the preview flag before reading any account', function () {
-    $this->mock(NetbankFundingApiClient::class)->shouldNotReceive('balance');
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldNotReceive('handle');
     $this->artisan('x-change:treasury:baseline:validate', ['path' => 'unused.yaml'])
         ->expectsOutputToContain('Specify --fresh-start-preview')->assertFailed();
+});
+
+it('does not treat a booked balance fallback as verified bank cash', function (): void {
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldReceive('handle')->once()
+        ->with(null, 'netbank', '113-001-00001-9')->andReturn([
+            'ready' => true, 'checked' => true, 'available_balance_minor' => 672291,
+            'freshness_source' => 'provider_balance_timestamp',
+        ]);
+
+    expect(fn () => app(TreasuryBaselineBank::class)->read('113-001-00001-9'))
+        ->toThrow(DomainException::class, 'explicitly reported available balance');
 });

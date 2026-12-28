@@ -51,6 +51,7 @@ use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Actions\Redemption\SubmitPayCodeClaim;
 use LBHurtado\XChange\Actions\Treasury\ReleasePayCodeTerminalReserve;
 use LBHurtado\XChange\Contracts\TreasuryAccountPortfolioProvisioningContract;
+use LBHurtado\XChange\Contracts\TreasuryFreshStartFixtureWriter;
 use LBHurtado\XChange\Contracts\TreasuryPrincipalReferenceResolverContract;
 use LBHurtado\XChange\Contracts\WalletAccessContract;
 use LBHurtado\XChange\Data\PricingEstimateData;
@@ -97,6 +98,7 @@ use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
 use LBHurtado\XChange\Services\VoucherLifecycleService;
+use LBHurtado\XChange\Tests\Support\TreasuryFreshStartFixturePostings;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
 use Symfony\Component\Yaml\Yaml;
@@ -2603,6 +2605,7 @@ it('reserves and authorizes a commissioned sandbox Issue click exactly once', fu
 });
 
 it('previews the two-account cutover and closes the GQCC return and fee once', function (bool $full): void {
+    app()->bind(TreasuryFreshStartFixtureWriter::class, TreasuryFreshStartFixturePostings::class);
     $shared = '113-001-00001-9';
     $dedicated = '113-001-00006-8';
     [$owner, $posted] = postedReserveForIssuance(amount: 1700, source: $dedicated, destination: $shared);
@@ -2715,13 +2718,13 @@ it('previews the two-account cutover and closes the GQCC return and fee once', f
         }
         $manifest['opening_entries'] = ['bank' => ['shared' => 672291, 'dedicated' => 117750], 'positions' => $entries];
     }
-    $bank = $this->mock(NetbankFundingApiClient::class);
+    $bank = $this->mock(CheckProviderSourceAccountReadiness::class);
     $balance = fn (int $minor): array => [
-        'available_balance' => $minor, 'currency' => 'PHP', 'fetched_at' => now()->toIso8601String(),
+        'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time', 'available_balance_minor' => $minor, 'currency' => 'PHP', 'fetched_at' => now()->toIso8601String(),
         'raw' => ['available_balance' => ['num' => (string) $minor]],
     ];
-    $bank->shouldReceive('balance')->with($shared)->andReturn($balance($full ? 672291 : 1700));
-    $bank->shouldReceive('balance')->with($dedicated)->andReturn($balance(1), $balance($full ? 117750 : 0));
+    $bank->shouldReceive('handle')->with(null, 'netbank', $shared)->andReturn($balance($full ? 672291 : 1700));
+    $bank->shouldReceive('handle')->with(null, 'netbank', $dedicated)->andReturn($balance(1), $balance($full ? 117750 : 0));
     $this->actingAs($owner);
     $path = tempnam(sys_get_temp_dir(), 'cutover-');
     file_put_contents($path, Yaml::dump($manifest));

@@ -6,8 +6,8 @@ namespace LBHurtado\XChange\Console\Commands\Treasury;
 
 use DomainException;
 use Illuminate\Console\Command;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\XChange\Services\Treasury\TreasuryBaseline;
+use LBHurtado\XChange\Services\Treasury\TreasuryBaselineBank;
 use LBHurtado\XChange\Services\Treasury\TreasuryBaselineManifest;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use Throwable;
@@ -25,7 +25,7 @@ final class CaptureTreasuryBaselineCommand extends Command
             $snapshot = $baseline->capture(
                 TreasuryBaselineManifest::fromFile((string) $this->option('manifest')),
                 $catalog,
-                app(NetbankFundingApiClient::class),
+                app(TreasuryBaselineBank::class),
             );
             $artifact = json_encode([
                 'sha256' => hash('sha256', json_encode($snapshot, JSON_THROW_ON_ERROR)),

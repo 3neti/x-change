@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionPayoutRecoveryData;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\XChange\Models\DisbursementReconciliation;
 use LBHurtado\XChange\Models\VoucherBankSource;
+use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
 use LBHurtado\XChange\Services\Treasury\TreasuryPayCodeAccountingService;
 use Symfony\Component\Yaml\Yaml;
 
@@ -66,10 +66,10 @@ it('carries each owner and each Pay Code forward without posting money or cleari
         }
     });
 
-    $this->mock(NetbankFundingApiClient::class)->shouldReceive('balance')->once()->with('113-001-00001-9')
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldReceive('handle')->once()->with(null, 'netbank', '113-001-00001-9')
         ->andReturn([
-            'balance' => 10000,
-            'available_balance' => 9000,
+            'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time', 'balance_minor' => 10000,
+            'available_balance_minor' => 9000,
             'currency' => 'PHP',
             'fetched_at' => '2026-12-26T01:01:12+00:00',
             'as_of' => null,
@@ -134,7 +134,7 @@ it('refuses to write a snapshot if Treasury changes during the bank observation'
     config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00001-9');
     fundTestUserClientFunds(actingAsTestUser(), 1000);
     registerBaselineInventory(1000);
-    $this->mock(NetbankFundingApiClient::class)->shouldReceive('balance')->once()->andReturnUsing(function (): array {
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldReceive('handle')->once()->andReturnUsing(function (): array {
         DB::table('treasury_inventories')->increment('version');
 
         return [];
@@ -166,7 +166,7 @@ it('rejects a different account, a cleared gap, or an unpaused recovery before r
 ) {
     enableNetbankTreasuryForTests();
     config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00001-9');
-    $this->mock(NetbankFundingApiClient::class)->shouldNotReceive('balance');
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldNotReceive('handle');
     $manifest = Yaml::parseFile(baselineManifestPath());
     data_set($manifest, $field, $value);
     $path = sys_get_temp_dir().'/treasury-baseline-'.Str::uuid().'.json';
@@ -198,10 +198,10 @@ it('captures a different configured NetBank account and uses its own checkpoint'
     config()->set('payment-gateway.netbank.funding.corporate_account_number', '113-001-00006-8');
     fundTestUserClientFunds(actingAsTestUser(), 1000);
     registerBaselineInventory(1000);
-    $this->mock(NetbankFundingApiClient::class)->shouldReceive('balance')->once()->with('113-001-00006-8')
+    $this->mock(CheckProviderSourceAccountReadiness::class)->shouldReceive('handle')->once()->with(null, 'netbank', '113-001-00006-8')
         ->andReturn([
-            'balance' => 1000,
-            'available_balance' => 1000,
+            'ready' => true, 'checked' => true, 'freshness_source' => 'authenticated_response_fetch_time', 'balance_minor' => 1000,
+            'available_balance_minor' => 1000,
             'currency' => 'PHP',
             'fetched_at' => '2026-12-27T01:01:12+00:00',
             'raw' => ['available_balance' => ['num' => '1000']],

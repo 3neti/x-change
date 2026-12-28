@@ -11,6 +11,7 @@ use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReleaseData;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
+use LBHurtado\XChange\Contracts\TreasuryFreshStartFixtureWriter;
 use LBHurtado\XChange\Models\ReserveTransfer;
 use LBHurtado\XChange\Models\RevenueSweep;
 use LBHurtado\XChange\Models\RevenueSweepRequest;
@@ -25,13 +26,12 @@ final readonly class TreasuryFreshStartApply
         private DurableReserveTransfer $transfers,
         private TreasuryPositionOperationContract $positions,
         private ReserveTransferJournal $journal,
-        private TreasuryFreshStartFixturePostings $openingEntries,
     ) {}
 
     /** @return array<string, mixed> */
     public function run(array $manifest, string $returnReference, string $evidence, bool $execute, ?string $feeEvidence = null, bool $retireOnly = false): array
     {
-        if ($execute && ! $this->openingEntries->isFixtureDatabase()) {
+        if ($execute && (! $this->isFixtureDatabase() || ! app()->bound(TreasuryFreshStartFixtureWriter::class))) {
             throw new DomainException('Fresh-start execution is enabled only against the in-memory fixture database.');
         }
         if ($retireOnly && ($execute || ! preg_match('/\A[A-Za-z0-9._:-]{1,120}\z/', $feeEvidence ?? ''))) {
@@ -107,7 +107,7 @@ final readonly class TreasuryFreshStartApply
             $source = $hold->destinationPosition->position_reference;
             $destination = collect($shared['positions'])->first(fn (array $row): bool => $row['purpose'] === 'client_funds'
                 && $row['principal'] === $plan['shared']['residual_holder'])['position'];
-            if ($retireOnly && ! $this->openingEntries->isFixtureDatabase()) {
+            if ($retireOnly && ! $this->isFixtureDatabase()) {
                 $this->assertPayoutRetirementScope($return, $voucher, $fee, $hold, $destination);
             }
             $reference = 'fresh-start-return:'.hash('sha256', $return->reference);
@@ -216,12 +216,20 @@ final readonly class TreasuryFreshStartApply
             }
             if (! $fullReplay) {
                 $openingAudit = hash('sha256', json_encode([$audit, $approved], JSON_THROW_ON_ERROR));
-                $this->openingEntries->post($report['accounts'], $postings, $openingAudit, $evidence);
+                app(TreasuryFreshStartFixtureWriter::class)->post($report['accounts'], $postings, $openingAudit, $evidence);
             }
             $report['apply'] = $fullReplay ? 'replayed' : 'applied';
 
             return $report;
         }, attempts: 3);
+    }
+
+    private function isFixtureDatabase(): bool
+    {
+        $database = DB::connection();
+
+        return app()->environment('testing') && $database->getDriverName() === 'sqlite'
+            && $database->getDatabaseName() === ':memory:';
     }
 
     private function assertPayoutRetirementScope(
