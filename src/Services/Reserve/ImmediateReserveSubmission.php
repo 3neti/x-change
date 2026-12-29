@@ -11,13 +11,25 @@ final class ImmediateReserveSubmission
 {
     public function allows(ReserveTransfer $transfer): bool
     {
+        return $transfer->status === 'held' && $this->matchesPilot($transfer);
+    }
+
+    public function allowsFastEscrowRetry(ReserveTransfer $transfer): bool
+    {
+        return $transfer->status === 'pending'
+            && $transfer->submitted_at !== null
+            && now()->lt($transfer->submitted_at->copy()->addMinutes(3))
+            && $this->matchesPilot($transfer);
+    }
+
+    private function matchesPilot(ReserveTransfer $transfer): bool
+    {
         $pilot = config('x-change.reserve_transfer.immediate_submission', []);
         $accountLink = (string) $transfer->bank_account_link_id;
         $ownerModel = config('auth.providers.users.model');
         if (! ($pilot['enabled'] ?? false)
             || config('x-change.reserve_transfer.live_submission_enabled', false)
             || config('x-change.reserve_transfer.returns_enabled', false)
-            || $transfer->status !== 'held'
             || $transfer->transfer_kind !== 'issuance'
             || $transfer->provider !== 'netbank'
             || $transfer->currency !== 'PHP'
