@@ -15,7 +15,7 @@ export type ReserveIssuance = {
   detail_url: string | null;
   voucher?: ReserveIssuedVoucher;
   check_url?: string | null;
-  escrow_check?: { outcome: string; last_checked_at: string | null } | null;
+  escrow_check?: { outcome: string; last_checked_at: string | null; evidence_outcome?: string | null } | null;
 };
 
 function isIssuance(value: unknown): value is ReserveIssuance {
