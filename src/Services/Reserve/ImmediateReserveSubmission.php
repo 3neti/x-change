@@ -9,6 +9,8 @@ use LBHurtado\XChange\Models\ReserveTransfer;
 
 final class ImmediateReserveSubmission
 {
+    public const FAST_ESCROW_RETRY_WINDOW_SECONDS = 180;
+
     public function allows(ReserveTransfer $transfer): bool
     {
         return $transfer->status === 'held' && $this->matchesPilot($transfer);
@@ -18,7 +20,7 @@ final class ImmediateReserveSubmission
     {
         return $transfer->status === 'pending'
             && $transfer->submitted_at !== null
-            && now()->lt($transfer->submitted_at->copy()->addMinutes(3))
+            && now()->lt($transfer->submitted_at->copy()->addSeconds(self::FAST_ESCROW_RETRY_WINDOW_SECONDS))
             && $this->matchesPilot($transfer);
     }
 
