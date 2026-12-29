@@ -18,6 +18,7 @@ final readonly class CheckReserveEscrow
     public function __construct(
         private DurableReserveTransfer $transfers,
         private ProviderVerificationBudget $budget,
+        private ImmediateReserveSubmission $pilot,
     ) {}
 
     public function check(ReserveTransfer $transfer, AccountTransferProvider $provider, bool $operator, ?int $queueDelayMs): ReserveTransfer
@@ -66,6 +67,9 @@ final readonly class CheckReserveEscrow
                     default => 60,
                 }
             : 10;
+            if ($evidenceOutcome === 'credit_missing' && $retryAfter > 15 && $this->pilot->allowsFastEscrowRetry($current)) {
+                $retryAfter = 15;
+            }
             $this->record($current, $operator, $queueDelayMs, match ($checked->status) {
                 'provider_settled', 'treasury_posted', 'issued' => 'verified',
                 'rejected' => 'rejected',

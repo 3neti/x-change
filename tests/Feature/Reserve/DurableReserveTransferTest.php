@@ -3057,7 +3057,8 @@ it('closes an exact unsubmitted held return without a provider call and restores
         ->and(TreasuryPositionOperation::query()->where('operation_reference', 'like', 'opening-held-return:%')->count())->toBe(1);
 });
 
-it('issues the PPDW-shaped escrow once when the exact destination credit becomes available', function (): void {
+it('issues the PPDW-shaped escrow once when the exact destination credit becomes available', function (string $mode, array $creditDelays): void {
+    $this->freezeTime();
     $source = '113-001-00006-8';
     $destination = '113-001-00001-9';
     [$owner, $pending] = postedReserveForIssuance(
@@ -3100,6 +3101,26 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
         'x-change.reserve_transfer.manual_return_account_links' => [],
     ]);
 
+    if ($mode !== 'uncommissioned') {
+        config()->set([
+            'x-change.reserve_transfer.manual_return_account_links' => [(string) $pending->bank_account_link_id],
+            'x-change.reserve_transfer.immediate_submission' => [
+                'enabled' => true,
+                'owner_id' => $mode === 'other owner' ? 'another-owner' : (string) $owner->id,
+                'account_link_id' => (string) $pending->bank_account_link_id,
+                'source_account' => $source,
+                'destination_account' => $destination,
+            ],
+        ]);
+        // Keep the independent Collect preflight out of this automatic verification fixture.
+        $collectDebitKey = 'x-change:reserve-escrow-check:'.$pending->id.':collect-debit:'
+            .hash('sha256', $transaction.':'.$pending->request_fingerprint);
+        Cache::put($collectDebitKey, true, now()->addDay());
+        if ($mode === 'U7QR window ends') {
+            $this->travel(145)->seconds();
+        }
+    }
+
     $this->actingAs($owner);
     $status = route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $pending->reference]);
     $job = new AdvanceReserveIssuanceJob($pending->id);
@@ -3107,10 +3128,10 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     Log::spy();
     foreach ([
         ['debit_missing', 10, 0],
-        ['credit_missing', 10, 1],
-        ['credit_missing', 20, 2],
-        ['credit_missing', 40, 3],
-        ['credit_missing', 60, 4],
+        ['credit_missing', $creditDelays[0], 1],
+        ['credit_missing', $creditDelays[1], 2],
+        ['credit_missing', $creditDelays[2], 3],
+        ['credit_missing', $creditDelays[3], 4],
         ['credit_conflicting', 10, 4],
     ] as [$evidenceOutcome, $delay, $misses]) {
         $job->handle($advance);
@@ -3147,4 +3168,9 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.collect_attested')->count())->toBe(0);
-});
+})->with([
+    'PPDW uncommissioned' => ['uncommissioned', [10, 20, 40, 60]],
+    'U7QR commissioned pilot' => ['U7QR', [10, 15, 15, 15]],
+    'U7QR crossing the three-minute boundary' => ['U7QR window ends', [10, 15, 40, 60]],
+    'different owner' => ['other owner', [10, 20, 40, 60]],
+]);
