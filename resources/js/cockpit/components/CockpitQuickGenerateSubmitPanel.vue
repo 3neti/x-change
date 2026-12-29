@@ -1124,6 +1124,12 @@ const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl
 const reserveLastCheckedAt = computed(() =>
   reserveProgress.issuance.value?.last_checked_at ?? reserveProgress.issuance.value?.escrow_check?.last_checked_at,
 );
+const reserveWaitingForBankCredit = computed(() => {
+  const issuance = reserveProgress.issuance.value;
+  return issuance?.status === "processing"
+    && issuance.escrow_check?.outcome === "awaiting_evidence"
+    && issuance.escrow_check.evidence_outcome === "credit_missing";
+});
 const sandboxEscrowBusy = ref(false);
 const sandboxEscrowError = ref(false);
 
@@ -7518,7 +7524,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
         </div>
         <div v-if="reserveProgress.checking.value || reserveProgress.error.value || reserveProgress.issuance.value" class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-slate-900" role="status" data-testid="reserve-issuance-progress">
           <p v-if="reserveProgress.issuance.value?.submitted_at">
-            Transfer submitted · {{ formatSettlementRailMoney(reserveProgress.issuance.value.amount_minor / 100, reserveProgress.issuance.value.currency) }} ·
+            Transfer submitted<span v-if="reserveWaitingForBankCredit"> · waiting for bank credit verification</span> · {{ formatSettlementRailMoney(reserveProgress.issuance.value.amount_minor / 100, reserveProgress.issuance.value.currency) }} ·
             <time :datetime="reserveProgress.issuance.value.submitted_at">{{ new Date(reserveProgress.issuance.value.submitted_at).toLocaleString() }}</time>
           </p>
           <p v-if="reserveLastCheckedAt">
@@ -7540,7 +7546,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
               <p v-if="reserveProgress.issuance.value.escrow_check?.outcome === 'deferred'">
                 The bank check was deferred. We’ll check again automatically.
               </p>
-              <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'awaiting_evidence'">
+              <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'awaiting_evidence' && !reserveWaitingForBankCredit">
                 Waiting for verified bank settlement evidence.
               </p>
               <p v-else-if="reserveProgress.issuance.value.escrow_check?.outcome === 'verified'">

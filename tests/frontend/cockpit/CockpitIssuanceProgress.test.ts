@@ -174,6 +174,11 @@ it("opens the escrow stamp after delayed credit verification and refreshes the s
     status: "processing",
     submitted_at: "2026-12-22T13:58:38+00:00",
     last_checked_at: "2026-12-22T14:00:23+00:00",
+    check_url: "/reserve/rsv-1/check",
+    escrow_check: {
+      outcome: "awaiting_evidence",
+      evidence_outcome: "credit_missing",
+    },
     amount_minor: 1000,
     currency: "PHP",
     pay_code: null,
@@ -209,7 +214,7 @@ it("opens the escrow stamp after delayed credit verification and refreshes the s
   await wrapper.get('[data-testid="cockpit-quick-generate-primary-amount"]').setValue("10");
   await vi.advanceTimersByTimeAsync(500);
   const progress = wrapper.get('[data-testid="reserve-issuance-progress"]');
-  expect(progress.text()).toContain("Transfer submitted");
+  expect(progress.text()).toContain("Transfer submitted · waiting for bank credit verification");
   expect(progress.text()).toContain("Escrow last checked");
   expect(progress.findAll("time").map((time) => time.attributes("datetime")))
     .toEqual([pending.submitted_at, pending.last_checked_at]);

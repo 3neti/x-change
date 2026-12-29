@@ -1802,6 +1802,30 @@ it('dispatches fast checks only for recent submitted issuance reserves', functio
     Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
 });
 
+it('keeps the commissioned escrow eligible for fast dispatch until its retry window ends', function (): void {
+    $this->freezeTime();
+    [, $pending] = postedReserveForIssuance(pendingManual: true, immediatePilot: true);
+    $this->travel(179)->seconds();
+
+    Bus::fake();
+    $this->artisan('xchange:reserve:dispatch-issuances', ['--fast' => true])->assertSuccessful();
+    Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
+    Bus::assertDispatched(AdvanceReserveIssuanceJob::class, fn ($job) => $job->transferId === $pending->id);
+
+    config()->set('x-change.reserve_transfer.immediate_submission.destination_account', '333-333-33333-3');
+    Bus::fake();
+    $this->artisan('xchange:reserve:dispatch-issuances', ['--fast' => true])->assertSuccessful();
+    Bus::assertNotDispatched(AdvanceReserveIssuanceJob::class);
+
+    config()->set('x-change.reserve_transfer.immediate_submission.destination_account', '222-222-22222-2');
+    $this->travel(1)->seconds();
+    $this->artisan('xchange:reserve:dispatch-issuances', ['--fast' => true])->assertSuccessful();
+    Bus::assertNotDispatched(AdvanceReserveIssuanceJob::class);
+    $this->travel(120)->seconds(); // Let the first faked job's unique lock expire.
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Bus::assertDispatchedTimes(AdvanceReserveIssuanceJob::class, 1);
+});
+
 it('requires Treasury authority and matching Collect evidence to confirm the original escrow once', function (): void {
     [$owner, $pending] = postedReserveForIssuance(pendingManual: true, immediatePilot: true);
     expect($pending->status)->toBe('pending')->and($pending->provider_transaction_id)->toBe('123456789');
