@@ -1508,6 +1508,42 @@ describe('Cockpit Funding foundation', () => {
         );
     });
 
+    it('keeps issued instructions on their saved account when the default changes', async () => {
+        const request = fundingRequestReadModel.requests[0];
+        const wrapper = mount(Funding, {
+            props: {
+                funding_read_model: fundingReadModel,
+                funding_requests: {
+                    ...fundingRequestReadModel,
+                    bank_transfer: {
+                        ...fundingRequestReadModel.bank_transfer,
+                        default_account: 'shared',
+                        account_options: [
+                            { value: 'shared', label: 'Shared account ••••0019' },
+                            { value: '68', label: 'Your account ••••0068' },
+                        ],
+                    },
+                    requests: [{
+                        ...request,
+                        transfer: {
+                            ...request.transfer!,
+                            account_number: '113-001-00006-8',
+                        },
+                    }],
+                },
+                funding_request_submitted_reference: request.reference,
+                funding_workspace_mode: 'bank_transfer',
+            },
+            attachTo: document.body,
+        });
+        await nextTick();
+
+        expect((wrapper.get('[data-testid="bank-transfer-account"]').element as HTMLSelectElement).value).toBe('shared');
+        const instructions = document.querySelector('[data-testid="bank-transfer-instructions"]');
+        expect(instructions?.textContent).toContain('113-001-00006-8');
+        wrapper.unmount();
+    });
+
     it('opens persistent bank transfer instructions in a closable dialog', async () => {
         const wrapper = mount(Funding, {
             props: {

@@ -743,6 +743,8 @@ export type CockpitFundingRequest = {
   transfer?: {
     provider: string;
     target_label: string;
+    account_name?: string | null;
+    account_number?: string | null;
     reference_hint?: string | null;
     verification_status:
       | "ready_to_check"
@@ -820,6 +822,8 @@ export type CockpitFundingRequestReadModel = {
   }>;
   review_queue: CockpitFundingRequestReviewItem[];
   bank_transfer: {
+    default_account?: string;
+    account_options?: { value: string; label: string }[];
     enabled: boolean;
     provider: string;
     institution: string;

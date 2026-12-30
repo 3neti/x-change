@@ -24,5 +24,6 @@ final class CreateFundingRequestData extends Data
         public readonly ?DateTimeImmutable $occurredOn = null,
         public readonly ?string $requesterNotes = null,
         public readonly ?FundingTransferWindow $transferWindow = null,
+        public readonly ?string $fundingAccount = null,
     ) {}
 }

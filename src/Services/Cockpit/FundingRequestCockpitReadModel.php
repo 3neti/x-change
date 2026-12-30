@@ -15,6 +15,8 @@ use LBHurtado\XChange\Enums\FundingTransferWindow;
 use LBHurtado\XChange\Exceptions\FundingDestinationUnavailable;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingRequestNotice;
+use LBHurtado\XChange\Models\ProviderAccountLink;
+use LBHurtado\XChange\Services\Funding\BankTransferFundingDestination;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 
 final readonly class FundingRequestCockpitReadModel
@@ -48,6 +50,9 @@ final readonly class FundingRequestCockpitReadModel
             ->latest()
             ->limit(10)
             ->get();
+
+        $bankTransfer = $this->bankTransferInstructions();
+        $sharedSuffix = substr(preg_replace('/\D/', '', $bankTransfer['account_number']), -4);
 
         return [
             'schema' => 'x-change.cockpit.account-funding-requests.v3',
@@ -139,7 +144,27 @@ final readonly class FundingRequestCockpitReadModel
                 'created_at' => $notice->created_at?->toIso8601String(),
             ])->all(),
             'review_queue' => [],
-            'bank_transfer' => $this->bankTransferInstructions(),
+            'bank_transfer' => [
+                ...$bankTransfer,
+                'default_account' => app(BankTransferFundingDestination::class)->defaultSelection($operator),
+                'account_options' => [
+                    [
+                        'value' => 'shared',
+                        'label' => $sharedSuffix === '' ? 'Platform shared account' : 'Platform shared account ••••'.$sharedSuffix,
+                    ],
+                    ...ProviderAccountLink::query()
+                        ->whereMorphedTo('owner', $operator)->where('provider', 'netbank')
+                        ->where('topology', 'dedicated')->where('status', 'ready')
+                        ->whereNotNull('ready_at')->whereNull('disabled_at')->get()
+                        ->map(fn ($link) => [
+                            'value' => (string) $link->getKey(),
+                            'label' => 'Your NetBank account ••••'.substr(
+                                preg_replace('/\D/', '', (string) data_get($link->routing_profile_ciphertext, 'bank_account_number')),
+                                -4,
+                            ),
+                        ])->all(),
+                ],
+            ],
             'controls' => [
                 'attachments_enabled' => (bool) config(
                     'x-change.funding.requests.attachments_enabled',
@@ -235,7 +260,10 @@ final readonly class FundingRequestCockpitReadModel
             ])
             ->last();
         $diagnostic = $this->providerDiagnostic($request);
-        $accountNumber = preg_replace('/\D/', '', (string) $this->bankTransferDestination()?->bankAccountNumber);
+        $snapshot = data_get($request->transferAmountReservation?->metadata, 'bank_destination');
+        $destination = $snapshot === null ? null : decrypt($snapshot);
+        $accountNumber = preg_replace('/\D/', '', (string) ($destination['account_number']
+            ?? $this->bankTransferDestination()?->bankAccountNumber));
         $status = match (true) {
             $request->status === FundingRequestStatus::Completed => 'credited',
             $request->status === FundingRequestStatus::AwaitingApproval
@@ -271,6 +299,8 @@ final readonly class FundingRequestCockpitReadModel
             'target_label' => $accountNumber === ''
                 ? 'Configured receiving account'
                 : $this->bankTransferProviderLabel().' ••••'.mb_substr($accountNumber, -4),
+            'account_name' => $destination['account_name'] ?? null,
+            'account_number' => $destination['account_number'] ?? null,
             'reference_hint' => $reference === ''
                 ? null
                 : '••••'.mb_substr($reference, -4),

@@ -73,6 +73,7 @@ class CreateCockpitFundingRequestRequest extends FormRequest
                 'max:999999999999999',
             ],
             'currency' => ['required', 'string', 'size:3'],
+            'funding_account' => ['nullable', 'string', 'regex:/^(shared|[1-9][0-9]{0,17})$/'],
             'description' => ['required', 'string', 'min:10', 'max:2000'],
             'external_reference' => ['nullable', 'string', 'max:191'],
             'transfer_window' => [
