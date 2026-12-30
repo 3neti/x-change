@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use LBHurtado\Voucher\Enums\VoucherState;
 use LBHurtado\Voucher\Enums\VoucherType;
@@ -18,6 +19,7 @@ use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Enums\FundingTransferWindow;
 use LBHurtado\XChange\Models\FundingRequest;
 use LBHurtado\XChange\Models\FundingTransferAmountReservation;
+use LBHurtado\XChange\Services\Funding\BankTransferFundingDestination;
 use LBHurtado\XChange\Services\Funding\FundingRequestWorkflowPublisher;
 use RuntimeException;
 
@@ -37,6 +39,9 @@ final class CreateFundingRequest
         }
 
         $currency = mb_strtoupper(trim($data->currency));
+        if ($data->fundingAccount !== null && $currency !== 'PHP') {
+            throw ValidationException::withMessages(['currency' => 'Bank transfer account funding requires PHP.']);
+        }
         $transferWindow = $data->fundingType === FundingRequestType::BankTransfer
             ? ($data->transferWindow ?? FundingTransferWindow::Recent)
             : null;
@@ -51,6 +56,7 @@ final class CreateFundingRequest
             'requested_value_minor' => $data->requestedValueMinor,
             'currency' => $currency,
             'transfer_window' => $transferWindow?->value,
+            ...($data->fundingAccount === null ? [] : ['funding_account' => $data->fundingAccount]),
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
 
         try {
@@ -130,8 +136,18 @@ final class CreateFundingRequest
                         'x-change.funding.requests.bank_transfer.reserved_amounts.enabled',
                         true,
                     )
-                    ? $this->reserveTransferAmount->handle($request)
+                    ? $this->reserveTransferAmount->handle(
+                        $request,
+                        $data->fundingAccount === null ? null
+                            : app(BankTransferFundingDestination::class)
+                                ->resolve($requester, $data->fundingAccount),
+                    )
                     : null;
+                if ($data->fundingAccount !== null && $transferAmountReservation === null) {
+                    throw ValidationException::withMessages([
+                        'funding_account' => 'Bank transfer is unavailable for the selected account.',
+                    ]);
+                }
                 $collectionAmountMinor = $transferAmountReservation
                     ?->expected_amount_minor ?? $data->requestedValueMinor;
                 $expiresAt = now()->addSeconds((int) config(

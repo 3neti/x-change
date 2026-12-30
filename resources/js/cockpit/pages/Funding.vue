@@ -51,6 +51,7 @@ const fundingRequests = computed(
                 institution: 'NetBank',
                 account_name: '',
                 account_number: '',
+                account_options: [],
                 currency: 'PHP',
                 minimum_requested_amount_minor: 10_000,
                 minimum_requested_amount: '₱100.00',
@@ -413,6 +414,7 @@ const reconciliationErrors = computed(() => reconciliationForm.errors as Record<
 const verificationForm = useForm({});
 const fundingRequestForm = useForm({
     funding_type: 'unspecified',
+    funding_account: props.funding_requests?.bank_transfer.default_account ?? 'shared',
     requested_value_minor: 0,
     external_reference: '',
     transfer_window: 'recent' as 'recent' | 'last_hour' | 'today',
@@ -779,7 +781,13 @@ function submitFundingRequest(): void {
     }
 
     fundingRequestForm.requested_value_minor = amountMinor;
-    fundingRequestForm.post(storeFundingRequest.url(), {
+    fundingRequestForm.transform((data) => ({
+        ...data,
+        funding_account: data.funding_type === 'bank_transfer' &&
+            (bankTransferInstructions.value.reserved_exact_amounts_enabled || data.funding_account !== 'shared')
+            ? data.funding_account
+            : null,
+    })).post(storeFundingRequest.url(), {
         forceFormData: true,
         preserveScroll: true,
         onSuccess: () => {
@@ -2027,6 +2035,25 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                         data-testid="bank-transfer-funding-form"
                         @submit.prevent="submitBankTransferRequest"
                     >
+                        <label class="block min-w-0 text-xs font-semibold sm:col-span-2">
+                            Account to fund
+                            <select
+                                v-model="fundingRequestForm.funding_account"
+                                class="mt-1.5 block h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 dark:border-slate-700"
+                                data-testid="bank-transfer-account"
+                            >
+                                <option
+                                    v-for="account in bankTransferInstructions.account_options"
+                                    :key="account.value"
+                                    :value="account.value"
+                                >
+                                    {{ account.label }}
+                                </option>
+                            </select>
+                            <span v-if="fundingRequestForm.errors.funding_account" class="mt-1 block text-xs text-rose-600">
+                                {{ fundingRequestForm.errors.funding_account }}
+                            </span>
+                        </label>
                         <label class="block min-w-0 text-xs font-semibold">
                             Amount to add
                             <div
@@ -2062,7 +2089,7 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                             </span>
                         </label>
                         <fieldset
-                            class="grid min-w-0 grid-cols-2 gap-2 min-[360px]:grid-cols-3 sm:col-start-1 sm:row-start-2 sm:flex sm:flex-wrap"
+                            class="grid min-w-0 grid-cols-2 gap-2 min-[360px]:grid-cols-3 sm:col-start-1 sm:row-start-3 sm:flex sm:flex-wrap"
                             data-testid="bank-transfer-quick-amounts"
                         >
                             <legend class="sr-only">Quick amounts</legend>
@@ -2096,7 +2123,7 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                         </fieldset>
                         <button
                             type="submit"
-                            class="inline-flex min-h-11 w-full min-w-0 max-w-full items-center justify-center gap-2 whitespace-normal rounded-xl bg-sky-700 px-3 py-2.5 text-center text-sm font-semibold leading-5 text-white transition hover:bg-sky-800 disabled:opacity-50 sm:col-start-2 sm:row-start-1 sm:w-auto sm:self-end sm:px-5 dark:bg-sky-400 dark:text-slate-950"
+                            class="inline-flex min-h-11 w-full min-w-0 max-w-full items-center justify-center gap-2 whitespace-normal rounded-xl bg-sky-700 px-3 py-2.5 text-center text-sm font-semibold leading-5 text-white transition hover:bg-sky-800 disabled:opacity-50 sm:col-start-2 sm:row-start-2 sm:w-auto sm:self-end sm:px-5 dark:bg-sky-400 dark:text-slate-950"
                             :disabled="
                                 fundingRequestForm.processing ||
                                 !bankTransferInstructions.enabled
@@ -2208,7 +2235,7 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                                     <dt class="text-slate-500">Account</dt>
                                     <dd class="font-semibold">
                                         {{
-                                            bankTransferInstructions.account_name
+                                            selectedBankTransferRequest.transfer.account_name ?? bankTransferInstructions.account_name
                                         }}
                                     </dd>
                                     <dt class="text-slate-500">Number</dt>
@@ -2216,7 +2243,7 @@ async function safeJson(response: Response): Promise<Record<string, unknown>> {
                                         class="font-mono font-semibold tracking-wide"
                                     >
                                         {{
-                                            bankTransferInstructions.account_number
+                                            selectedBankTransferRequest.transfer.account_number ?? bankTransferInstructions.account_number
                                         }}
                                     </dd>
                                     <dt class="text-slate-500">Valid until</dt>

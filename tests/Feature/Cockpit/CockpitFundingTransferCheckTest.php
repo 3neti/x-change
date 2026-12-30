@@ -2,12 +2,25 @@
 
 declare(strict_types=1);
 
+use LBHurtado\EmiCore\Actions\Funding\RecordProviderFundingObservation;
+use LBHurtado\EmiCore\Data\Funding\FundingVerificationData;
+use LBHurtado\EmiCore\Data\Funding\ProviderFundingHistoryRequestData;
+use LBHurtado\EmiCore\Data\Funding\ProviderFundingObservationData;
+use LBHurtado\XChange\Actions\Funding\CheckFundingRequestTransfer;
 use LBHurtado\XChange\Actions\Funding\CreateFundingRequest;
 use LBHurtado\XChange\Data\Funding\CreateFundingRequestData;
 use LBHurtado\XChange\Enums\FundingRequestType;
+use LBHurtado\XChange\Jobs\Funding\ReconcileBankTransferFundingRequestJob;
+use LBHurtado\XChange\Models\BankAccountAssignment;
+use LBHurtado\XChange\Models\FundingDestinationPreference;
 use LBHurtado\XChange\Models\FundingRequest;
+use LBHurtado\XChange\Models\ProviderAccountLink;
 use LBHurtado\XChange\Services\Cockpit\FundingRequestCockpitReadModel;
+use LBHurtado\XChange\Services\Funding\FundingProviderAdapterRegistry;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
+use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
+use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
+use LBHurtado\XChange\Tests\Fakes\FakeFundingProviderAdapter;
 
 it('enforces and presents the configured minimum bank transfer amount', function () {
     enableNetbankTreasuryForTests();
@@ -128,6 +141,11 @@ it('creates a reserved exact transfer instruction without checking the provider 
         '113-001-00001-9',
     );
 
+    $this->app->instance(
+        FundingProviderAdapterRegistry::class,
+        new FundingProviderAdapterRegistry([new FakeFundingProviderAdapter]),
+    );
+
     $this->post(route('x-change.cockpit.funding.requests.store'), [
         'funding_type' => 'bank_transfer',
         'requested_value_minor' => 100_000,
@@ -176,4 +194,131 @@ it('creates a reserved exact transfer instruction without checking the provider 
 
     $this->travelBack();
     date_default_timezone_set($originalTimezone);
+});
+
+it('freezes the selected account through payment, default changes and replay', function () {
+    config()->set('x-change.funding.requests.bank_transfer.reserved_amounts.enabled', true);
+    $this->travelTo(new DateTimeImmutable('2026-07-27T04:00:00Z'));
+    enableNetbankTreasuryForTests();
+    $owner = actingAsTestUser(0);
+    $shared = config('x-change.treasury.connections.netbank-primary');
+    config()->set('x-change.treasury.connections.netbank-dedicated-0068', array_replace($shared, [
+        'inventory_reference' => 'inventory:netbank:dedicated-0068',
+        'settlement_resource_reference' => 'resource:netbank:dedicated-0068',
+    ]));
+    app()->forgetInstance(TreasuryProviderConnectionCatalog::class);
+    $link = ProviderAccountLink::query()->create([
+        'owner_type' => $owner::class,
+        'owner_id' => $owner->id,
+        'provider' => 'netbank',
+        'topology' => 'dedicated',
+        'purpose' => 'funding',
+        'mode' => 'dedicated',
+        'status' => 'ready',
+        'ready_at' => now(),
+        'routing_profile_ciphertext' => ['bank_account_number' => '113-001-00006-8'],
+    ]);
+    BankAccountAssignment::query()->create([
+        'owner_type' => $owner::class,
+        'owner_id' => $owner->id,
+        'provider' => 'netbank',
+        'provider_account_link_id' => $link->id,
+        'account_fingerprint' => hash('sha256', '113001000068'),
+        'details_ciphertext' => ['account_number' => '113-001-00006-8'],
+        'treasury_connection_reference' => 'netbank-dedicated-0068',
+        'treasury_inventory_reference' => 'inventory:netbank:dedicated-0068',
+        'treasury_resource_reference' => 'resource:netbank:dedicated-0068',
+    ]);
+    $preference = FundingDestinationPreference::query()->create([
+        'owner_type' => $owner::class,
+        'owner_id' => $owner->id,
+        'provider_code' => 'netbank',
+        'mode' => 'dedicated',
+        'provider_account_link_id' => $link->id,
+        'version' => 1,
+    ]);
+    $adapter = new class extends FakeFundingProviderAdapter
+    {
+        public function createFundingHistoryRequest(ProviderFundingHistoryRequestData $request): ?FundingVerificationData
+        {
+            config()->set('payment-gateway.netbank.funding.corporate_account_number', match ($request->connectionReference) {
+                'netbank-dedicated-0068' => '113-001-00006-8',
+                'netbank-primary' => '113-001-00001-9',
+            });
+
+            return parent::createFundingHistoryRequest($request);
+        }
+    };
+    $this->app->instance(
+        FundingProviderAdapterRegistry::class,
+        new FundingProviderAdapterRegistry([$adapter]),
+    );
+    $fields = [
+        'funding_type' => 'bank_transfer',
+        'requested_value_minor' => 100_000,
+        'currency' => 'PHP',
+        'transfer_window' => 'recent',
+    ];
+    $url = route('x-change.cockpit.funding.requests.store');
+    $this->post($url, $fields + ['idempotency_key' => 'unavailable-top-up', 'funding_account' => '999'])->assertSessionHasErrors('funding_account');
+    $this->post($url, $fields + ['idempotency_key' => 'dedicated-top-up'])->assertSessionHasNoErrors();
+    $dedicated = FundingRequest::query()->sole();
+    $this->post($url, $fields + ['idempotency_key' => 'shared-top-up', 'funding_account' => 'shared'])->assertSessionHasNoErrors();
+    $sharedRequest = FundingRequest::query()->whereKeyNot($dedicated->id)->sole();
+    $preference->update(['mode' => 'shared', 'provider_account_link_id' => null, 'version' => 2]);
+    $other = actingAsTestUser(0);
+    $this->post($url, $fields + ['idempotency_key' => 'other-owner-top-up', 'funding_account' => (string) $link->id])
+        ->assertSessionHasErrors('funding_account');
+    $this->actingAs($owner);
+
+    expect($dedicated->transferAmountReservation->connection_reference)->toBe('netbank-dedicated-0068')
+        ->and($sharedRequest->transferAmountReservation->connection_reference)->toBe('netbank-primary');
+    $readModel = app(FundingRequestCockpitReadModel::class)->forOperator($owner);
+    expect(collect($readModel['requests'])->firstWhere('reference', $dedicated->reference)['transfer']['account_number'])
+        ->toBe('113-001-00006-8');
+
+    $observation = new ProviderFundingObservationData(
+        provider: 'netbank',
+        providerTransactionId: 'dedicated-fixture-payment',
+        grossAmountMinor: $dedicated->transferAmountReservation->expected_amount_minor,
+        feeAmountMinor: 0,
+        netAmountMinor: $dedicated->transferAmountReservation->expected_amount_minor,
+        currency: 'PHP',
+        providerStatus: 'settled',
+        verificationSource: 'fixture',
+        payloadHash: hash('sha256', 'dedicated-fixture-payment'),
+        occurredAt: now()->toDateTimeImmutable(),
+        providerAccountReference: 'sha256:'.hash('sha256', '113-001-00001-9'),
+        metadata: ['destination_verified' => true, 'connection_reference' => 'netbank-dedicated-0068'],
+    );
+    app(RecordProviderFundingObservation::class)->handle($observation);
+    config()->set('x-change.funding.requests.bank_transfer.provider_history_enabled', false);
+    $check = app(CheckFundingRequestTransfer::class);
+    expect($check->handle($dedicated)->credited)->toBeFalse();
+
+    config()->set('x-change.funding.requests.bank_transfer.provider_history_enabled', true);
+    $adapter->fundingObservation = clone $observation;
+    $adapter->fundingObservation->providerTransactionId = 'dedicated-fixture-matching-payment';
+    $adapter->fundingObservation->payloadHash = hash('sha256', 'dedicated-fixture-matching-payment');
+    $adapter->fundingObservation->providerAccountReference = 'sha256:'.hash('sha256', '113-001-00006-8');
+    expect($check->handle($dedicated)->credited)->toBeTrue()
+        ->and($adapter->lastVerification?->fundingAddress)->toBe('113001000068')
+        ->and($check->handle($dedicated, acquireProviderBudget: true)->status)->toBe('already_credited');
+    $balances = app(TreasuryAccountBalanceReadModel::class);
+    expect($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-dedicated-0068', 'PHP'))
+        ->toBe($dedicated->transferAmountReservation->expected_amount_minor)
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP') ?? 0)->toBe(0);
+
+    $adapter->fundingObservation = clone $observation;
+    $adapter->fundingObservation->providerTransactionId = 'shared-fixture-payment';
+    $adapter->fundingObservation->payloadHash = hash('sha256', 'shared-fixture-payment');
+    $adapter->fundingObservation->grossAmountMinor = $sharedRequest->transferAmountReservation->expected_amount_minor;
+    $adapter->fundingObservation->netAmountMinor = $sharedRequest->transferAmountReservation->expected_amount_minor;
+    $job = new ReconcileBankTransferFundingRequestJob($sharedRequest->id);
+    $job->handle($check);
+    $job->handle($check);
+    expect($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-primary', 'PHP'))
+        ->toBe($sharedRequest->transferAmountReservation->expected_amount_minor)
+        ->and($balances->connectionBalanceMinor($owner, 'netbank', 'netbank-dedicated-0068', 'PHP'))
+        ->toBe($dedicated->transferAmountReservation->expected_amount_minor);
 });

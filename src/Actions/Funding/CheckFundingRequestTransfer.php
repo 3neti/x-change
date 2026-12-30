@@ -144,7 +144,7 @@ final readonly class CheckFundingRequestTransfer
                 observedAfter: $bankTime->subMinute()->toDateTimeImmutable(),
                 observedBefore: $bankTime->addMinute()->toDateTimeImmutable(),
             ));
-            if ($verification === null) {
+            if ($verification === null || ! $this->matchesReservedDestination($request, (string) $verification->destination?->fingerprint)) {
                 throw new RuntimeException('NetBank could not resolve the reserved destination.');
             }
 
@@ -159,6 +159,7 @@ final readonly class CheckFundingRequestTransfer
                 || $evidence->currency !== $request->currency
                 || strtolower($evidence->providerStatus) !== 'settled'
                 || ($evidence->metadata['destination_verified'] ?? false) !== true
+                || ! $this->matchesReservedAccount($reservation, $evidence->providerAccountReference)
                 || $evidence->occurredAt === null
                 || ! $bankTime->equalTo($evidence->occurredAt)
             ) {
@@ -325,6 +326,8 @@ final readonly class CheckFundingRequestTransfer
         ));
         $now = CarbonImmutable::instance(now());
         $reservation = $request->transferAmountReservation;
+        $provider = $reservation?->provider_code ?? $provider;
+        $connectionReference = $reservation?->connection_reference ?? $connectionReference;
         $expectedAmountMinor = $reservation
             ?->expected_amount_minor ?? $request->requested_value_minor;
         $window = FundingTransferWindow::tryFrom((string) data_get(
@@ -368,10 +371,12 @@ final readonly class CheckFundingRequestTransfer
                 diagnostics: $failure,
             );
         }
+        $destinationAccount = $this->reservedAccountReference($reservation);
         $observations = ProviderFundingObservation::query()
             ->where('provider_code', $provider)
             ->where('net_amount_minor', $expectedAmountMinor)
             ->where('currency', $request->currency)
+            ->when($destinationAccount !== null, fn ($query) => $query->where('provider_account_reference', $destinationAccount))
             ->whereBetween('occurred_at', [
                 $databaseSearchStartedAt,
                 $databaseSearchEndedAt,
@@ -521,7 +526,7 @@ final readonly class CheckFundingRequestTransfer
                 observedAfter: $observedAfter->toDateTimeImmutable(),
                 observedBefore: $observedBefore->toDateTimeImmutable(),
             ));
-            if ($verification === null) {
+            if ($verification === null || ! $this->matchesReservedDestination($request, (string) $verification->destination?->fingerprint)) {
                 return [
                     'operation' => 'retrieve-vca-transactions',
                     'http_status' => null,
@@ -554,6 +559,27 @@ final readonly class CheckFundingRequestTransfer
 
             return $failure->safeDiagnostics();
         }
+    }
+
+    private function reservedAccountReference(?FundingTransferAmountReservation $reservation): ?string
+    {
+        $snapshot = data_get($reservation?->metadata, 'bank_destination');
+
+        return $snapshot === null ? null : 'sha256:'.hash('sha256', decrypt($snapshot)['account_number']);
+    }
+
+    private function matchesReservedAccount(FundingTransferAmountReservation $reservation, ?string $actual): bool
+    {
+        $expected = $this->reservedAccountReference($reservation);
+
+        return $expected === null || $expected === $actual;
+    }
+
+    private function matchesReservedDestination(FundingRequest $request, string $fingerprint): bool
+    {
+        $snapshot = data_get($request->transferAmountReservation?->metadata, 'bank_destination');
+
+        return $snapshot === null || hash_equals(decrypt($snapshot)['fingerprint'], $fingerprint);
     }
 
     private function reserveMatch(

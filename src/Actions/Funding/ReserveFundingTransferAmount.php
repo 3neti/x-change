@@ -16,7 +16,7 @@ use RuntimeException;
 
 final readonly class ReserveFundingTransferAmount
 {
-    public function handle(FundingRequest $fundingRequest): FundingTransferAmountReservation
+    public function handle(FundingRequest $fundingRequest, ?array $destination = null): FundingTransferAmountReservation
     {
         if ($fundingRequest->funding_type !== FundingRequestType::BankTransfer) {
             throw new RuntimeException(
@@ -32,6 +32,7 @@ final readonly class ReserveFundingTransferAmount
             'x-change.funding.requests.bank_transfer.connection_reference',
             'netbank-primary',
         ));
+        $connectionReference = $destination['connection'] ?? $connectionReference;
         $currency = mb_strtoupper($fundingRequest->currency);
         $scope = implode(':', [$provider, $connectionReference, $currency]);
         $lock = Cache::lock(
@@ -53,6 +54,7 @@ final readonly class ReserveFundingTransferAmount
                 $connectionReference,
                 $currency,
                 $scope,
+                $destination,
             ),
         );
     }
@@ -63,6 +65,7 @@ final readonly class ReserveFundingTransferAmount
         string $connectionReference,
         string $currency,
         string $scope,
+        ?array $destination,
     ): FundingTransferAmountReservation {
         return DB::transaction(function () use (
             $fundingRequest,
@@ -70,6 +73,7 @@ final readonly class ReserveFundingTransferAmount
             $connectionReference,
             $currency,
             $scope,
+            $destination,
         ): FundingTransferAmountReservation {
             $request = FundingRequest::query()
                 ->lockForUpdate()
@@ -150,6 +154,7 @@ final readonly class ReserveFundingTransferAmount
                         'expires_at' => $expiresAt,
                         'reusable_after' => $expiresAt->addSeconds($reuseDelaySeconds),
                         'metadata' => [
+                            ...($destination === null ? [] : ['bank_destination' => encrypt($destination)]),
                             'allocation_strategy' => 'random_start_sequential_fallback',
                             'adjustment_range_minor' => [
                                 'minimum' => $minimum,

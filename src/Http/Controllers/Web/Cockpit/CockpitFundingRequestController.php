@@ -16,6 +16,7 @@ use LBHurtado\XChange\Data\Funding\CreateFundingRequestData;
 use LBHurtado\XChange\Enums\FundingRequestType;
 use LBHurtado\XChange\Enums\FundingTransferWindow;
 use LBHurtado\XChange\Http\Requests\Web\Cockpit\CreateCockpitFundingRequestRequest;
+use LBHurtado\XChange\Services\Funding\BankTransferFundingDestination;
 use RuntimeException;
 
 class CockpitFundingRequestController extends Controller
@@ -25,10 +26,19 @@ class CockpitFundingRequestController extends Controller
         WalletAccessContract $wallets,
         CreateFundingRequest $create,
         AttachFundingRequestEvidence $attachEvidence,
+        BankTransferFundingDestination $destinations,
     ): RedirectResponse {
         $actor = $request->user();
         $account = $wallets->resolveForUser($actor);
         $validated = $request->validated();
+        $fundingAccount = null;
+        if ($validated['funding_type'] === FundingRequestType::BankTransfer->value) {
+            $fundingAccount = $validated['funding_account'] ?? $destinations->defaultSelection($actor);
+            if (! isset($validated['funding_account']) && $fundingAccount === 'shared'
+                && ! config('x-change.funding.requests.bank_transfer.reserved_amounts.enabled', true)) {
+                $fundingAccount = null;
+            }
+        }
         $fundingRequest = DB::transaction(function () use (
             $account,
             $actor,
@@ -36,6 +46,7 @@ class CockpitFundingRequestController extends Controller
             $create,
             $request,
             $validated,
+            $fundingAccount,
         ) {
             $fundingRequest = $create->handle(new CreateFundingRequestData(
                 accountReference: $this->accountReference($account),
@@ -54,6 +65,7 @@ class CockpitFundingRequestController extends Controller
                 transferWindow: isset($validated['transfer_window'])
                     ? FundingTransferWindow::from($validated['transfer_window'])
                     : null,
+                fundingAccount: $fundingAccount,
             ));
             $evidence = $request->file('evidence_document');
 
