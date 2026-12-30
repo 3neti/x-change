@@ -19,6 +19,7 @@ final readonly class CheckReserveEscrow
         private DurableReserveTransfer $transfers,
         private ProviderVerificationBudget $budget,
         private ImmediateReserveSubmission $pilot,
+        private SettledDebitEscrowPilot $settledDebit,
     ) {}
 
     public function check(ReserveTransfer $transfer, AccountTransferProvider $provider, bool $operator, ?int $queueDelayMs): ReserveTransfer
@@ -49,6 +50,12 @@ final readonly class CheckReserveEscrow
             $started = hrtime(true);
             try {
                 [$checked, $evidenceOutcome] = $this->transfers->checkWithEvidenceOutcome($current, $provider);
+                if (in_array($evidenceOutcome, ['credit_missing', 'credit_lookup_failed'], true) && $checked->status === 'pending') {
+                    $checked = $this->settledDebit->tryPost($checked, $provider);
+                    if ($checked->status === 'treasury_posted') {
+                        $evidenceOutcome = 'settled_debit_and_shared_liquidity';
+                    }
+                }
             } catch (Throwable $exception) {
                 $this->record($current, $operator, $queueDelayMs, 'check_failed', $this->elapsed($started));
 

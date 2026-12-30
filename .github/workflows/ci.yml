@@ -57,12 +57,26 @@ jobs:
     name: PHP verification
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: xchange_boundary_test_escrow_cap
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d xchange_boundary_test_escrow_cap"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: bcmath, fileinfo, gd, imagick, intl, mbstring, pdo_sqlite, pcntl, zip
+          extensions: bcmath, fileinfo, gd, imagick, intl, mbstring, pdo_sqlite, pdo_pgsql, pcntl, zip
           coverage: none
           tools: composer:v2
       - uses: actions/setup-node@v7
@@ -81,6 +95,16 @@ jobs:
       - name: Verify serial installer preflight
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: composer test -- tests/Feature/Console/TreasuryInstallerLivePreflightTest.php --group=installer-preflight-serial --compact --log-junit reports/php-serial.xml
+      - name: Verify settled-debit escrow pilot on PostgreSQL
+        env:
+          XCHANGE_PGSQL_TEST_DATABASE: xchange_boundary_test_escrow_cap
+          XCHANGE_PGSQL_TEST_PORT: ${{ job.services.postgres.ports[5432] }}
+          XCHANGE_PGSQL_TEST_USERNAME: postgres
+          XCHANGE_PGSQL_TEST_PASSWORD: fixture-only
+          XCHANGE_RESET_ISOLATED_TEST_DATABASE: '1'
+          XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED: 'false'
+          XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED: 'false'
+        run: composer test -- tests/Feature/Reserve/DurableReserveTransferTest.php --filter="settled debit pilot" --fail-on-skipped --compact --log-junit reports/php-postgresql-escrow.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

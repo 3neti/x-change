@@ -22,6 +22,7 @@ use LBHurtado\EmiCore\Contracts\AccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\StructuredAccountTransferDebitVerifier;
+use LBHurtado\EmiCore\Contracts\ZeroFeeAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferResultData;
@@ -29,6 +30,7 @@ use LBHurtado\EmiCore\Enums\AccountTransferDebitVerification;
 use LBHurtado\EmiCore\Enums\AccountTransferStatus;
 use LBHurtado\EmiCore\Models\ProviderFundingObservation;
 use LBHurtado\PaymentGateway\Adapters\NetbankAccountTransferProvider;
+use LBHurtado\PaymentGateway\Data\NetbankAccountTransferCheckResult;
 use LBHurtado\PaymentGateway\Funding\NetbankFundingApiClient;
 use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryInventoryOperationContract;
@@ -94,6 +96,7 @@ use LBHurtado\XChange\Services\Reserve\ReserveReturnTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferHold;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
+use LBHurtado\XChange\Services\Reserve\SettledDebitEscrowPilot;
 use LBHurtado\XChange\Services\Treasury\ApplyProductionTreasuryCutover;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryConfigurationValidator;
@@ -3198,3 +3201,201 @@ it('issues the PPDW-shaped escrow once when the exact destination credit becomes
     'U7QR crossing the three-minute boundary' => ['U7QR window ends', [10, 15, 40, 60]],
     'different owner' => ['other owner', [10, 20, 40, 60]],
 ]);
+
+it('issues through the settled debit pilot only with fresh shared liquidity and reconciles credit once', function (string $scenario): void {
+    if ($scenario === 'concurrent cap' && (DB::connection()->getDriverName() !== 'pgsql' || ! function_exists('pcntl_fork'))) {
+        test()->markTestSkipped('Requires the isolated PostgreSQL fixture database and pcntl.');
+    }
+    $this->freezeTime();
+    $source = '113-001-00006-8';
+    $destination = '113-001-00001-9';
+    [$owner, $pending] = postedReserveForIssuance(pendingManual: true, amount: 2700, source: $source, destination: $destination);
+    $transaction = $pending->provider_transaction_id;
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.settled_debit_cap_minor' => 2700,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $pending->bank_account_link_id],
+        'x-change.reserve_transfer.immediate_submission' => [
+            'enabled' => true,
+            'owner_id' => (string) $owner->id,
+            'account_link_id' => (string) $pending->bank_account_link_id,
+            'source_account' => $source,
+            'destination_account' => $destination,
+        ],
+        'payment-gateway.netbank.funding.treasury_connection_accounts' => [
+            'netbank-reserve' => ['account_number' => $destination],
+        ],
+    ]);
+
+    app(TreasuryProvisioningService::class)->provision(['netbank-reserve']);
+    app(TreasuryInventoryOperationContract::class)->registerInventory(new TreasuryInventoryData(
+        'inventory:reserve', 'cash_at_bank', 'PHP', 0, 'requested', 'pilot-shared-inventory', 'resource:reserve',
+    ));
+    $readiness = Mockery::mock(CheckProviderSourceAccountReadiness::class);
+    $readiness->shouldReceive('handle')->with(null, 'netbank', $destination)->andReturn([
+        'checked' => true, 'ready' => true, 'freshness_source' => 'authenticated_response_fetch_time',
+        'available_balance_minor' => $scenario === 'insufficient' ? 5399 : 20000, 'currency' => 'PHP',
+        'fetched_at' => ($scenario === 'stale' ? now()->subMinute() : now())->toIso8601String(),
+    ]);
+    app()->instance(CheckProviderSourceAccountReadiness::class, $readiness);
+
+    $provider = Mockery::mock(ZeroFeeAccountTransferDebitVerifier::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldNotReceive('submit');
+    $provider->shouldReceive('verifySettledDebit')->andReturnFalse();
+    $provider->shouldReceive('checkStatus')->times($scenario === 'concurrent cap' ? 0 : 1)->with($transaction)->andReturn(
+        new NetbankAccountTransferCheckResult(AccountTransferStatus::Uncertain, $transaction, null, 'credit_missing'),
+    );
+    $provider->shouldReceive('inspectZeroFeeAccountTransferDebit')->once()->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
+            && $request->sourceAccountNumber === $source && $request->destinationAccountNumber === $destination
+            && $request->amountMinor === 2700 && $request->currency === 'PHP',
+    ), $transaction)->andReturn($scenario === 'debit conflict'
+        ? AccountTransferDebitVerification::ConflictingEvidence : AccountTransferDebitVerification::Verified);
+
+    if ($scenario === 'cap exhausted') {
+        $resourceId = DB::table('treasury_settlement_resources')->where('resource_reference', 'resource:reserve')->value('id');
+        expect($resourceId)->not->toBeNull();
+        // An earlier issued transfer consumes the cap even if its Pay Code has since been redeemed.
+        $previous = $pending->replicate();
+        $previous->forceFill([
+            'reference' => 'prior-early-exposure', 'idempotency_hash' => hash('sha256', 'prior-early-exposure'),
+            'provider_transaction_id' => 'earlier-transaction', 'status' => 'issued',
+            'hold_operation_reference' => null, 'fee_hold_operation_reference' => null,
+            'early_escrow_resource_id' => $resourceId, 'early_escrow_credit_state' => 'pending',
+        ])->save();
+    }
+
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    if ($scenario === 'posting rollback') {
+        $pending->forceFill(['treasury_binding_ciphertext' => [
+            ...$pending->treasury_binding_ciphertext, 'reserve_inventory' => 'wrong-inventory',
+        ]])->save();
+        expect(fn () => $advance->advanceSubmitted($pending, $owner, $provider))
+            ->toThrow(RuntimeException::class, 'The frozen Treasury binding has changed.');
+        expect($pending->refresh()->status)->toBe('pending')
+            ->and($pending->early_escrow_credit_state)->toBeNull()
+            ->and($pending->early_escrow_resource_id)->toBeNull();
+        expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.bank_settled')->count())->toBe(0);
+
+        return;
+    }
+
+    if ($scenario === 'concurrent cap') {
+        $readiness->shouldReceive('handle')->with(2700, 'netbank', $source)->andReturn([
+            'checked' => true, 'ready' => true, 'currency' => 'PHP', 'available_balance_minor' => 20000,
+        ]);
+        fundTestUserClientFunds($owner, 2700);
+        app(TreasuryInventoryOperationContract::class)->recognize(new TreasuryInventoryRecognitionData(
+            'pilot-competing-source', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', 2700,
+            'PHP', 'requested', 'pilot-competing-source-key', externalReference: 'pilot-competing-deposit',
+        ));
+        $transfers = app(DurableReserveTransfer::class);
+        $second = $transfers->prepare(new AccountTransferRequestData(
+            'netbank', 'pilot-competitor', 'pilot-competitor-key', $source, '1234', $destination, 2700, 'PHP', 'Source', 'Reserve', 'NETBANK',
+        ), 'netbank-primary', 'netbank-reserve');
+        $second = app(ReserveTransferHold::class)->hold($second, $owner, $pending->bank_account_link_id);
+        $second->forceFill(['manual_return' => true])->save();
+        $second = app(ReserveIssuanceSnapshot::class)->bind($second, $owner, validPayCodePayload(27));
+        $fixtureSubmit = Mockery::mock(AccountTransferProvider::class);
+        $fixtureSubmit->shouldReceive('providerCode')->andReturn('netbank');
+        $fixtureSubmit->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, '533572681'));
+        $second = $transfers->submit($second, $fixtureSubmit);
+
+        DB::disconnect();
+        [$parent, $child] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $pid = pcntl_fork();
+        expect($pid)->not->toBe(-1);
+        if ($pid === 0) {
+            fclose($parent);
+            DB::purge();
+            stream_set_timeout($child, 10);
+            try {
+                if (fread($child, 1) !== '1') {
+                    throw new RuntimeException('The first admission did not start.');
+                }
+                DB::statement("SET application_name = 'xchange-escrow-cap-competitor'");
+                DB::statement("SET lock_timeout = '8s'");
+                $competingProvider = Mockery::mock(ZeroFeeAccountTransferDebitVerifier::class);
+                $competingProvider->shouldReceive('inspectZeroFeeAccountTransferDebit')->andReturn(AccountTransferDebitVerification::Verified);
+                $competingProvider->shouldNotReceive('submit');
+                $result = app(SettledDebitEscrowPilot::class)->tryPost($second, $competingProvider);
+                fwrite($child, $result->status);
+            } catch (Throwable $failure) {
+                fwrite($child, get_class($failure).': '.$failure->getMessage());
+            }
+            fclose($child);
+            exit(0);
+        }
+
+        fclose($child);
+        stream_set_timeout($parent, 12);
+        try {
+            DB::transaction(function () use ($pending, $provider, $parent): void {
+                expect(app(SettledDebitEscrowPilot::class)->tryPost($pending, $provider)->status)->toBe('treasury_posted');
+                fwrite($parent, '1');
+                $deadline = microtime(true) + 5;
+                do {
+                    DB::select('select pg_stat_clear_snapshot()');
+                    $blocked = DB::table('pg_stat_activity')->where('application_name', 'xchange-escrow-cap-competitor')
+                        ->where('wait_event_type', 'Lock')->exists();
+                    if ($blocked) {
+                        break;
+                    }
+                    usleep(25000);
+                } while (microtime(true) < $deadline);
+                expect($blocked)->toBeTrue();
+            });
+            expect(stream_get_contents($parent))->toBe('pending');
+        } finally {
+            fclose($parent);
+            pcntl_waitpid($pid, $status);
+        }
+
+        expect($advance->advanceSubmitted($pending->refresh(), $owner, $provider)->status)->toBe('issued');
+        expect($second->refresh()->treasury_posted_at)->toBeNull()
+            ->and(ReserveTransfer::query()->where('early_escrow_credit_state', 'pending')->count())->toBe(1)
+            ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+
+        return;
+    }
+
+    $result = $advance->advanceSubmitted($pending, $owner, $provider);
+    if (! in_array($scenario, ['issued', 'credit conflict'], true)) {
+        expect($result->status)->toBe('pending')->and($result->treasury_posted_at)->toBeNull();
+        expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(0);
+
+        return;
+    }
+
+    expect($result->status)->toBe('issued')->and($result->early_escrow_credit_state)->toBe('pending')
+        ->and($result->bank_evidence_ciphertext['settlement_basis'])->toBe('settled_debit_and_shared_liquidity');
+    expect($advance->advanceSubmitted($result, $owner, $provider)->voucher_id)->toBe($result->voucher_id);
+
+    $bothLedgers = Mockery::mock(AccountTransferProvider::class);
+    $bothLedgers->shouldReceive('providerCode')->andReturn('netbank');
+    $bothLedgers->shouldNotReceive('submit');
+    $bothLedgers->shouldReceive('checkStatus')->twice()->with($transaction)->andReturn(
+        new NetbankAccountTransferCheckResult(AccountTransferStatus::Uncertain, $transaction, null, 'credit_missing'),
+        $scenario === 'credit conflict'
+            ? new NetbankAccountTransferCheckResult(AccountTransferStatus::Uncertain, $transaction, null, 'credit_conflicting')
+            : new NetbankAccountTransferCheckResult(AccountTransferStatus::Settled, $transaction,
+                new AccountTransferEvidenceData($pending->reference, $source, $destination, '1234', 2700, 'PHP', 'DIRECT', 0), 'both_ledgers_verified'),
+    );
+    app()->instance('emi.account-transfer.two-ledger.netbank', $bothLedgers);
+    $job = new AdvanceReserveIssuanceJob($result->id);
+    Bus::fake();
+    $this->artisan('xchange:reserve:dispatch-issuances')->assertSuccessful();
+    Bus::assertDispatched(AdvanceReserveIssuanceJob::class, fn ($queued) => $queued->transferId === $result->id);
+    $job->handle($advance);
+    expect($result->refresh()->early_escrow_credit_state)->toBe('pending');
+    $job->handle($advance);
+    $job->handle($advance);
+
+    expect($result->refresh()->early_escrow_credit_state)->toBe($scenario === 'credit conflict' ? 'review_required' : 'reconciled')
+        ->and($result->status)->toBe('issued');
+    expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
+        ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
+})->with(['issued', 'credit conflict', 'stale', 'insufficient', 'debit conflict', 'cap exhausted', 'posting rollback', 'concurrent cap']);

@@ -24,6 +24,14 @@ final class ImmediateReserveSubmission
             && $this->matchesPilot($transfer);
     }
 
+    public function allowsSettledDebit(ReserveTransfer $transfer): bool
+    {
+        return $transfer->status === 'pending'
+            && $transfer->sandbox_allocation === null
+            && $transfer->collect_confirmation === null
+            && $this->matchesPilot($transfer);
+    }
+
     private function matchesPilot(ReserveTransfer $transfer): bool
     {
         $pilot = config('x-change.reserve_transfer.immediate_submission', []);
