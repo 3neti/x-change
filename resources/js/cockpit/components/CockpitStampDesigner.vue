@@ -65,6 +65,7 @@ const options = computed(() => ({
                 >
                     <img
                         :src="design.thumbnail"
+                        :srcset="design.thumbnail_srcset"
                         alt=""
                         class="aspect-[1200/630] w-full object-cover"
                         loading="lazy"

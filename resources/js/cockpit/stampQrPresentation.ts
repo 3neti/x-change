@@ -111,6 +111,7 @@ export type StampDesignOption = {
     revision: number;
     name: string;
     thumbnail: string;
+    thumbnail_srcset?: string;
     presentation?: StampPresentation | null;
     customization?: {
         controls: string[];
