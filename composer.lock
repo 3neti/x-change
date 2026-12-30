@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ccbe7d6c4becd75b6dccfe7e6e77cdd4",
+    "content-hash": "db2d0bd2f5ca6fdceebd68b56da5e1d5",
     "packages": [
         {
             "name": "3neti/cash",
@@ -127,16 +127,16 @@
         },
         {
             "name": "3neti/emi-core",
-            "version": "v2.7.0",
+            "version": "v2.8.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/emi-core.git",
-                "reference": "0a17e3d9c58f7920430412a12bf1fecc77060dd3"
+                "reference": "449f77d9b131c6b6a26755acc58c62748442f5c5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/emi-core/zipball/0a17e3d9c58f7920430412a12bf1fecc77060dd3",
-                "reference": "0a17e3d9c58f7920430412a12bf1fecc77060dd3",
+                "url": "https://api.github.com/repos/3neti/emi-core/zipball/449f77d9b131c6b6a26755acc58c62748442f5c5",
+                "reference": "449f77d9b131c6b6a26755acc58c62748442f5c5",
                 "shasum": ""
             },
             "require": {
@@ -176,26 +176,27 @@
             "description": "Provider-agnostic EMI domain: contracts, enums, models, DTOs, events",
             "support": {
                 "issues": "https://github.com/3neti/emi-core/issues",
-                "source": "https://github.com/3neti/emi-core/tree/v2.7.0"
+                "source": "https://github.com/3neti/emi-core/tree/v2.8.0"
             },
-            "time": "2026-12-21T15:16:17+00:00"
+            "time": "2026-12-30T00:26:16+00:00",
+            "published-time": "2026-12-30T00:26:56+00:00"
         },
         {
             "name": "3neti/emi-netbank",
-            "version": "v2.11.4",
+            "version": "v2.12.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/3neti/emi-netbank.git",
-                "reference": "bf550458ab68316732e681a968a515b6890853b7"
+                "reference": "88772973682ac241c396c0adb9c92cfcbd801dcc"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/3neti/emi-netbank/zipball/bf550458ab68316732e681a968a515b6890853b7",
-                "reference": "bf550458ab68316732e681a968a515b6890853b7",
+                "url": "https://api.github.com/repos/3neti/emi-netbank/zipball/88772973682ac241c396c0adb9c92cfcbd801dcc",
+                "reference": "88772973682ac241c396c0adb9c92cfcbd801dcc",
                 "shasum": ""
             },
             "require": {
-                "3neti/emi-core": "^2.7.0",
+                "3neti/emi-core": "^2.8.0",
                 "3neti/laravel-model-channel": "^1.1",
                 "3neti/merchant": "^1.2",
                 "3neti/money-issuer": "^1.1",
@@ -245,10 +246,10 @@
             "description": "NetBank EMI provider adapter for emi-core",
             "support": {
                 "issues": "https://github.com/3neti/emi-netbank/issues",
-                "source": "https://github.com/3neti/emi-netbank/tree/v2.11.4"
+                "source": "https://github.com/3neti/emi-netbank/tree/v2.12.0"
             },
-            "time": "2026-12-28T13:44:13+00:00",
-            "published-time": "2026-12-28T13:45:11+00:00"
+            "time": "2026-12-30T00:28:24+00:00",
+            "published-time": "2026-12-30T00:29:05+00:00"
         },
         {
             "name": "3neti/emi-paynamics",
