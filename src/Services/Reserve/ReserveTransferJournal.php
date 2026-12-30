@@ -108,7 +108,9 @@ final readonly class ReserveTransferJournal
             money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
             metadata: [
                 'schema' => 'x-change.reserve-transfer-bank-settlement.v1',
-                'source' => $transfer->sandbox_allocation === null ? 'provider_status_check' : 'provider_two_ledger_check',
+                'source' => $transfer->early_escrow_resource_id !== null
+                    ? 'settled_debit_and_shared_liquidity'
+                    : ($transfer->sandbox_allocation === null ? 'provider_status_check' : 'provider_two_ledger_check'),
             ],
         ));
     }

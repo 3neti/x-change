@@ -17,6 +17,7 @@ use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ImmediateReserveSubmission;
+use LBHurtado\XChange\Services\Reserve\SettledDebitEscrowPilot;
 use RuntimeException;
 
 final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
@@ -59,6 +60,11 @@ final class AdvanceReserveIssuanceJob implements ShouldBeUnique, ShouldQueue
             throw new RuntimeException('The reserve issuance owner is unavailable.');
         }
         if ($transfer->transfer_kind !== 'issuance') {
+            return;
+        }
+        if ($transfer->status === 'issued' && $transfer->early_escrow_credit_state === 'pending') {
+            app(SettledDebitEscrowPilot::class)->reconcile($transfer);
+
             return;
         }
         if ($transfer->status === 'pending' && $transfer->collect_confirmation !== null) {

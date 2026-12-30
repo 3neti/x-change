@@ -246,7 +246,7 @@ final class DurableReserveTransfer
         }
     }
 
-    private function evidenceMatches(AccountTransferRequestData $request, AccountTransferEvidenceData $evidence): bool
+    public function evidenceMatches(AccountTransferRequestData $request, AccountTransferEvidenceData $evidence): bool
     {
         $source = preg_replace('/\D+/', '', $evidence->sourceAccountNumber);
         $destination = preg_replace('/\D+/', '', $evidence->destinationAccountNumber);

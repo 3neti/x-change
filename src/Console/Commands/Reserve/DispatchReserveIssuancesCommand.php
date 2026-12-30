@@ -43,6 +43,7 @@ final class DispatchReserveIssuancesCommand extends Command
         } else {
             $query->where(function ($query): void {
                 $query->whereIn('status', ['held', AllocateSandboxEscrow::SUBMISSION_READY, AllocateSandboxEscrow::RETRY_READY, 'pending', 'provider_settled', 'treasury_posted', 'rejected'])
+                    ->orWhere(fn ($query) => $query->where('status', 'issued')->where('early_escrow_credit_state', 'pending'))
                     ->orWhere(function ($query): void {
                         $query->where('status', 'submitting')->where('submitted_at', '<=', now()->subMinutes(10));
                     });

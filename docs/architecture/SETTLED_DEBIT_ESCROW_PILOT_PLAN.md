@@ -28,3 +28,11 @@ The pilot applies to Francesca's commissioned NetBank route from 113-001-00006-8
 - Stale balances and a full cap fall back to exact two-ledger verification. Concurrent issuance requests cannot allocate the same available capacity.
 - Replay preserves one reserve and one Pay Code. Delayed credit frees capacity once, including after redemption. Conflicting credit enters review without repeating a posting.
 - Cockpit opens the stamp after issuance. Both payout-wide switches stay off throughout the fixtures.
+
+## Local implementation
+
+The default cap is zero. A positive `XCHANGE_RESERVE_SETTLED_DEBIT_CAP_MINOR` can enable early posting only for the existing commissioned route, with both payout-wide switches off and an adapter implementing the optional emi-core zero-fee verifier. Deploy the compatible EMI packages before commissioning this setting.
+
+The admission check uses an authenticated balance sampled within 30 seconds and locks the shared Treasury resource and inventory while allocating. It uses the larger of positive inventory or positive position balances as protected obligations. It discounts the bank snapshot by the maximum unverified inbound amount, including the current transfer, so an early-visible credit cannot fund its own admission. This is a conservative cash floor.
+
+The minute recovery worker checks issued exposures using the strict two-ledger provider. A conflicting result retains the exposure for review. Turning the cap back to zero prevents new early postings while issued exposures remain eligible for reconciliation.
