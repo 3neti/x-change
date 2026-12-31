@@ -82,8 +82,9 @@ If asked to prove replay protection, explain that rerunning the completed refere
 For Francesca's commissioned NetBank 0068 → 0019 route, an authenticated
 observation of the Pending DIRECT transaction bound to the frozen issuance
 request may authorize the same Pay Code through a shared-liquidity advance.
-Issuance does not require bank settlement or a destination credit on this
-path. Authorize the specific provider transaction and cap outstanding exposure
+When the destination credit is missing, an exact verified Settled DIRECT debit
+for the authorized transaction may use the same cap. Issuance does not wait
+for a destination credit on either path. Authorize the specific provider transaction and cap outstanding exposure
 at ₱50. Require fresh spare liquidity, allocate the cap atomically, and keep
 unreconciled or disputed advances charged against it. Record the advance as
 pending bank settlement and reconcile it separately. Keep payout-wide escrow

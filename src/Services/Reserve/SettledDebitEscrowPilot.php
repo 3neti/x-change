@@ -7,6 +7,7 @@ namespace LBHurtado\XChange\Services\Reserve;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
+use LBHurtado\EmiCore\Contracts\StructuredAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Contracts\ZeroFeeAccountTransferDebitVerifier;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
@@ -40,19 +41,20 @@ final readonly class SettledDebitEscrowPilot
         return $this->postWithSharedLiquidity($transfer, $cap, $provider);
     }
 
-    public function tryPendingDirectAdvance(ReserveTransfer $transfer): ReserveTransfer
+    public function tryCappedDirectAdvance(ReserveTransfer $transfer, ?AccountTransferProvider $settledDebitProvider = null): ReserveTransfer
     {
         $cap = (int) config('x-change.reserve_transfer.pending_direct_advance_cap_minor', 0);
         if ($cap <= 0 || $cap > 5000 || $cap < $transfer->amount_minor
-            || ! $this->allowsPendingDirectAdvance($transfer)
-            || ! $this->budget->acquire($transfer->provider)['allowed']) {
+            || ! $this->allowsCappedDirectAdvance($transfer)
+            || ($settledDebitProvider !== null && ! $settledDebitProvider instanceof StructuredAccountTransferDebitVerifier)
+            || ! $this->budget->acquire($transfer->provider, units: $settledDebitProvider === null ? 1 : 3)['allowed']) {
             return $transfer;
         }
 
-        return $this->postWithSharedLiquidity($transfer, $cap, null);
+        return $this->postWithSharedLiquidity($transfer, $cap, $settledDebitProvider, transactionScoped: true);
     }
 
-    private function allowsPendingDirectAdvance(ReserveTransfer $transfer): bool
+    private function allowsCappedDirectAdvance(ReserveTransfer $transfer): bool
     {
         return $transfer->submitted_at !== null
             && $transfer->provider_transaction_id === (string) config('x-change.reserve_transfer.pending_direct_advance_transaction_id')
@@ -60,7 +62,7 @@ final readonly class SettledDebitEscrowPilot
             && $this->pilot->allowsSettledDebit($transfer);
     }
 
-    private function postWithSharedLiquidity(ReserveTransfer $transfer, int $cap, ?ZeroFeeAccountTransferDebitVerifier $provider): ReserveTransfer
+    private function postWithSharedLiquidity(ReserveTransfer $transfer, int $cap, ?StructuredAccountTransferDebitVerifier $provider, bool $transactionScoped = false): ReserveTransfer
     {
         $pendingAdvance = $provider === null;
         $this->transfers->assertFrozen($transfer);
@@ -72,7 +74,13 @@ final readonly class SettledDebitEscrowPilot
         }
 
         try {
-            if ((! $pendingAdvance && $provider->inspectZeroFeeAccountTransferDebit($request, $transaction) !== AccountTransferDebitVerification::Verified)
+            $debit = match (true) {
+                $provider instanceof ZeroFeeAccountTransferDebitVerifier && ! $transactionScoped => $provider->inspectZeroFeeAccountTransferDebit($request, $transaction),
+                $provider !== null && $transactionScoped => $provider->inspectAccountTransferDebit($request, $transaction),
+                $pendingAdvance => AccountTransferDebitVerification::Verified,
+                default => AccountTransferDebitVerification::ConflictingEvidence,
+            };
+            if ($debit !== AccountTransferDebitVerification::Verified
                 || preg_replace('/\\D/', '', $this->bank->account($transfer->reserve_treasury_connection)) !== preg_replace('/\\D/', '', $request->destinationAccountNumber)) {
                 return $transfer;
             }
@@ -88,10 +96,10 @@ final readonly class SettledDebitEscrowPilot
             return $transfer;
         }
 
-        return DB::transaction(function () use ($transfer, $resource, $request, $transaction, $available, $fetchedAt, $cap, $pendingAdvance): ReserveTransfer {
+        return DB::transaction(function () use ($transfer, $resource, $request, $transaction, $available, $fetchedAt, $cap, $pendingAdvance, $transactionScoped): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->id);
             if ($locked->provider_transaction_id !== $transaction || $locked->request_fingerprint !== $transfer->request_fingerprint
-                || ! ($pendingAdvance ? $this->allowsPendingDirectAdvance($locked) : $this->pilot->allowsSettledDebit($locked))
+                || ! ($transactionScoped ? $this->allowsCappedDirectAdvance($locked) : $this->pilot->allowsSettledDebit($locked))
                 || $fetchedAt->lt(now()->subSeconds(30)) || $fetchedAt->gt(now()->addSeconds(5))) {
                 return $locked;
             }
@@ -101,19 +109,24 @@ final readonly class SettledDebitEscrowPilot
                 return $locked;
             }
 
-            $basis = $pendingAdvance ? 'pending_direct_and_shared_liquidity' : 'settled_debit_and_shared_liquidity';
-            $evidence = $pendingAdvance
-                ? ['provider_transaction_id' => $transaction, 'provider_status' => 'pending', 'request_fingerprint' => $locked->request_fingerprint]
+            $basis = match (true) {
+                $pendingAdvance => 'pending_direct_and_shared_liquidity',
+                $transactionScoped => 'settled_direct_and_shared_liquidity',
+                default => 'settled_debit_and_shared_liquidity',
+            };
+            $evidence = $transactionScoped
+                ? ['provider_transaction_id' => $transaction, 'provider_status' => $pendingAdvance ? 'pending' : 'settled',
+                    'request_fingerprint' => $locked->request_fingerprint]
                 : (new AccountTransferEvidenceData($request->reference, $request->sourceAccountNumber,
                     $request->destinationAccountNumber, $request->sourceCustomerId, $request->amountMinor, $request->currency, 'DIRECT', 0))->toArray();
             $locked->forceFill([
-                'status' => $pendingAdvance ? 'pending' : 'provider_settled',
-                'provider_settled_at' => $pendingAdvance ? null : now(),
+                'status' => $transactionScoped ? 'pending' : 'provider_settled',
+                'provider_settled_at' => $transactionScoped ? null : now(),
                 'bank_evidence_ciphertext' => [...$evidence, 'settlement_basis' => $basis],
                 'early_escrow_resource_id' => $resourceId,
                 'early_escrow_credit_state' => 'pending',
             ])->save();
-            if (! $pendingAdvance) {
+            if (! $transactionScoped) {
                 $this->journal->recordBankSettlement($locked);
             }
 
