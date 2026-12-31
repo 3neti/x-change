@@ -168,7 +168,7 @@ it("keeps QR Ph selected during real parent-owned status and verification pollin
   expect(qrTab().attributes("aria-selected")).toBe("true");
 });
 
-it("opens the escrow stamp after delayed credit verification and refreshes the selected account balance without reloading", async () => {
+it.each(["credit_missing", "credit_pending"])("opens the escrow stamp after %s clears and refreshes the selected account balance without reloading", async (evidenceOutcome) => {
   const pending = {
     reference: "rsv-1",
     status: "processing",
@@ -177,7 +177,7 @@ it("opens the escrow stamp after delayed credit verification and refreshes the s
     check_url: "/reserve/rsv-1/check",
     escrow_check: {
       outcome: "awaiting_evidence",
-      evidence_outcome: "credit_missing",
+      evidence_outcome: evidenceOutcome,
     },
     amount_minor: 1000,
     currency: "PHP",
@@ -214,7 +214,9 @@ it("opens the escrow stamp after delayed credit verification and refreshes the s
   await wrapper.get('[data-testid="cockpit-quick-generate-primary-amount"]').setValue("10");
   await vi.advanceTimersByTimeAsync(500);
   const progress = wrapper.get('[data-testid="reserve-issuance-progress"]');
-  expect(progress.text()).toContain("Transfer submitted · waiting for bank credit verification");
+  expect(progress.text()).toContain(evidenceOutcome === "credit_pending"
+    ? "Debit verified · waiting for bank credit verification"
+    : "Transfer submitted · waiting for bank credit verification");
   expect(progress.text()).toContain("Escrow last checked");
   expect(progress.findAll("time").map((time) => time.attributes("datetime")))
     .toEqual([pending.submitted_at, pending.last_checked_at]);

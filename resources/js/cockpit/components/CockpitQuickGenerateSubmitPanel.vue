@@ -1128,7 +1128,7 @@ const reserveWaitingForBankCredit = computed(() => {
   const issuance = reserveProgress.issuance.value;
   return issuance?.status === "processing"
     && issuance.escrow_check?.outcome === "awaiting_evidence"
-    && issuance.escrow_check.evidence_outcome === "credit_missing";
+    && ["credit_missing", "credit_pending"].includes(issuance.escrow_check.evidence_outcome ?? "");
 });
 const sandboxEscrowBusy = ref(false);
 const sandboxEscrowError = ref(false);
@@ -7524,7 +7524,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
         </div>
         <div v-if="reserveProgress.checking.value || reserveProgress.error.value || reserveProgress.issuance.value" class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-slate-900" role="status" data-testid="reserve-issuance-progress">
           <p v-if="reserveProgress.issuance.value?.submitted_at">
-            Transfer submitted<span v-if="reserveWaitingForBankCredit"> · waiting for bank credit verification</span> · {{ formatSettlementRailMoney(reserveProgress.issuance.value.amount_minor / 100, reserveProgress.issuance.value.currency) }} ·
+            {{ reserveProgress.issuance.value.escrow_check?.evidence_outcome === "credit_pending" ? "Debit verified" : "Transfer submitted" }}<span v-if="reserveWaitingForBankCredit"> · waiting for bank credit verification</span> · {{ formatSettlementRailMoney(reserveProgress.issuance.value.amount_minor / 100, reserveProgress.issuance.value.currency) }} ·
             <time :datetime="reserveProgress.issuance.value.submitted_at">{{ new Date(reserveProgress.issuance.value.submitted_at).toLocaleString() }}</time>
           </p>
           <p v-if="reserveLastCheckedAt">
