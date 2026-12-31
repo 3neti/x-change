@@ -872,6 +872,8 @@ describe('issued Pay Code dialog', () => {
             expect(dialog.text()).toContain('Pay Code DEDICATED-50');
             expect(dialog.text()).toContain('Preparing funds');
             expect(dialog.text()).not.toContain('Is Ready');
+            expect(wrapper.get('[data-testid="reserve-issuance-progress"]').text())
+                .toContain('will be ready to redeem once escrow is verified');
             expect(fetchMock).toHaveBeenCalledTimes(1);
 
             await vi.advanceTimersByTimeAsync(5000);

@@ -7549,8 +7549,13 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
             <button type="button" class="mt-2 underline" @click="reserveProgress.issuance.value ? reserveProgress.refresh() : reserveProgress.restore()">Check again</button>
           </template>
           <template v-else-if="reserveProgress.issuance.value?.status === 'processing'">
-            <p v-if="!reserveProgress.issuance.value.submitted_at">Your Pay Code is being prepared.</p>
-            <p>Please do not submit it again. The stamp opens automatically once your Pay Code is issued.</p>
+            <p v-if="reserveProgress.issuance.value.pay_code">
+              Pay Code {{ reserveProgress.issuance.value.pay_code }} will be ready to redeem once escrow is verified.
+            </p>
+            <template v-else>
+              <p v-if="!reserveProgress.issuance.value.submitted_at">Your Pay Code is being prepared.</p>
+              <p>Please do not submit it again. The stamp opens automatically once your Pay Code is issued.</p>
+            </template>
             <template v-if="reserveProgress.issuance.value.check_url">
               <p v-if="reserveProgress.issuance.value.escrow_check?.outcome === 'deferred'">
                 The bank check was deferred. We’ll check again automatically.
