@@ -36,6 +36,33 @@ final readonly class SettledDebitEscrowPilot
             || ! $this->budget->acquire($transfer->provider, units: 3)['allowed']) {
             return $transfer;
         }
+
+        return $this->postWithSharedLiquidity($transfer, $cap, $provider);
+    }
+
+    public function tryPendingDirectAdvance(ReserveTransfer $transfer): ReserveTransfer
+    {
+        $cap = (int) config('x-change.reserve_transfer.pending_direct_advance_cap_minor', 0);
+        if ($cap <= 0 || $cap > 5000 || $cap < $transfer->amount_minor
+            || ! $this->allowsPendingDirectAdvance($transfer)
+            || ! $this->budget->acquire($transfer->provider)['allowed']) {
+            return $transfer;
+        }
+
+        return $this->postWithSharedLiquidity($transfer, $cap, null);
+    }
+
+    private function allowsPendingDirectAdvance(ReserveTransfer $transfer): bool
+    {
+        return $transfer->submitted_at !== null
+            && $transfer->provider_transaction_id === (string) config('x-change.reserve_transfer.pending_direct_advance_transaction_id')
+            && $this->pilot->allowsPairedLedgerVerification($transfer)
+            && $this->pilot->allowsSettledDebit($transfer);
+    }
+
+    private function postWithSharedLiquidity(ReserveTransfer $transfer, int $cap, ?ZeroFeeAccountTransferDebitVerifier $provider): ReserveTransfer
+    {
+        $pendingAdvance = $provider === null;
         $this->transfers->assertFrozen($transfer);
         $request = AccountTransferRequestData::from($transfer->request_ciphertext);
         $resource = $transfer->treasury_binding_ciphertext['reserve_resource'] ?? null;
@@ -45,7 +72,7 @@ final readonly class SettledDebitEscrowPilot
         }
 
         try {
-            if ($provider->inspectZeroFeeAccountTransferDebit($request, $transaction) !== AccountTransferDebitVerification::Verified
+            if ((! $pendingAdvance && $provider->inspectZeroFeeAccountTransferDebit($request, $transaction) !== AccountTransferDebitVerification::Verified)
                 || preg_replace('/\\D/', '', $this->bank->account($transfer->reserve_treasury_connection)) !== preg_replace('/\\D/', '', $request->destinationAccountNumber)) {
                 return $transfer;
             }
@@ -61,10 +88,10 @@ final readonly class SettledDebitEscrowPilot
             return $transfer;
         }
 
-        return DB::transaction(function () use ($transfer, $resource, $request, $transaction, $available, $fetchedAt, $cap): ReserveTransfer {
+        return DB::transaction(function () use ($transfer, $resource, $request, $transaction, $available, $fetchedAt, $cap, $pendingAdvance): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->id);
             if ($locked->provider_transaction_id !== $transaction || $locked->request_fingerprint !== $transfer->request_fingerprint
-                || ! $this->pilot->allowsSettledDebit($locked)
+                || ! ($pendingAdvance ? $this->allowsPendingDirectAdvance($locked) : $this->pilot->allowsSettledDebit($locked))
                 || $fetchedAt->lt(now()->subSeconds(30)) || $fetchedAt->gt(now()->addSeconds(5))) {
                 return $locked;
             }
@@ -74,16 +101,21 @@ final readonly class SettledDebitEscrowPilot
                 return $locked;
             }
 
-            $evidence = new AccountTransferEvidenceData($request->reference, $request->sourceAccountNumber,
-                $request->destinationAccountNumber, $request->sourceCustomerId, $request->amountMinor, $request->currency, 'DIRECT', 0);
+            $basis = $pendingAdvance ? 'pending_direct_and_shared_liquidity' : 'settled_debit_and_shared_liquidity';
+            $evidence = $pendingAdvance
+                ? ['provider_transaction_id' => $transaction, 'provider_status' => 'pending', 'request_fingerprint' => $locked->request_fingerprint]
+                : (new AccountTransferEvidenceData($request->reference, $request->sourceAccountNumber,
+                    $request->destinationAccountNumber, $request->sourceCustomerId, $request->amountMinor, $request->currency, 'DIRECT', 0))->toArray();
             $locked->forceFill([
-                'status' => 'provider_settled',
-                'provider_settled_at' => now(),
-                'bank_evidence_ciphertext' => [...$evidence->toArray(), 'settlement_basis' => 'settled_debit_and_shared_liquidity'],
+                'status' => $pendingAdvance ? 'pending' : 'provider_settled',
+                'provider_settled_at' => $pendingAdvance ? null : now(),
+                'bank_evidence_ciphertext' => [...$evidence, 'settlement_basis' => $basis],
                 'early_escrow_resource_id' => $resourceId,
                 'early_escrow_credit_state' => 'pending',
             ])->save();
-            $this->journal->recordBankSettlement($locked);
+            if (! $pendingAdvance) {
+                $this->journal->recordBankSettlement($locked);
+            }
 
             return $this->posting->post($locked);
         }, attempts: 3);
@@ -158,6 +190,7 @@ final readonly class SettledDebitEscrowPilot
             $state = $matched ? 'reconciled' : 'review_required';
             $locked->forceFill([
                 'early_escrow_credit_state' => $state,
+                'provider_settled_at' => $matched ? ($locked->provider_settled_at ?? now()) : $locked->provider_settled_at,
                 'bank_evidence_ciphertext' => [...$locked->bank_evidence_ciphertext, 'destination_reconciliation' => [
                     'state' => $state, 'observed_at' => now()->toIso8601String(), 'evidence' => $matched ? $result->evidence->toArray() : null,
                 ]],

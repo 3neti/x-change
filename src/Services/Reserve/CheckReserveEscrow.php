@@ -59,6 +59,12 @@ final readonly class CheckReserveEscrow
             $started = hrtime(true);
             try {
                 [$checked, $evidenceOutcome] = $this->transfers->checkWithEvidenceOutcome($current, $checker ?? $provider);
+                if ($paired && ! $operator && $evidenceOutcome === 'transfer_pending' && $checked->status === 'pending') {
+                    $checked = $this->settledDebit->tryPendingDirectAdvance($checked);
+                    if ($checked->status === 'treasury_posted') {
+                        $evidenceOutcome = 'pending_direct_and_shared_liquidity';
+                    }
+                }
                 if (! $paired && in_array($evidenceOutcome, ['credit_missing', 'credit_lookup_failed'], true) && $checked->status === 'pending') {
                     $checked = $this->settledDebit->tryPost($checked, $provider);
                     if ($checked->status === 'treasury_posted') {
@@ -88,7 +94,7 @@ final readonly class CheckReserveEscrow
                 $retryAfter = 15;
             }
             $this->record($current, $operator, $queueDelayMs, match ($checked->status) {
-                'provider_settled', 'treasury_posted', 'issued' => 'verified',
+                'provider_settled', 'treasury_posted', 'issued' => $evidenceOutcome === 'pending_direct_and_shared_liquidity' ? 'advanced' : 'verified',
                 'rejected' => 'rejected',
                 'review_required' => 'needs_review',
                 default => 'awaiting_evidence',

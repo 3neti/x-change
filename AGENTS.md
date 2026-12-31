@@ -76,3 +76,16 @@ Expected success evidence includes:
 If issuance fails before a Pay Code exists, inspect the reported available, required, and shortfall amounts. No provider transfer occurred. Apply funding only through authoritative provider evidence, then retry the same run reference.
 
 If asked to prove replay protection, explain that rerunning the completed reference should return `replayed: true` and `provider_transfer_repeated: false`. Do not create a new reference for a replay test.
+
+## Commissioned Pending DIRECT escrow advance
+
+For Francesca's commissioned NetBank 0068 → 0019 route, an authenticated
+observation of the Pending DIRECT transaction bound to the frozen issuance
+request may authorize the same Pay Code through a shared-liquidity advance.
+Issuance does not require bank settlement or a destination credit on this
+path. Authorize the specific provider transaction and cap outstanding exposure
+at ₱50. Require fresh spare liquidity, allocate the cap atomically, and keep
+unreconciled or disputed advances charged against it. Record the advance as
+pending bank settlement and reconcile it separately. Keep payout-wide escrow
+submissions and automatic returns off. Never resubmit the transfer to issue
+or recover the Pay Code.

@@ -176,7 +176,9 @@ final readonly class ReserveTransferJournal
                 executionId: (string) $transfer->getKey(), externalReference: $transfer->provider_transaction_id),
             idempotencyKey: 'x-change:reserve-transfer:treasury-posted:'.$transfer->getKey(),
             payload: ['provider' => $transfer->provider, 'source_treasury_connection' => $transfer->source_treasury_connection,
-                'reserve_treasury_connection' => $transfer->reserve_treasury_connection, 'bank_settled' => true, 'treasury_posted' => true],
+                'reserve_treasury_connection' => $transfer->reserve_treasury_connection,
+                'bank_settled' => $transfer->provider_settled_at !== null, 'treasury_posted' => true,
+                'settlement_basis' => $transfer->bank_evidence_ciphertext['settlement_basis'] ?? null],
             money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
             metadata: ['schema' => 'x-change.reserve-transfer-treasury-posting.v1', 'source' => 'treasury_operations'],
         ));
