@@ -27,6 +27,7 @@ final class ImmediateReserveSubmission
     public function allowsSettledDebit(ReserveTransfer $transfer): bool
     {
         return $transfer->status === 'pending'
+            && $transfer->voucher_id === null
             && $transfer->sandbox_allocation === null
             && $transfer->collect_confirmation === null
             && $this->matchesPilot($transfer);

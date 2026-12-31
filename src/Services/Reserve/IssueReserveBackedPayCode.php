@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Reserve;
 
 use Closure;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferRequestData;
@@ -27,6 +28,7 @@ use LBHurtado\XChange\Services\Commercial\CommercialCustomerChargingGuard;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityIssuanceGuard;
 use LBHurtado\XChange\Services\PartnerApi\PartnerIssuanceReservationService;
+use LBHurtado\XChange\Services\PayCodeIssuanceService;
 use LBHurtado\XChange\Services\Treasury\TreasuryCompatibilityLedgerSynchronizer;
 use RuntimeException;
 
@@ -62,7 +64,7 @@ final readonly class IssueReserveBackedPayCode
             if ($locked->status === 'issued' && $locked->voucher_id !== null) {
                 return Voucher::query()->whereKey($locked->voucher_id)->whereMorphedTo('owner', $owner)->firstOrFail();
             }
-            if ($locked->status !== 'treasury_posted' || $locked->voucher_id !== null || ! $locked->treasury_posted_at) {
+            if ($locked->status !== 'treasury_posted' || ! $locked->treasury_posted_at) {
                 throw new RuntimeException('The reserve is not ready for Pay Code issuance.');
             }
             app(ReserveFundingOrderLink::class)->assertActive($locked);
@@ -91,7 +93,17 @@ final readonly class IssueReserveBackedPayCode
             $scope = hash('sha256', $locked->reference);
             $issued = [];
             $voucher = $this->projectReservedPrincipal($locked, $owner, function () use ($locked, $owner, $input, $binding, $scope, &$issued): Voucher {
-                $issued = $this->issuance->issue($owner, $input);
+                if ($locked->voucher_id === null) {
+                    $issued = $this->issuance->issue($owner, $input);
+                } else {
+                    $prepared = Voucher::query()->whereKey($locked->voucher_id)->whereMorphedTo('owner', $owner)->lockForUpdate()->firstOrFail();
+                    if (! $owner instanceof Authenticatable || ! $prepared->isLocked() || $prepared->processed
+                        || data_get($prepared->metadata, 'treasury.pending_escrow_reference') !== $locked->reference
+                        || $locked->provider_settled_at === null || $locked->early_escrow_resource_id !== null) {
+                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow.');
+                    }
+                    $issued = app(PayCodeIssuanceService::class)->activateLockedReserveVoucher($owner, $input, $prepared);
+                }
                 $voucher = Voucher::query()->whereKey($issued['voucher_id'] ?? null)->whereMorphedTo('owner', $owner)->lockForUpdate()->first();
                 if (! $voucher || (int) round(((float) ($issued['amount'] ?? 0)) * 100) !== $locked->amount_minor
                     || (int) round(((float) $voucher->instructions->cash->amount) * 100) !== $locked->amount_minor
@@ -103,6 +115,7 @@ final readonly class IssueReserveBackedPayCode
                 if (data_get($metadata, 'treasury.pay_code_reservation') !== null || VoucherBankSource::query()->where('voucher_id', $voucher->getKey())->exists()) {
                     throw new RuntimeException('The Pay Code already has a reserve or payout source.');
                 }
+                data_forget($metadata, 'treasury.pending_escrow_reference');
                 data_set($metadata, 'treasury.pay_code_reservation', [
                     'status' => 'reserved', 'provider' => $locked->provider,
                     'connection_reference' => $locked->reserve_treasury_connection,

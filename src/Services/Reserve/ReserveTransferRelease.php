@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Reserve;
 
 use Illuminate\Support\Facades\DB;
+use LBHurtado\Voucher\Enums\VoucherState;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionOperationContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReleaseData;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
@@ -58,6 +60,13 @@ final readonly class ReserveTransferRelease
                     idempotencyKey: 'reserve-transfer-fee-release-key:'.$scope,
                     externalReference: 'reserve-transfer-fee:'.$locked->reference,
                 ));
+            }
+            if ($locked->voucher_id !== null) {
+                $voucher = Voucher::query()->lockForUpdate()->findOrFail($locked->voucher_id);
+                if (! $voucher->isLocked() || data_get($voucher->metadata, 'treasury.pending_escrow_reference') !== $locked->reference) {
+                    throw new RuntimeException('The linked Pay Code is unavailable for hold release.');
+                }
+                $voucher->forceFill(['state' => VoucherState::CANCELLED])->saveQuietly();
             }
             $locked->forceFill(['status' => 'released'])->save();
             $this->journal->recordHoldRelease($locked, $originalStatus === 'held' ? 'cancelled_before_submission' : 'provider_rejected');

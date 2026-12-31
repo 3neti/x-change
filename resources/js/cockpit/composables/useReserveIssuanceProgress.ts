@@ -29,6 +29,7 @@ export function useReserveIssuanceProgress(
   indexUrl: string | null | undefined,
   onIssued?: (voucher: ReserveIssuedVoucher) => void,
   csrfHeaders?: () => Record<string, string>,
+  onPreparing?: (voucher: ReserveIssuedVoucher) => void,
 ) {
   const issuance = ref<ReserveIssuance | null>(null);
   const checking = ref(Boolean(indexUrl));
@@ -40,11 +41,17 @@ export function useReserveIssuanceProgress(
   let disposed = false;
   const attemptedEscrowCheck = new Set<string>();
   const announced = new Set<string>();
+  const announcedPreparing = new Set<string>();
   const blocking = computed(() => checking.value || error.value ||
     issuance.value?.status === "processing" || issuance.value?.status === "needs_review");
 
   function accept(value: ReserveIssuance, announce = true): void {
     issuance.value = value;
+    if (announce && value.status === "processing" && value.voucher
+      && value.voucher.code === value.pay_code && !announcedPreparing.has(value.reference)) {
+      announcedPreparing.add(value.reference);
+      onPreparing?.(value.voucher);
+    }
     if (announce && value.status === "issued" && value.voucher?.code === value.pay_code
       && value.voucher && !announced.has(value.reference)) {
       announced.add(value.reference);
@@ -56,7 +63,7 @@ export function useReserveIssuanceProgress(
     if (timer !== null) clearTimeout(timer);
     const current = issuance.value;
     if (disposed || checkingEscrow.value || current?.status !== "processing") return;
-    if (csrfHeaders && current.check_url && !attemptedEscrowCheck.has(current.reference)) {
+    if (csrfHeaders && !current.pay_code && current.check_url && !attemptedEscrowCheck.has(current.reference)) {
       void checkEscrow();
       return;
     }

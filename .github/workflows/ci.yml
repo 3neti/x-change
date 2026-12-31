@@ -95,7 +95,7 @@ jobs:
       - name: Verify serial installer preflight
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: composer test -- tests/Feature/Console/TreasuryInstallerLivePreflightTest.php --group=installer-preflight-serial --compact --log-junit reports/php-serial.xml
-      - name: Verify settled-debit escrow pilot on PostgreSQL
+      - name: Verify escrow cap and instant issuance on PostgreSQL
         env:
           XCHANGE_PGSQL_TEST_DATABASE: xchange_boundary_test_escrow_cap
           XCHANGE_PGSQL_TEST_PORT: ${{ job.services.postgres.ports[5432] }}
@@ -104,7 +104,7 @@ jobs:
           XCHANGE_RESET_ISOLATED_TEST_DATABASE: '1'
           XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED: 'false'
           XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED: 'false'
-        run: composer test -- tests/Feature/Reserve/DurableReserveTransferTest.php --filter="settled debit pilot" --fail-on-skipped --compact --log-junit reports/php-postgresql-escrow.xml
+        run: composer test -- tests/Feature/Reserve/DurableReserveTransferTest.php --filter="settled debit pilot|instant activation|instant rejection" --fail-on-skipped --compact --log-junit reports/php-postgresql-escrow.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

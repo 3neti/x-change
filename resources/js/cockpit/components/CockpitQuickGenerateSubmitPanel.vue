@@ -1120,7 +1120,8 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
-const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader);
+const preparingReserveCode = ref<string | null>(null);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader, handleReservePreparing);
 const reserveLastCheckedAt = computed(() =>
   reserveProgress.issuance.value?.last_checked_at ?? reserveProgress.issuance.value?.escrow_check?.last_checked_at,
 );
@@ -5837,13 +5838,21 @@ function setIssuedVoucherResult(voucher: ReserveIssuedVoucher): void {
   };
 }
 
+function handleReservePreparing(voucher: ReserveIssuedVoucher): void {
+  preparingReserveCode.value = voucher.code;
+  setIssuedVoucherResult(voucher);
+  lastMessage.value = "Pay Code created. Preparing funds.";
+  issuedPayCodeDialogOpen.value = true;
+}
+
 function handleReserveIssued(voucher: ReserveIssuedVoucher): void {
+  const alreadyPresented = preparingReserveCode.value === voucher.code;
   setIssuedVoucherResult(voucher);
   lastStatus.value = "issued";
   lastMessage.value = "Escrow verified and Pay Code issued.";
   liveFundingPreflight.value = null;
   void refreshLiveFundingPreflight();
-  issuedPayCodeDialogOpen.value = true;
+  if (!alreadyPresented) issuedPayCodeDialogOpen.value = true;
 }
 
 function handleOnDemandIssued(
@@ -7540,8 +7549,13 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
             <button type="button" class="mt-2 underline" @click="reserveProgress.issuance.value ? reserveProgress.refresh() : reserveProgress.restore()">Check again</button>
           </template>
           <template v-else-if="reserveProgress.issuance.value?.status === 'processing'">
-            <p v-if="!reserveProgress.issuance.value.submitted_at">Your Pay Code is being prepared.</p>
-            <p>Please do not submit it again. The stamp opens automatically once your Pay Code is issued.</p>
+            <p v-if="reserveProgress.issuance.value.pay_code">
+              Pay Code {{ reserveProgress.issuance.value.pay_code }} will be ready to redeem once escrow is verified.
+            </p>
+            <template v-else>
+              <p v-if="!reserveProgress.issuance.value.submitted_at">Your Pay Code is being prepared.</p>
+              <p>Please do not submit it again. The stamp opens automatically once your Pay Code is issued.</p>
+            </template>
             <template v-if="reserveProgress.issuance.value.check_url">
               <p v-if="reserveProgress.issuance.value.escrow_check?.outcome === 'deferred'">
                 The bank check was deferred. We’ll check again automatically.
@@ -8489,6 +8503,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
 
     <CockpitIssuedPayCodeDialog
       :open="issuedPayCodeDialogOpen"
+      :funding-status="preparingReserveCode === resultCode && reserveProgress.issuance.value?.status !== 'issued' ? reserveProgress.issuance.value?.status : undefined"
       :code="resultCode"
       :amount="resultAmount"
       :currency="resultCurrency"

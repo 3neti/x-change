@@ -27,6 +27,7 @@ import CockpitPayCodeShareCard from './CockpitPayCodeShareCard.vue';
 const props = withDefaults(
     defineProps<{
         open: boolean;
+        fundingStatus?: 'processing' | 'needs_review' | 'failed' | 'issued';
         code?: string | null;
         amount: string | number;
         currency: string;
@@ -437,15 +438,18 @@ function handleEscape(): void {
                             <p
                                 class="text-xs font-bold uppercase tracking-[0.16em]"
                             >
-                                Issued Successfully
+                                {{ fundingStatus ? "Pay Code issued" : "Issued Successfully" }}
                             </p>
                         </div>
                         <h2
                             id="issued-pay-code-dialog-title"
                             class="mt-1 text-xl font-bold tracking-tight text-slate-950 dark:text-white"
                         >
-                            Pay Code {{ normalizedCode }} Is Ready
+                            Pay Code {{ normalizedCode }}<template v-if="!fundingStatus"> Is Ready</template>
                         </h2>
+                        <p v-if="fundingStatus" role="status" class="mt-2 text-sm">
+                            {{ fundingStatus === 'failed' ? 'Funding failed' : fundingStatus === 'needs_review' ? 'Funding needs review' : 'Preparing funds' }}
+                        </p>
                         <p
                             id="issued-pay-code-dialog-description"
                             class="mt-1 text-sm text-slate-500 dark:text-slate-400"

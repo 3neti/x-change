@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services\Reserve;
 
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\XChange\Jobs\Reserve\AdvanceReserveIssuanceJob;
 use LBHurtado\XChange\Models\PayCodeIssuanceFundingOrder;
 use LBHurtado\XChange\Models\ReserveTransfer;
+use LBHurtado\XChange\Services\PayCodeIssuanceService;
 use RuntimeException;
 
 final readonly class DedicatedIssuanceEscrow implements IssuanceEscrowStrategy
@@ -44,6 +46,15 @@ final readonly class DedicatedIssuanceEscrow implements IssuanceEscrowStrategy
                 $issuer, $accountLinkId, (int) round((float) $amount * 100),
                 (string) data_get($instructions, 'cash.currency', 'PHP'), $key, $instructions,
             );
+            if ($order === null && $reserve->voucher_id === null && $issuer instanceof Authenticatable
+                && config('x-change.reserve_transfer.instant_cockpit_issuance_enabled', false)
+                && app(ImmediateReserveSubmission::class)->allows($reserve)
+                && in_array(data_get($instructions, 'voucher_type'), [null, 'redeemable'], true)) {
+                $voucher = app(PayCodeIssuanceService::class)->prepareLockedReserveVoucher(
+                    $issuer, $reserve->issuance_snapshot_ciphertext['instructions'], $reserve->reference,
+                );
+                $reserve->forceFill(['voucher_id' => $voucher->getKey()])->save();
+            }
             if ($order !== null) {
                 if ($reserve->source_treasury_connection !== $order->connection_reference
                     || $reserve->amount_minor + $reserve->fee_minor !== $order->required_amount_minor

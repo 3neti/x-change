@@ -53,6 +53,10 @@ class ClaimPageController extends Controller
             );
         }
 
+        if ($voucher->isLocked() && filled(data_get($voucher->metadata, 'treasury.pending_escrow_reference'))) {
+            return $responses->error(message: $validator->handle($voucher), code: $code);
+        }
+
         if (data_get($voucher->metadata, 'instructions.execution.schema') === 'voucher.execution.v2'
             && data_get($voucher->metadata, 'instructions.execution.settlement.driver') === 'philhealth-bst'
             && is_array(data_get($voucher->metadata, 'instructions.execution.events.review'))
