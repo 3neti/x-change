@@ -201,6 +201,7 @@ return [
         'live_submission_enabled' => (bool) env('XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED', false),
         'returns_enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED', false),
         'settled_debit_cap_minor' => (int) env('XCHANGE_RESERVE_SETTLED_DEBIT_CAP_MINOR', 0),
+        'paired_ledger_verification_enabled' => (bool) env('XCHANGE_RESERVE_PAIRED_LEDGER_VERIFICATION_ENABLED', false),
         'immediate_submission' => [
             'enabled' => (bool) env('XCHANGE_RESERVE_IMMEDIATE_SUBMISSION_ENABLED', false),
             'owner_id' => (string) env('XCHANGE_RESERVE_IMMEDIATE_SUBMISSION_OWNER_ID', ''),

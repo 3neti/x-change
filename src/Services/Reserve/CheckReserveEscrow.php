@@ -39,6 +39,15 @@ final readonly class CheckReserveEscrow
                 return $current;
             }
 
+            $paired = $this->pilot->allowsPairedLedgerVerification($current);
+            $binding = 'emi.account-transfer.paired-escrow.netbank';
+            $checker = $paired && app()->bound($binding) ? app($binding) : null;
+            if ($paired && (! $checker instanceof AccountTransferProvider || $checker->providerCode() !== $current->provider)) {
+                $this->record($current, $operator, $queueDelayMs, 'awaiting_evidence', evidenceOutcome: 'paired_verifier_unavailable');
+
+                return $current;
+            }
+
             // NetBank may read transaction details and both ledgers in a check.
             $allocation = $this->budget->acquire($current->provider, units: $current->provider === 'netbank' ? 3 : 1);
             if (! $allocation['allowed']) {
@@ -49,8 +58,8 @@ final readonly class CheckReserveEscrow
 
             $started = hrtime(true);
             try {
-                [$checked, $evidenceOutcome] = $this->transfers->checkWithEvidenceOutcome($current, $provider);
-                if (in_array($evidenceOutcome, ['credit_missing', 'credit_lookup_failed'], true) && $checked->status === 'pending') {
+                [$checked, $evidenceOutcome] = $this->transfers->checkWithEvidenceOutcome($current, $checker ?? $provider);
+                if (! $paired && in_array($evidenceOutcome, ['credit_missing', 'credit_lookup_failed'], true) && $checked->status === 'pending') {
                     $checked = $this->settledDebit->tryPost($checked, $provider);
                     if ($checked->status === 'treasury_posted') {
                         $evidenceOutcome = 'settled_debit_and_shared_liquidity';
@@ -62,11 +71,12 @@ final readonly class CheckReserveEscrow
                 throw $exception;
             }
 
+            $waitingForCredit = in_array($evidenceOutcome, ['credit_missing', 'credit_pending'], true);
             $creditMisses = (int) ($last['credit_missing_checks'] ?? 0);
-            if ($checked->status === 'pending' && $evidenceOutcome === 'credit_missing') {
+            if ($checked->status === 'pending' && $waitingForCredit) {
                 $creditMisses++;
             }
-            $retryAfter = $evidenceOutcome === 'credit_missing'
+            $retryAfter = $waitingForCredit
                 ? match ($creditMisses) {
                     1 => 10,
                     2 => 20,
@@ -74,7 +84,7 @@ final readonly class CheckReserveEscrow
                     default => 60,
                 }
             : 10;
-            if ($evidenceOutcome === 'credit_missing' && $retryAfter > 15 && $this->pilot->allowsFastEscrowRetry($current)) {
+            if ($waitingForCredit && $retryAfter > 15 && $this->pilot->allowsFastEscrowRetry($current)) {
                 $retryAfter = 15;
             }
             $this->record($current, $operator, $queueDelayMs, match ($checked->status) {
@@ -84,7 +94,12 @@ final readonly class CheckReserveEscrow
                 default => 'awaiting_evidence',
             }, $this->elapsed($started), retryAfter: $retryAfter, evidenceOutcome: $evidenceOutcome, creditMisses: $creditMisses);
 
-            $this->checkDebitForCollect($checked, $provider);
+            if ($paired && $checked->status === 'pending'
+                && in_array($evidenceOutcome, ['credit_missing', 'credit_pending', 'credit_lookup_failed', 'credit_conflicting'], true)) {
+                Cache::put($this->collectDebitKey($checked), true, now()->addDay());
+            } else {
+                $this->checkDebitForCollect($checked, $provider);
+            }
 
             return $checked;
         }) ?: $transfer->fresh();

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Bavix\Wallet\Exceptions\BalanceIsEmpty;
 use Bavix\Wallet\Exceptions\InsufficientFunds;
+use Bavix\Wallet\Models\Transaction;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Services\BookkeeperServiceInterface;
 use Illuminate\Database\QueryException;
@@ -39,9 +40,7 @@ use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionProvisioningContract;
 use LBHurtado\Wallet\Treasury\Contracts\TreasuryPositionReadModelContract;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryInventoryRecognitionData;
-use LBHurtado\Wallet\Treasury\Data\TreasuryPositionAllocationData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionDefinitionData;
-use LBHurtado\Wallet\Treasury\Data\TreasuryPositionRecognitionData;
 use LBHurtado\Wallet\Treasury\Data\TreasuryPositionReservationData;
 use LBHurtado\Wallet\Treasury\Enums\TreasuryPositionPurpose;
 use LBHurtado\Wallet\Treasury\Exceptions\TreasuryInvariantViolation;
@@ -84,6 +83,7 @@ use LBHurtado\XChange\Services\Reserve\AdvanceReserveBackedIssuance;
 use LBHurtado\XChange\Services\Reserve\AllocateSandboxEscrow;
 use LBHurtado\XChange\Services\Reserve\BuildReserveReturnRequest;
 use LBHurtado\XChange\Services\Reserve\BuildReserveTransferRequest;
+use LBHurtado\XChange\Services\Reserve\CheckReserveEscrow;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualOutboundReserve;
 use LBHurtado\XChange\Services\Reserve\ConfirmManualReserveReturn;
 use LBHurtado\XChange\Services\Reserve\DurableReserveTransfer;
@@ -98,6 +98,7 @@ use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\SettledDebitEscrowPilot;
 use LBHurtado\XChange\Services\Treasury\ApplyProductionTreasuryCutover;
+use LBHurtado\XChange\Services\Treasury\CloseHeldReturnForCutover;
 use LBHurtado\XChange\Services\Treasury\TreasuryAccountBalanceReadModel;
 use LBHurtado\XChange\Services\Treasury\TreasuryConfigurationValidator;
 use LBHurtado\XChange\Services\Treasury\TreasuryFreshStartApply;
@@ -106,6 +107,7 @@ use LBHurtado\XChange\Services\Treasury\TreasuryPreflightService;
 use LBHurtado\XChange\Services\Treasury\TreasuryProviderConnectionCatalog;
 use LBHurtado\XChange\Services\Treasury\TreasuryProvisioningService;
 use LBHurtado\XChange\Services\VoucherLifecycleService;
+use LBHurtado\XChange\Tests\Support\ProductionCutoverObligations;
 use LBHurtado\XChange\Tests\Support\TreasuryFreshStartFixturePostings;
 use LBHurtado\XJournal\Models\ExecutionJournalEntry;
 use LBHurtado\XJournal\Services\ExecutionJournalRecorder;
@@ -1986,11 +1988,18 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
     expect(app()->environment('testing'))->toBeTrue()
         ->and(DB::connection()->getDatabaseName())->toBe(':memory:');
 
+    $splitStatus = str_starts_with($scenario, '5BAQ ');
+    $amountMinor = $splitStatus ? 10000 : 15000;
+    if ($splitStatus) {
+        app()->singleton('emi.account-transfer.paired-escrow.netbank', fn () => new NetbankAccountTransferProvider(
+            app(NetbankFundingApiClient::class), usePairedEscrowLedgers: true,
+        ));
+    }
     Http::preventStrayRequests();
     Queue::fake();
     $source = '113-001-00006-8';
     $escrow = '113-001-00001-9';
-    [$owner, $assignment] = setupReserveHoldFixture(15000, $source, $escrow);
+    [$owner, $assignment] = setupReserveHoldFixture($amountMinor, $source, $escrow);
     FundingDestinationPreference::query()->create([
         'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
         'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
@@ -2000,6 +2009,7 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         'x-change.reserve_transfer.enabled' => true,
         'x-change.reserve_transfer.live_submission_enabled' => false,
         'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.paired_ledger_verification_enabled' => $splitStatus,
         'x-change.reserve_transfer.provider_class' => NetbankAccountTransferProvider::class,
         'x-change.reserve_transfer.manual_return_account_links' => [(string) $assignment->provider_account_link_id],
         'x-change.reserve_transfer.immediate_submission' => [
@@ -2027,35 +2037,39 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
     ));
     $inventory->recognize(new TreasuryInventoryRecognitionData(
         'fixture-funds-0068', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca',
-        15000, 'PHP', 'requested', 'fixture-funds-0068', externalReference: 'fixture-deposit-0068',
+        $amountMinor, 'PHP', 'requested', 'fixture-funds-0068', externalReference: 'fixture-deposit-0068',
     ));
 
     $url = route('x-change.cockpit.quick-generate.store');
-    $payload = validPayCodePayload(150);
+    $payload = validPayCodePayload(intdiv($amountMinor, 100));
     $response = $this->withHeader('Idempotency-Key', 'sandbox-0068-0019')->postJson($url, $payload)->assertAccepted();
     $this->withHeader('Idempotency-Key', 'sandbox-0068-0019')->postJson($url, $payload)
         ->assertAccepted()->assertJsonPath('reference', $response->json('reference'));
     $transfer = ReserveTransfer::query()->sole();
     Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
 
-    $transaction = '90000680019';
+    $transaction = $splitStatus ? '534778168' : '90000680019';
     $detail = [
         'transaction_id' => $transaction, 'status' => 'Settled', 'reference_id' => $transfer->reference,
         'source_account' => ['account_number' => $source], 'customer_id' => '1234',
         'destination_account' => ['account_number' => $escrow], 'settlement_rail' => 'DIRECT',
-        'amount' => ['cur' => 'PHP', 'num' => '15000'],
-        'fees' => [['amount' => ['cur' => 'PHP', 'num' => '15000']]],
+        'amount' => ['cur' => 'PHP', 'num' => (string) $amountMinor],
+        'fees' => [['amount' => ['cur' => 'PHP', 'num' => (string) $amountMinor]]],
     ];
     $recovered = false;
     Http::fake([
         'https://netbank-escrow.test/token' => Http::response(['access_token' => 'fixture-access-token']),
         'https://netbank-escrow.test/v1/transactions' => Http::response(['status' => 'Pending', 'transaction_id' => $transaction]),
-        'https://netbank-escrow.test/v1/transactions/'.$transaction => fn () => Http::response($detail),
+        'https://netbank-escrow.test/v1/transactions/'.$transaction => fn () => Http::response($splitStatus ? [...$detail, 'type' => 'Credit', 'status' => 'Pending'] : $detail),
         'https://netbank-escrow.test/v1/accounts/'.$source.'/transactions?*' => Http::response(['result' => [[...$detail, 'type' => 'Debit']]]),
         'https://netbank-escrow.test/v1/accounts/'.$escrow.'/transactions?*' => function () use ($scenario, &$recovered, $detail) {
             $credit = [...$detail, 'type' => 'Credit'];
 
             return match (true) {
+                in_array($scenario, ['5BAQ pending credit', '5BAQ other owner'], true) && ! $recovered => Http::response(['result' => [[...$credit, 'status' => 'Pending']]]),
+                $scenario === '5BAQ Collect fallback' => Http::response(['result' => [$detail]]),
+                $scenario === '5BAQ wrong route' => Http::response(['result' => [[...$credit, 'destination_account' => ['account_number' => '113-001-00007-3']]]]),
+                $scenario === '5BAQ duplicate credit' => Http::response(['result' => [$credit, $credit]]),
                 $scenario === 'outage' && ! $recovered => Http::response([], 503),
                 $scenario === 'debit only' || ($scenario === 'delayed credit' && ! $recovered) => Http::response(['result' => []]),
                 $scenario === 'conflicting credit' => Http::response(['result' => [[...$credit, 'amount' => ['cur' => 'PHP', 'num' => '14999']]]]),
@@ -2069,19 +2083,50 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
     $advance = app(AdvanceReserveBackedIssuance::class);
     $job->handle($advance);
     expect($transfer->refresh()->status)->toBe('pending')->and($transfer->voucher_id)->toBeNull();
+    if ($scenario === '5BAQ other owner') {
+        config()->set('x-change.reserve_transfer.immediate_submission.owner_id', '999999');
+    }
     $job->handle($advance);
     if ($scenario !== 'exact settlement') {
         expect($transfer->refresh()->status)->toBe('pending')
             ->and($transfer->treasury_posted_at)->toBeNull()->and($transfer->voucher_id)->toBeNull();
+    }
+    if ($scenario === '5BAQ pending credit') {
+        $escrowCheck = app(CheckReserveEscrow::class);
+        expect($escrowCheck->latest($transfer)['evidence_outcome'])->toBe('credit_pending')
+            ->and($escrowCheck->debitVerifiedForCollect($transfer))->toBeTrue();
+
+        $lock = Cache::lock('x-change:reserve-escrow-check:'.$transfer->id.':lock', 30);
+        expect($lock->get())->toBeTrue();
+        try {
+            $this->travel(15)->seconds();
+            $job->handle($advance);
+            expect($transfer->refresh()->status)->toBe('pending');
+        } finally {
+            $lock->release();
+        }
+    }
+    if ($scenario === '5BAQ Collect fallback') {
+        $operator = actingAsTestUser(0);
+        foreach ([TreasuryOperatorCapability::ViewReconciliation, TreasuryOperatorCapability::ConfirmOutboundEscrow] as $capability) {
+            TreasuryOperatorAuthorization::query()->create([
+                'operator_type' => $operator->getMorphClass(), 'operator_id' => $operator->getKey(),
+                'capability' => $capability->value, 'authorization_reference' => 'fixture-5baq:'.$capability->value,
+                'valid_from' => now()->subMinute(),
+            ]);
+        }
+        $this->postJson(route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]), [
+            'transaction_id' => $transaction, 'amount' => '100.00', 'destination' => $escrow, 'collect_confirmed' => true,
+        ])->assertRedirect();
     }
     $recovered = true;
     $this->travel(61)->seconds();
     $job->handle($advance);
     $job->handle($advance);
 
-    $issued = in_array($scenario, ['exact settlement', 'delayed credit', 'outage'], true);
+    $issued = in_array($scenario, ['exact settlement', 'delayed credit', 'outage', '5BAQ pending credit', '5BAQ Collect fallback'], true);
     expect($transfer->refresh()->status)->toBe($issued ? 'issued' : 'pending')
-        ->and($transfer->collect_confirmation)->toBeNull()
+        ->and($transfer->collect_confirmation['state'] ?? null)->toBe($scenario === '5BAQ Collect fallback' ? 'verified' : null)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe((int) $issued)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe((int) $issued);
     if ($issued) {
@@ -2093,7 +2138,7 @@ it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario
         ->and($submissions->first()[0]['destination_account']['account_number'])->toBe($escrow)
         ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
         ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
-})->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage']);
+})->with(['exact settlement', 'delayed credit', 'debit only', 'conflicting credit', 'duplicate credit', 'outage', '5BAQ pending credit', '5BAQ wrong route', '5BAQ duplicate credit', '5BAQ other owner', '5BAQ Collect fallback']);
 
 it('proxies only a check for the commissioned owner and current sandbox allocation', function (): void {
     Http::preventStrayRequests();
@@ -2884,7 +2929,7 @@ it('applies the 27-obligation production cutover in one transaction with rollbac
     $royalty = $systemPositions['royalty_payable'];
     $royaltyLedger = Wallet::query()->findOrFail($royalty->internal_ledger_id);
     $royaltyLedger->deposit(56120);
-    $fixture = app(\LBHurtado\XChange\Tests\Support\ProductionCutoverObligations::class);
+    $fixture = app(ProductionCutoverObligations::class);
     $fixture->seed($systemPositions['account_funding_reserve'], 428370);
     $sharedRevenue = $systemPositions['product_revenue'];
     $fixture->seed($sharedRevenue, 156270);
@@ -2992,7 +3037,7 @@ it('applies the 27-obligation production cutover in one transaction with rollbac
         'treasury_inventories', 'treasury_inventory_operations', 'treasury_positions', 'treasury_position_operations',
         'treasury_allocations', 'treasury_allocation_operations', 'vouchers', 'x_change_reserve_transfers',
         'x_change_stored_value_holder_bindings', 'disbursement_reconciliations', 'x_change_pay_code_issuance_funding_orders',
-        'x_change_revenue_sweep_requests', (new Wallet)->getTable(), (new \Bavix\Wallet\Models\Transaction)->getTable(),
+        'x_change_revenue_sweep_requests', (new Wallet)->getTable(), (new Transaction)->getTable(),
         (new ExecutionJournalEntry)->getTable(),
     ];
     $snapshot = fn (): array => collect($tables)->mapWithKeys(
@@ -3058,7 +3103,7 @@ it('closes an exact unsubmitted held return without a provider call and restores
         'hold' => $return->hold_operation_reference,
         'evidence' => 'fixture-approved-closure',
     ];
-    $close = fn (array $row) => app(\LBHurtado\XChange\Services\Treasury\CloseHeldReturnForCutover::class)->run(
+    $close = fn (array $row) => app(CloseHeldReturnForCutover::class)->run(
         $row, 'netbank-reserve', 'netbank-primary', $recipient->positionReference, str_repeat('c', 64),
     );
     expect(fn () => DB::transaction(fn () => $close([...$approved, 'amount_minor' => 1699])))

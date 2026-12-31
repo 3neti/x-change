@@ -32,6 +32,14 @@ final class ImmediateReserveSubmission
             && $this->matchesPilot($transfer);
     }
 
+    public function allowsPairedLedgerVerification(ReserveTransfer $transfer): bool
+    {
+        return config('x-change.reserve_transfer.paired_ledger_verification_enabled', false)
+            && $transfer->status === 'pending'
+            && $transfer->sandbox_allocation === null
+            && $this->matchesPilot($transfer);
+    }
+
     private function matchesPilot(ReserveTransfer $transfer): bool
     {
         $pilot = config('x-change.reserve_transfer.immediate_submission', []);
