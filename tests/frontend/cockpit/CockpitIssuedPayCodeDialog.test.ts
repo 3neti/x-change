@@ -835,6 +835,57 @@ describe('issued Pay Code dialog', () => {
         ).toBe('₱230.60');
     });
 
+    it('opens the dedicated stamp on submit and changes its funding status after escrow', async () => {
+        vi.useFakeTimers();
+        const issueUrl = '/x/cockpit/quick-generate';
+        const statusUrl = '/reserve/instant';
+        const voucher = {
+            code: 'DEDICATED-50', amount: 50, currency: 'PHP',
+            claim_url: 'https://example.test/x/claim/DEDICATED-50',
+            share_card_url: 'https://example.test/x/claim/DEDICATED-50/share-card.png',
+        };
+        const pending = {
+            schema: 'x-change.cockpit.reserve-issuance.v1', reference: 'instant',
+            status: 'processing', amount_minor: 5000, currency: 'PHP',
+            status_url: statusUrl, detail_url: null, pay_code: voucher.code, voucher,
+        };
+        const fetchMock = vi.fn(async (url: string) => ({
+            ok: true,
+            json: async () => url === issueUrl ? pending : { ...pending, status: 'issued' },
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        vi.stubGlobal('crypto', { randomUUID: () => 'dedicated-issuance-fixture' });
+        const wrapper = mount(CockpitQuickGenerateSubmitPanel, {
+            props: {
+                templates: cockpitQuickGenerateTemplates,
+                mutationContract: {
+                    runtime_enabled: true, route: 'x-change.cockpit.quick-generate.store',
+                    route_url: issueUrl, allowed_methods: ['POST'],
+                },
+            },
+            global: { stubs: { Teleport: true } },
+        });
+        try {
+            await wrapper.get('[data-testid="cockpit-quick-generate-submit-panel"]').trigger('submit');
+            await flushPromises();
+            const dialog = wrapper.get('[data-testid="cockpit-issued-pay-code-dialog"]');
+            expect(dialog.text()).toContain('Pay Code DEDICATED-50');
+            expect(dialog.text()).toContain('Preparing funds');
+            expect(dialog.text()).not.toContain('Is Ready');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+
+            await vi.advanceTimersByTimeAsync(5000);
+            await flushPromises();
+            expect(fetchMock.mock.calls.map(([url]) => url).filter(url => url === issueUrl || url === statusUrl)).toEqual([issueUrl, statusUrl]);
+            const activeDialog = wrapper.get('[data-testid="cockpit-issued-pay-code-dialog"]');
+            expect(activeDialog.text()).toContain('Pay Code DEDICATED-50 Is Ready');
+            expect(activeDialog.text()).not.toContain('Preparing funds');
+        } finally {
+            wrapper.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it('opens automatically with the canonical result after issuance', async () => {
         const fetchMock = vi.fn().mockResolvedValue({
             ok: true,

@@ -19,6 +19,10 @@ final class ValidateCompiledClaimVoucher
             return 'Invalid Pay Code.';
         }
 
+        if ($voucher->isLocked() && filled(data_get($voucher->metadata, 'treasury.pending_escrow_reference'))) {
+            return 'Funds are being prepared. Return to this Pay Code to claim it once it is ready.';
+        }
+
         if (data_get($voucher->metadata, 'instructions.metadata.custom.collection_payment.settlement') === true
             && ! filled(data_get($voucher->metadata, 'instructions.cash.validation.mobile'))) {
             return 'The payment is recorded. The claim link is pending the payer’s wallet mobile.';

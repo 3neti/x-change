@@ -260,6 +260,10 @@ class VoucherLifecycleService implements VoucherLifecycleServiceContract
         Voucher $voucher,
         string $terminalReason,
     ): void {
+        if (filled(data_get($voucher->metadata, 'treasury.pending_escrow_reference')) && $voucher->isLocked()) {
+            throw new RuntimeException('This Pay Code is waiting for escrow and cannot be closed from this screen.');
+        }
+
         $existingRelease = data_get($voucher->metadata, 'treasury.terminal_release');
 
         if (is_array($existingRelease)) {

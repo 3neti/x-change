@@ -7,6 +7,8 @@ use Bavix\Wallet\Exceptions\InsufficientFunds;
 use Bavix\Wallet\Models\Transaction;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Services\BookkeeperServiceInterface;
+use FrittenKeeZ\Vouchers\Exceptions\VoucherUnstartedException;
+use FrittenKeeZ\Vouchers\Facades\Vouchers;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -49,6 +51,7 @@ use LBHurtado\Wallet\Treasury\Models\TreasuryInventoryOperation;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPosition;
 use LBHurtado\Wallet\Treasury\Models\TreasuryPositionOperation;
 use LBHurtado\XChange\Actions\Banking\AssignNetbankAccount;
+use LBHurtado\XChange\Actions\Claim\ValidateCompiledClaimVoucher;
 use LBHurtado\XChange\Actions\Funding\SettleVerifiedFundingIntent;
 use LBHurtado\XChange\Actions\PartnerApi\CreatePartnerApiClient;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
@@ -1572,12 +1575,19 @@ it('rechecks the immediate submission pilot in the worker and leaves an uncertai
 
 it('hands a dedicated quick-generate issuance to the reserve flow and immediately queues only the commissioned route', function (string $scenario): void {
     Queue::fake();
-    [$owner, $assignment] = setupReserveHoldFixture();
+    $instant = str_starts_with($scenario, 'instant ');
+    $source = $instant ? '113-001-00006-8' : '111-111-11111-1';
+    $destination = $instant ? '113-001-00001-9' : '222-222-22222-2';
+    [$owner, $assignment] = setupReserveHoldFixture(source: $source, destination: $destination);
     FundingDestinationPreference::query()->create([
         'owner_type' => $owner->getMorphClass(), 'owner_id' => $owner->id, 'provider_code' => 'netbank',
         'mode' => 'dedicated', 'provider_account_link_id' => $assignment->provider_account_link_id,
     ]);
+    if ($instant) {
+        config()->set('x-change.commercial.billing.mode', 'informational');
+    }
     config()->set('x-change.reserve_transfer.enabled', true);
+    config()->set('x-change.reserve_transfer.instant_cockpit_issuance_enabled', $instant);
     config()->set('payment-gateway.netbank.funding.corporate_account_name', 'Platform Reserve');
     config()->set('x-change.reserve_transfer.destination_bank_code', 'NETBANK');
     config()->set('x-change.issuance_funding.on_demand.enabled', false);
@@ -1593,8 +1603,8 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
             'enabled' => $scenario !== 'disabled',
             'owner_id' => (string) ($scenario === 'different owner' ? $owner->id + 1 : $owner->id),
             'account_link_id' => (string) ($scenario === 'different link' ? $assignment->provider_account_link_id + 1 : $assignment->provider_account_link_id),
-            'source_account' => $scenario === 'different source' ? '333-333-33333-3' : '111111111111',
-            'destination_account' => $scenario === 'different destination' ? '333-333-33333-3' : '222-222-22222-2',
+            'source_account' => $scenario === 'different source' ? '333-333-33333-3' : $source,
+            'destination_account' => $scenario === 'different destination' ? '333-333-33333-3' : $destination,
         ],
     ]);
     $payload = validPayCodePayload(10);
@@ -1605,13 +1615,58 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
         ->assertStatus(202)->assertJsonPath('reference', $response->json('reference'));
     $transfer = ReserveTransfer::query()->sole();
     expect($transfer->status)->toBe('held');
-    if ($scenario === 'enabled') {
+    if ($scenario === 'enabled' || $instant) {
         Queue::assertPushedOn('x-change-issuance', AdvanceReserveIssuanceJob::class, fn ($job) => $job->transferId === $transfer->id);
         Queue::assertPushed(AdvanceReserveIssuanceJob::class, 1);
     } else {
         Queue::assertNotPushed(AdvanceReserveIssuanceJob::class);
     }
-})->with(['enabled', 'disabled', 'different owner', 'different link', 'different source', 'different destination']);
+    if (! $instant) {
+        return;
+    }
+
+    $code = $response->json('voucher.code');
+    expect($code)->toBeString()->not->toBeEmpty();
+    $voucher = Voucher::query()->findOrFail($transfer->voucher_id);
+    expect($voucher->code)->toBe($code)->and($voucher->canRedeem())->toBeFalse()
+        ->and($voucher->processed)->toBeFalse()->and($voucher->starts_at->isFuture())->toBeTrue();
+    expect(fn () => Vouchers::redeem($code, $owner))
+        ->toThrow(VoucherUnstartedException::class);
+    expect(app(ValidateCompiledClaimVoucher::class)->handle($voucher))
+        ->toContain('Funds are being prepared');
+
+    $inventory = app(TreasuryInventoryOperationContract::class);
+    $inventory->registerInventory(new TreasuryInventoryData(
+        'inventory:netbank:vca-cash', 'cash_at_bank', 'PHP', 0, 'requested', 'instant-source-inventory', 'resource:netbank:corporate-vca',
+    ));
+    $inventory->recognize(new TreasuryInventoryRecognitionData(
+        'instant-source-recognition', 'inventory:netbank:vca-cash', 'resource:netbank:corporate-vca', 1000,
+        'PHP', 'requested', 'instant-source-recognition-key', externalReference: 'instant-deposit',
+    ));
+    $this->freezeTime();
+    $evidence = new AccountTransferEvidenceData($transfer->reference, $source, $destination, '1234', 1000, 'PHP', 'DIRECT', 0);
+    $provider = Mockery::mock(AccountTransferProvider::class);
+    $provider->shouldReceive('providerCode')->andReturn('netbank');
+    $provider->shouldReceive('submit')->once()->andReturn(new AccountTransferResultData(AccountTransferStatus::Pending, '534878549'));
+    $provider->shouldReceive('checkStatus')->twice()->with('534878549')->andReturn(
+        new NetbankAccountTransferCheckResult(AccountTransferStatus::Uncertain, '534878549', null, 'credit_missing'),
+        new AccountTransferResultData($scenario === 'instant rejection' ? AccountTransferStatus::Rejected : AccountTransferStatus::Settled, '534878549', $evidence),
+    );
+    $advance = app(AdvanceReserveBackedIssuance::class);
+    expect($advance->advance($transfer, $owner, $provider)->status)->toBe('pending');
+    expect($advance->advance($transfer, $owner, $provider)->status)->toBe('pending');
+    expect($voucher->refresh()->canRedeem())->toBeFalse();
+    $this->travel(1)->minute();
+    $result = $advance->advance($transfer, $owner, $provider);
+    expect($voucher->refresh()->code)->toBe($code)->and($result->voucher_id)->toBe($voucher->id);
+    if ($scenario === 'instant rejection') {
+        expect($result->status)->toBe('released')->and($voucher->isCancelled())->toBeTrue();
+    } else {
+        expect($result->status)->toBe('issued')->and($voucher->canRedeem())->toBeTrue();
+        expect($advance->advance($result, $owner, $provider)->voucher_id)->toBe($voucher->id);
+    }
+    expect(Voucher::query()->count())->toBe(1);
+})->with(['enabled', 'disabled', 'different owner', 'different link', 'different source', 'different destination', 'instant activation', 'instant rejection']);
 
 it('does not bypass reserve-backed issuance for a dedicated account batch', function (): void {
     [$owner, $assignment] = setupReserveHoldFixture(2000);

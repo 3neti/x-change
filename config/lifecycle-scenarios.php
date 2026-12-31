@@ -697,6 +697,21 @@ return [
             ],
         ],
 
+        'instant_pay_code_issuance' => [
+            'label' => 'Instant Pay Code Issuance',
+            'description' => 'Proves immediate Pay Code presentation and delayed dedicated activation with synthetic Treasury and provider evidence.',
+            'category' => 'treasury',
+            'tags' => ['treasury', 'fixture', 'no-provider-call'],
+            'mode' => 'instant_pay_code_issuance',
+            'treasury' => [
+                'base_scenario' => 'basic_cash',
+                'provider' => 'netbank',
+                'connection' => 'netbank-primary',
+                'funding_amount_minor' => 10_000,
+                'legal_entity_reference' => 'legal-entity:x-change:lifecycle',
+            ],
+        ],
+
         'treasury_basic_cash' => [
             'label' => 'Treasury Basic Cash',
             'description' => 'Funds an Account from verified provider evidence, issues the canonical basic_cash Pay Code, and demonstrates the resulting liability and issuance capacity under one rollback boundary.',

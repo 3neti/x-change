@@ -1120,7 +1120,8 @@ const processing = ref(false);
 const savingCheckoutDraft = ref(false);
 const checkoutDraftToken = ref<string | null>(props.checkoutDraft?.guest_token ?? null);
 const checkoutDraftMessage = ref<string | null>(props.checkoutDraft ? "A saved checkout draft is available in this browser." : null);
-const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader);
+const preparingReserveCode = ref<string | null>(null);
+const reserveProgress = useReserveIssuanceProgress(props.reserveIssuanceIndexUrl, handleReserveIssued, csrfHeader, handleReservePreparing);
 const reserveLastCheckedAt = computed(() =>
   reserveProgress.issuance.value?.last_checked_at ?? reserveProgress.issuance.value?.escrow_check?.last_checked_at,
 );
@@ -5837,13 +5838,21 @@ function setIssuedVoucherResult(voucher: ReserveIssuedVoucher): void {
   };
 }
 
+function handleReservePreparing(voucher: ReserveIssuedVoucher): void {
+  preparingReserveCode.value = voucher.code;
+  setIssuedVoucherResult(voucher);
+  lastMessage.value = "Pay Code created. Preparing funds.";
+  issuedPayCodeDialogOpen.value = true;
+}
+
 function handleReserveIssued(voucher: ReserveIssuedVoucher): void {
+  const alreadyPresented = preparingReserveCode.value === voucher.code;
   setIssuedVoucherResult(voucher);
   lastStatus.value = "issued";
   lastMessage.value = "Escrow verified and Pay Code issued.";
   liveFundingPreflight.value = null;
   void refreshLiveFundingPreflight();
-  issuedPayCodeDialogOpen.value = true;
+  if (!alreadyPresented) issuedPayCodeDialogOpen.value = true;
 }
 
 function handleOnDemandIssued(
@@ -8489,6 +8498,7 @@ watch(stampPreviewProjection, (value) => emit("stampPreview", value), { immediat
 
     <CockpitIssuedPayCodeDialog
       :open="issuedPayCodeDialogOpen"
+      :funding-status="preparingReserveCode === resultCode && reserveProgress.issuance.value?.status !== 'issued' ? reserveProgress.issuance.value?.status : undefined"
       :code="resultCode"
       :amount="resultAmount"
       :currency="resultCurrency"

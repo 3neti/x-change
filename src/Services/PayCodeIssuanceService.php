@@ -4,18 +4,26 @@ declare(strict_types=1);
 
 namespace LBHurtado\XChange\Services;
 
+use Carbon\CarbonInterval;
+use FrittenKeeZ\Vouchers\Facades\Vouchers;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use LBHurtado\SettlementEnvelope\Services\DriverService;
 use LBHurtado\SettlementEnvelope\Services\EnvelopeService;
 use LBHurtado\Voucher\Contracts\GeneratesVouchers;
 use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\Voucher\Data\VoucherMetadataData;
+use LBHurtado\Voucher\Enums\VoucherState;
+use LBHurtado\Voucher\Enums\VoucherType;
+use LBHurtado\Voucher\Events\VouchersGenerated;
+use LBHurtado\Voucher\Models\Voucher;
 use LBHurtado\XChange\Actions\PayCode\EstimatePayCodeCost;
 use LBHurtado\XChange\Contracts\PayCodeIssuanceContract;
 use LBHurtado\XChange\Contracts\RiderSplashArtworkSnapshotterContract;
@@ -42,6 +50,41 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
 
     public function issue(mixed $issuer, array $input): array
     {
+        return $this->complete($issuer, $input);
+    }
+
+    public function prepareLockedReserveVoucher(Authenticatable&Model $issuer, array $input, string $reference): Voucher
+    {
+        [, $instructions] = $this->prepare($issuer, $input);
+        $mask = $instructions->mask ?? config('x-change.generate.mask');
+        if (Validator::make(['mask' => $mask], ['mask' => ['required', 'string', 'min:4', 'regex:/\*/']])->fails()) {
+            $mask = '****';
+        }
+        $builder = Vouchers::withPrefix($instructions->prefix ?? config('x-change.generate.prefix'))
+            ->withMask($mask)
+            ->withOwner($issuer)
+            ->withMetadata([
+                'instructions' => $instructions->toCleanArray(),
+                'treasury' => ['pending_escrow_reference' => $reference],
+            ])
+            // The legacy voucher facade enforces its start date independently of x-change's locked state.
+            ->withStartTimeIn(CarbonInterval::years(100));
+        $voucher = collect(Arr::wrap($builder->create(1)))->sole();
+        if (! $voucher instanceof Voucher || ! filled($voucher->code)) {
+            throw new PayCodeIssuanceFailed('Reserved Pay Code creation did not return a code.');
+        }
+        $voucher->forceFill(['state' => VoucherState::LOCKED, 'voucher_type' => VoucherType::REDEEMABLE])->saveQuietly();
+
+        return $voucher;
+    }
+
+    public function activateLockedReserveVoucher(Authenticatable&Model $issuer, array $input, Voucher $voucher): array
+    {
+        return $this->complete($issuer, $input, $voucher);
+    }
+
+    private function prepare(mixed $issuer, array $input): array
+    {
         if (! $issuer instanceof Authenticatable) {
             throw new PayCodeIssuanceFailed('Pay Code issuance requires a valid authenticatable issuer.');
         }
@@ -67,6 +110,13 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
         }
         $instructions->metadata->custom = $custom;
 
+        return [$input, $instructions];
+    }
+
+    private function complete(mixed $issuer, array $input, ?Voucher $lockedVoucher = null): array
+    {
+        [$input, $instructions] = $this->prepare($issuer, $input);
+
         /** @var Authenticatable|null $previousUser */
         $previousUser = Auth::user();
 
@@ -74,8 +124,19 @@ class PayCodeIssuanceService implements PayCodeIssuanceContract
         try {
             Auth::setUser($issuer);
 
-            return DB::transaction(function () use ($input, $instructions, $issuer, &$createdFiles): array {
-                $generated = app(GeneratesVouchers::class)->handle($instructions);
+            return DB::transaction(function () use ($input, $instructions, $issuer, $lockedVoucher, &$createdFiles): array {
+                if ($lockedVoucher === null) {
+                    $generated = app(GeneratesVouchers::class)->handle($instructions);
+                } else {
+                    $lockedVoucher->forceFill([
+                        'starts_at' => $instructions->starts_at,
+                        'expires_at' => $instructions->expires_at ?? now()->add($instructions->ttl ?? CarbonInterval::hours(12)),
+                        'state' => VoucherState::ACTIVE,
+                    ])->saveQuietly();
+                    $generated = collect([$lockedVoucher]);
+                    VouchersGenerated::dispatch($generated);
+                    $lockedVoucher->refresh();
+                }
                 $issued = $generated->first();
 
                 if (! $issued) {

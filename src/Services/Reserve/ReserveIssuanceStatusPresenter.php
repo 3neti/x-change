@@ -22,9 +22,9 @@ final readonly class ReserveIssuanceStatusPresenter
             'issued' => 'issued',
             default => 'needs_review',
         };
-        $voucher = $includeVoucher && $status === 'issued' && $transfer->voucher_id !== null
+        $voucher = $includeVoucher && $transfer->voucher_id !== null && in_array($status, ['processing', 'issued'], true)
             ? Voucher::query()->find($transfer->voucher_id) : null;
-        $code = $status === 'issued' && $transfer->voucher_id !== null
+        $code = $transfer->voucher_id !== null && in_array($status, ['processing', 'issued'], true)
             ? ($includeVoucher ? $voucher?->code : ($codeLoaded ? $knownCode : Voucher::query()->whereKey($transfer->voucher_id)->value('code'))) : null;
         if ($status === 'issued' && ! is_string($code)) {
             $status = 'needs_review';
@@ -45,12 +45,12 @@ final readonly class ReserveIssuanceStatusPresenter
             ...($includeVoucher ? ['escrow_check' => $check] : []),
             'reference' => $transfer->reference, 'status' => $status,
             'amount_minor' => $transfer->amount_minor, 'currency' => $transfer->currency,
-            'pay_code' => $status === 'issued' ? $code : null,
+            'pay_code' => $code,
             'status_url' => route('x-change.cockpit.quick-generate.reserve-issuances.show', ['reference' => $transfer->reference], false),
             ...($voucher instanceof Voucher ? [
                 'voucher' => $this->issuedPayCode->present($voucher, $transfer->amount_minor / 100, $transfer->currency),
             ] : []),
-            'detail_url' => $status === 'issued' ? route('x-change.cockpit.pay-codes.show', ['code' => $code], false) : null,
+            'detail_url' => is_string($code) ? route('x-change.cockpit.pay-codes.show', ['code' => $code], false) : null,
         ];
     }
 }

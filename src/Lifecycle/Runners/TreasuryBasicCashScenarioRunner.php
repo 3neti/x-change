@@ -479,6 +479,8 @@ final class TreasuryBasicCashScenarioRunner implements ScenarioRunnerContract
                 'legacy_balance_after_minor' => $legacyBalanceAfterIssuance,
                 'client_funds_after_minor' => $balanceAfterIssuance,
                 'issued' => true,
+                'redeemable' => $basicCash->voucher->fresh()->canRedeem(),
+                'code' => $basicCash->voucher->code,
                 'claimed' => false,
             ],
             'commercial_sale' => [

@@ -7,13 +7,33 @@ const pending = { reference: "rsv-1", status: "processing", amount_minor: 1000, 
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-function createProgress(onIssued = vi.fn()) {
+function createProgress(onIssued = vi.fn(), onPreparing = vi.fn()) {
   let progress!: ReturnType<typeof useReserveIssuanceProgress>;
-  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued, () => ({ "X-CSRF-TOKEN": "fixture" })); return () => null; } }));
-  return { progress, wrapper, onIssued };
+  const wrapper = mount(defineComponent({ setup() { progress = useReserveIssuanceProgress("/reserve", onIssued, () => ({ "X-CSRF-TOKEN": "fixture" }), onPreparing); return () => null; } }));
+  return { progress, wrapper, onIssued, onPreparing };
 }
 
 describe("reserve issuance progress", () => {
+  it("announces the stamp immediately and polls for activation without checking the bank", async () => {
+    vi.useFakeTimers();
+    const voucher = { code: "FIX50", amount: 50, currency: "PHP" };
+    const preparing = { ...pending, status: "processing" as const, pay_code: voucher.code, voucher, check_url: "/check" };
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...preparing, status: "issued" }) });
+    vi.stubGlobal("fetch", fetch);
+    const { progress, wrapper, onPreparing, onIssued } = createProgress();
+
+    progress.track(preparing);
+    progress.track(preparing);
+    expect(onPreparing).toHaveBeenCalledExactlyOnceWith(voucher);
+    expect(onIssued).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([pending.status_url]);
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(voucher);
+    wrapper.unmount();
+  });
+
   it("restores an existing pending issuance and blocks another request", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ issuances: [pending] }) }));
     const { progress, wrapper } = createProgress();
