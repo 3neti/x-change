@@ -200,6 +200,8 @@ return [
         ],
         'live_submission_enabled' => (bool) env('XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED', false),
         'returns_enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED', false),
+        'pending_direct_advance_transaction_id' => env('XCHANGE_RESERVE_PENDING_DIRECT_ADVANCE_TRANSACTION_ID'),
+        'pending_direct_advance_cap_minor' => (int) env('XCHANGE_RESERVE_PENDING_DIRECT_ADVANCE_CAP_MINOR', 0),
         'settled_debit_cap_minor' => (int) env('XCHANGE_RESERVE_SETTLED_DEBIT_CAP_MINOR', 0),
         'paired_ledger_verification_enabled' => (bool) env('XCHANGE_RESERVE_PAIRED_LEDGER_VERIFICATION_ENABLED', false),
         'immediate_submission' => [

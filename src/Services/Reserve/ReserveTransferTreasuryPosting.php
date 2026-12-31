@@ -46,7 +46,13 @@ final readonly class ReserveTransferTreasuryPosting
             if (in_array($locked->status, ['treasury_posted', 'issued'], true)) {
                 return $locked;
             }
-            if ($locked->status !== 'provider_settled' || ! is_string($locked->provider_transaction_id)
+            $pendingAdvance = $locked->status === 'pending'
+                && $locked->early_escrow_resource_id !== null
+                && $locked->early_escrow_credit_state === 'pending'
+                && ($locked->bank_evidence_ciphertext['settlement_basis'] ?? null) === 'pending_direct_and_shared_liquidity'
+                && ($locked->bank_evidence_ciphertext['provider_transaction_id'] ?? null) === $locked->provider_transaction_id
+                && ($locked->bank_evidence_ciphertext['request_fingerprint'] ?? null) === $locked->request_fingerprint;
+            if ((! $pendingAdvance && $locked->status !== 'provider_settled') || ! is_string($locked->provider_transaction_id)
                 || ! is_array($locked->bank_evidence_ciphertext) || ! is_array($locked->treasury_binding_ciphertext)
                 || ! is_int($locked->bank_account_link_id) || ! ($owner = $locked->owner) instanceof Model) {
                 throw new RuntimeException('A verified bank settlement and frozen account are required.');
