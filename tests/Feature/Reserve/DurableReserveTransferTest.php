@@ -79,6 +79,7 @@ use LBHurtado\XChange\Models\TreasuryOperatorAuthorization;
 use LBHurtado\XChange\Services\Banking\AssignedBankTreasuryConnection;
 use LBHurtado\XChange\Services\Banking\VoucherBankSourceSnapshot;
 use LBHurtado\XChange\Services\CheckProviderSourceAccountReadiness;
+use LBHurtado\XChange\Services\Claim\ClaimShareCardAmountFormatter;
 use LBHurtado\XChange\Services\Commercial\PayCodeCommercialSaleService;
 use LBHurtado\XChange\Services\Configuration\InstructionCapabilityReadinessRegistry;
 use LBHurtado\XChange\Services\Payment\ProviderVerificationBudget;
@@ -1632,6 +1633,7 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
         ->and($voucher->processed)->toBeFalse()->and($voucher->starts_at->isFuture())->toBeTrue();
     expect(fn () => Vouchers::redeem($code, $owner))
         ->toThrow(VoucherUnstartedException::class);
+    expect(app(ClaimShareCardAmountFormatter::class)->format($voucher))->toBe('₱10.00');
     expect(app(ValidateCompiledClaimVoucher::class)->handle($voucher))
         ->toContain('Funds are being prepared');
 
@@ -1663,6 +1665,7 @@ it('hands a dedicated quick-generate issuance to the reserve flow and immediatel
         expect($result->status)->toBe('released')->and($voucher->isCancelled())->toBeTrue();
     } else {
         expect($result->status)->toBe('issued')->and($voucher->canRedeem())->toBeTrue();
+        expect(app(ClaimShareCardAmountFormatter::class)->format($voucher))->toBe('₱10.00');
         expect($advance->advance($result, $owner, $provider)->voucher_id)->toBe($voucher->id);
     }
     expect(Voucher::query()->count())->toBe(1);
