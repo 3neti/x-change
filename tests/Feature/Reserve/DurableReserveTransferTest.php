@@ -3314,7 +3314,7 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
     $pendingDirect = str_starts_with($scenario, 'pending DIRECT');
     $settledDirect = str_starts_with($scenario, 'settled DIRECT');
     $cappedDirect = $pendingDirect || $settledDirect;
-    $lockedDirect = str_starts_with($scenario, 'pending DIRECT locked');
+    $lockedDirect = str_starts_with($scenario, 'pending DIRECT locked') || str_starts_with($scenario, 'settled DIRECT locked');
     $amount = $lockedDirect ? 1700 : ($cappedDirect ? 5000 : 2700);
     $source = '113-001-00006-8';
     $destination = '113-001-00001-9';
@@ -3383,7 +3383,7 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
             && $request->sourceAccountNumber === $source && $request->destinationAccountNumber === $destination
             && $request->amountMinor === $amount && $request->currency === 'PHP',
-    ), $transaction)->andReturn(in_array($scenario, ['debit conflict', 'settled DIRECT debit conflict'], true)
+    ), $transaction)->andReturn(in_array($scenario, ['debit conflict', 'settled DIRECT debit conflict', 'settled DIRECT locked debit conflict'], true)
         ? AccountTransferDebitVerification::ConflictingEvidence : AccountTransferDebitVerification::Verified);
 
     if (in_array($scenario, ['cap exhausted', 'pending DIRECT existing exposure', 'pending DIRECT locked cap exhausted'], true)) {
@@ -3494,7 +3494,7 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
     }
 
     $result = $advance->advanceSubmitted($pending, $owner, $provider);
-    if (! in_array($scenario, ['issued', 'credit conflict', 'pending DIRECT issued', 'pending DIRECT locked issued', 'settled DIRECT issued'], true)) {
+    if (! in_array($scenario, ['issued', 'credit conflict', 'pending DIRECT issued', 'pending DIRECT locked issued', 'settled DIRECT issued', 'settled DIRECT locked issued'], true)) {
         expect($result->status)->toBe('pending')->and($result->treasury_posted_at)->toBeNull();
         if ($prepared !== null) {
             expect($result->voucher_id)->toBe($prepared->id)->and($prepared->refresh()->canRedeem())->toBeFalse();
@@ -3554,4 +3554,5 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
     'pending DIRECT locked issued', 'pending DIRECT locked unauthorized', 'pending DIRECT locked insufficient',
     'pending DIRECT locked mismatched ID', 'pending DIRECT locked cap exhausted',
     'settled DIRECT issued', 'settled DIRECT insufficient', 'settled DIRECT unauthorized',
-    'settled DIRECT debit conflict', 'settled DIRECT credit conflict']);
+    'settled DIRECT debit conflict', 'settled DIRECT credit conflict',
+    'settled DIRECT locked issued', 'settled DIRECT locked debit conflict']);

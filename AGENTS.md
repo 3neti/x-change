@@ -87,7 +87,8 @@ Code, activate that same code after posting the advance. Verify ownership,
 the locked state, the frozen reserve reference, and the posted advance
 evidence before activation.
 When the destination credit is missing, an exact verified Settled DIRECT debit
-for the authorized transaction may use the same cap. Issuance does not wait
+for the authorized transaction may use the same cap and activate the same locked
+Pay Code. Issuance does not wait
 for a destination credit on either path. Authorize the specific provider
 transaction, require fresh spare liquidity, and allocate the ₱50 cap atomically.
 Keep unreconciled or disputed advances charged against the cap. Record the
