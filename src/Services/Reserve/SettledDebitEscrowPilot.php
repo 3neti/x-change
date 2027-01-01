@@ -45,7 +45,7 @@ final readonly class SettledDebitEscrowPilot
     {
         $cap = (int) config('x-change.reserve_transfer.pending_direct_advance_cap_minor', 0);
         if ($cap <= 0 || $cap > 5000 || $cap < $transfer->amount_minor
-            || ! $this->allowsCappedDirectAdvance($transfer)
+            || ! $this->allowsCappedDirectAdvance($transfer, $settledDebitProvider === null)
             || ($settledDebitProvider !== null && ! $settledDebitProvider instanceof StructuredAccountTransferDebitVerifier)
             || ! $this->budget->acquire($transfer->provider, units: $settledDebitProvider === null ? 1 : 3)['allowed']) {
             return $transfer;
@@ -54,12 +54,13 @@ final readonly class SettledDebitEscrowPilot
         return $this->postWithSharedLiquidity($transfer, $cap, $settledDebitProvider, transactionScoped: true);
     }
 
-    private function allowsCappedDirectAdvance(ReserveTransfer $transfer): bool
+    private function allowsCappedDirectAdvance(ReserveTransfer $transfer, bool $pendingAdvance): bool
     {
         return $transfer->submitted_at !== null
             && $transfer->provider_transaction_id === (string) config('x-change.reserve_transfer.pending_direct_advance_transaction_id')
             && $this->pilot->allowsPairedLedgerVerification($transfer)
-            && $this->pilot->allowsSettledDebit($transfer);
+            && ($pendingAdvance || $transfer->voucher_id === null)
+            && $this->pilot->allowsLiquidityAdvance($transfer);
     }
 
     private function postWithSharedLiquidity(ReserveTransfer $transfer, int $cap, ?StructuredAccountTransferDebitVerifier $provider, bool $transactionScoped = false): ReserveTransfer
@@ -99,7 +100,7 @@ final readonly class SettledDebitEscrowPilot
         return DB::transaction(function () use ($transfer, $resource, $request, $transaction, $available, $fetchedAt, $cap, $pendingAdvance, $transactionScoped): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->id);
             if ($locked->provider_transaction_id !== $transaction || $locked->request_fingerprint !== $transfer->request_fingerprint
-                || ! ($transactionScoped ? $this->allowsCappedDirectAdvance($locked) : $this->pilot->allowsSettledDebit($locked))
+                || ! ($transactionScoped ? $this->allowsCappedDirectAdvance($locked, $pendingAdvance) : $this->pilot->allowsSettledDebit($locked))
                 || $fetchedAt->lt(now()->subSeconds(30)) || $fetchedAt->gt(now()->addSeconds(5))) {
                 return $locked;
             }

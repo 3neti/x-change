@@ -97,10 +97,16 @@ final readonly class IssueReserveBackedPayCode
                     $issued = $this->issuance->issue($owner, $input);
                 } else {
                     $prepared = Voucher::query()->whereKey($locked->voucher_id)->whereMorphedTo('owner', $owner)->lockForUpdate()->firstOrFail();
+                    $pendingAdvancePosted = $locked->early_escrow_resource_id !== null
+                        && $locked->early_escrow_credit_state === 'pending'
+                        && ($locked->bank_evidence_ciphertext['settlement_basis'] ?? null) === 'pending_direct_and_shared_liquidity'
+                        && ($locked->bank_evidence_ciphertext['provider_transaction_id'] ?? null) === $locked->provider_transaction_id
+                        && ($locked->bank_evidence_ciphertext['request_fingerprint'] ?? null) === $locked->request_fingerprint;
+                    $bankSettled = $locked->provider_settled_at !== null && $locked->early_escrow_resource_id === null;
                     if (! $owner instanceof Authenticatable || ! $prepared->isLocked() || $prepared->processed
                         || data_get($prepared->metadata, 'treasury.pending_escrow_reference') !== $locked->reference
-                        || $locked->provider_settled_at === null || $locked->early_escrow_resource_id !== null) {
-                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow.');
+                        || (! $bankSettled && ! $pendingAdvancePosted)) {
+                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow or a posted Pending DIRECT advance.');
                     }
                     $issued = app(PayCodeIssuanceService::class)->activateLockedReserveVoucher($owner, $input, $prepared);
                 }
