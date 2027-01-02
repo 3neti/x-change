@@ -1,0 +1,4 @@
+schema: x-change.direct-escrow-activation.v1
+escrow_issuance:
+  direct:
+    activation_policy: lenient

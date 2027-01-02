@@ -99,6 +99,7 @@ use LBHurtado\XChange\Services\Reserve\PrepareReserveReturn;
 use LBHurtado\XChange\Services\Reserve\ReserveIssuanceSnapshot;
 use LBHurtado\XChange\Services\Reserve\ReserveReturnTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferHold;
+use LBHurtado\XChange\Services\Reserve\ReserveTransferJournal;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferRelease;
 use LBHurtado\XChange\Services\Reserve\ReserveTransferTreasuryPosting;
 use LBHurtado\XChange\Services\Reserve\SettledDebitEscrowPilot;
@@ -2042,6 +2043,112 @@ it('recovers an audited Collect confirmation without another submission', functi
             ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(0);
     }
 })->with(['recovers', 'conflicting', 'exhausted']);
+
+it('applies the instance DIRECT activation policy to the original QDZB code', function (string $scenario): void {
+    [$owner, $transfer] = postedReserveForIssuance(
+        pendingManual: true, amount: 1900, source: '113-001-00006-8', destination: '113-001-00001-9', transactionId: '536636873',
+    );
+    $voucher = app(PayCodeIssuanceService::class)->prepareLockedReserveVoucher(
+        $owner, $transfer->issuance_snapshot_ciphertext['instructions'], $transfer->reference,
+    );
+    $voucher->forceFill(['code' => 'QDZB'])->saveQuietly();
+    $transfer->forceFill(['voucher_id' => $voucher->id])->save();
+    app(ReserveTransferJournal::class)->recordLockedCode($transfer);
+    expect($voucher->canRedeem())->toBeFalse();
+
+    $policyPath = tempnam(sys_get_temp_dir(), 'direct-policy-');
+    $savedReview = $scenario === 'saved Collect review';
+    $mode = $scenario === 'stringent pending' || $savedReview ? 'stringent' : 'lenient';
+    file_put_contents($policyPath, "schema: x-change.direct-escrow-activation.v1\nescrow_issuance:\n  direct:\n    activation_policy: {$mode}\n");
+    config()->set([
+        'x-change.reserve_transfer.enabled' => true,
+        'x-change.reserve_transfer.manual_return_account_links' => [(string) $transfer->bank_account_link_id],
+        'x-change.reserve_transfer.live_submission_enabled' => false,
+        'x-change.reserve_transfer.returns_enabled' => false,
+        'x-change.reserve_transfer.pending_direct_advance_cap_minor' => 0,
+        'x-change.reserve_transfer.direct_escrow_policy_file' => $policyPath,
+        'x-change.reserve_transfer.provider_class' => StructuredAccountTransferDebitVerifier::class,
+    ]);
+    $operator = actingAsTestUser(0);
+    foreach ([TreasuryOperatorCapability::ViewReconciliation, TreasuryOperatorCapability::ConfirmOutboundEscrow] as $capability) {
+        TreasuryOperatorAuthorization::query()->create([
+            'operator_type' => $operator->getMorphClass(), 'operator_id' => $operator->id,
+            'capability' => $capability->value, 'authorization_reference' => 'qdzb:'.$capability->value,
+            'valid_from' => now()->subMinute(),
+        ]);
+    }
+    $bank = Mockery::mock(StructuredAccountTransferDebitVerifier::class);
+    $bank->shouldReceive('providerCode')->andReturn('netbank');
+    $bank->shouldNotReceive('submit');
+    $bank->shouldNotReceive('verifySettledDebit');
+    $bank->shouldReceive('inspectAccountTransferDebit')->times($savedReview ? 2 : 1)->with(Mockery::on(
+        fn (AccountTransferRequestData $request): bool => $request->reference === $transfer->reference
+            && $request->amountMinor === 1900 && $request->currency === 'PHP'
+            && $request->sourceAccountNumber === '113-001-00006-8'
+            && $request->destinationAccountNumber === '113-001-00001-9',
+    ), '536636873')->andReturn(match ($scenario) {
+        'conflict' => AccountTransferDebitVerification::ConflictingEvidence,
+        'lenient settled' => AccountTransferDebitVerification::Verified,
+        default => AccountTransferDebitVerification::SettlementPending,
+    });
+    app()->instance(StructuredAccountTransferDebitVerifier::class, $bank);
+
+    try {
+        $url = route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]);
+        $evidence = ['transaction_id' => '536636873', 'amount' => '19.00', 'destination' => '113-001-00001-9', 'collect_confirmed' => true];
+        $this->artisan('xchange:reserve:preview-direct-policy')
+            ->expectsOutputToContain('"activation_policy":"'.$mode.'"')->assertSuccessful();
+        $this->post($url, $evidence)->assertRedirect();
+        if ($savedReview) {
+            $transfer->refresh()->forceFill(['collect_confirmation' => [
+                ...$transfer->collect_confirmation, 'state' => 'review_required', 'expires_at' => now()->subMinute()->timestamp,
+            ]])->save();
+            file_put_contents($policyPath, str_replace('stringent', 'lenient', file_get_contents($policyPath)));
+            $this->getJson(route('x-change.cockpit.treasury.account-grants.index'), ['X-Inertia' => 'true'])
+                ->assertOk()->assertJsonPath('props.treasury_escrow.transfers.0.may_review_saved_credit', true);
+            $this->post($url, $evidence)->assertRedirect();
+        }
+        $this->post($url, $evidence)->assertRedirect();
+        $accepted = in_array($scenario, ['lenient pending', 'lenient settled', 'saved Collect review'], true);
+        expect($voucher->refresh()->canRedeem())->toBe($accepted)
+            ->and($transfer->refresh()->voucher_id)->toBe($voucher->id)
+            ->and($voucher->code)->toBe('QDZB')
+            ->and(Voucher::query()->count())->toBe(1)
+            ->and($transfer->provider_settled_at !== null)->toBe($scenario === 'lenient settled')
+            ->and($transfer->early_escrow_resource_id)->toBeNull();
+        $timeline = ExecutionJournalEntry::query()
+            ->where('references->correlation_id', 'reserve-transfer:'.$transfer->reference)
+            ->orderBy('id')->get();
+        $gate = $timeline->where('event_type', 'reserve_transfer.activation_gate_evaluated')->last();
+        expect($gate->payload)->toMatchArray([
+            'policy' => $savedReview ? 'lenient' : $mode,
+            'credit_evidence' => 'audited_collect_confirmation',
+            'decision' => $accepted ? 'accepted' : 'held',
+        ]);
+        $events = $timeline->pluck('event_type');
+        expect($events->filter(fn ($event) => $event === 'reserve_transfer.collect_attested')->count())->toBe(1)
+            ->and($events->filter(fn ($event) => $event === 'reserve_transfer.activation_gate_evaluated')->count())->toBe($savedReview ? 2 : 1)
+            ->and($events->filter(fn ($event) => $event === 'reserve_transfer.treasury_posted')->count())->toBe((int) $accepted)
+            ->and($events->filter(fn ($event) => $event === 'reserve_transfer.pay_code_issued')->count())->toBe((int) $accepted);
+    } finally {
+        unlink($policyPath);
+    }
+})->with(['lenient pending', 'lenient settled', 'stringent pending', 'conflict', 'saved Collect review']);
+
+it('defaults to lenient and rejects invalid configured DIRECT escrow YAML', function (): void {
+    $this->artisan('xchange:reserve:preview-direct-policy')
+        ->expectsOutputToContain('"activation_policy":"lenient"')->assertSuccessful();
+
+    $path = tempnam(sys_get_temp_dir(), 'invalid-direct-policy-');
+    try {
+        file_put_contents($path, "schema: x-change.direct-escrow-activation.v1\nescrow_issuance:\n  direct:\n    activation_policy: typo\n");
+        config()->set('x-change.reserve_transfer.direct_escrow_policy_file', $path);
+        $this->artisan('xchange:reserve:preview-direct-policy')
+            ->expectsOutputToContain('must explicitly select lenient or stringent')->assertFailed();
+    } finally {
+        unlink($path);
+    }
+});
 
 it('runs the isolated 0068 to 0019 escrow lifecycle', function (string $scenario): void {
     expect(app()->environment('testing'))->toBeTrue()

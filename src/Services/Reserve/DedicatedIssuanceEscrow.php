@@ -54,6 +54,7 @@ final readonly class DedicatedIssuanceEscrow implements IssuanceEscrowStrategy
                     $issuer, $reserve->issuance_snapshot_ciphertext['instructions'], $reserve->reference,
                 );
                 $reserve->forceFill(['voucher_id' => $voucher->getKey()])->save();
+                app(ReserveTransferJournal::class)->recordLockedCode($reserve);
             }
             if ($order !== null) {
                 if ($reserve->source_treasury_connection !== $order->connection_reference

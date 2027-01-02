@@ -16,6 +16,7 @@ use LBHurtado\XChange\Services\Cockpit\TreasuryAccountGrantReadModel;
 use LBHurtado\XChange\Services\Cockpit\TreasuryInstitutionFundClassificationReadModel;
 use LBHurtado\XChange\Services\Cockpit\TreasuryReconciliationRunReadModel;
 use LBHurtado\XChange\Services\Reserve\CheckReserveEscrow;
+use LBHurtado\XChange\Services\Reserve\DirectEscrowActivationPolicy;
 use LBHurtado\XChange\Services\Treasury\TreasuryOperatorAuthority;
 
 final class CockpitTreasuryAccountGrantPageController extends Controller
@@ -23,6 +24,7 @@ final class CockpitTreasuryAccountGrantPageController extends Controller
     public function __construct(
         private readonly TreasuryOperatorAuthority $authority,
         private readonly CheckReserveEscrow $escrowChecks,
+        private readonly DirectEscrowActivationPolicy $escrowPolicy,
         private readonly TreasuryAccountGrantReadModel $readModel,
         private readonly TreasuryInstitutionFundClassificationReadModel $institutionFunds,
         private readonly TreasuryReconciliationRunReadModel $reconciliation,
@@ -77,6 +79,7 @@ final class CockpitTreasuryAccountGrantPageController extends Controller
                     'source' => $request->sourceAccountNumber,
                     'destination' => $request->destinationAccountNumber,
                     'collect_confirmation_state' => data_get($transfer->collect_confirmation, 'state'),
+                    'may_review_saved_credit' => $this->escrowPolicy->mayReviewSavedCredit($transfer),
                     'debit_verified' => $this->escrowChecks->debitVerifiedForCollect($transfer),
                     'collect_url' => 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/'.$transfer->provider_transaction_id,
                     'confirm_url' => route('x-change.cockpit.treasury.escrow.confirm-collect', ['reference' => $transfer->reference]),

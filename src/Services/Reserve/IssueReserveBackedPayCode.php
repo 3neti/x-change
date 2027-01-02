@@ -112,8 +112,8 @@ final readonly class IssueReserveBackedPayCode
                     $bankSettled = $locked->provider_settled_at !== null && $locked->early_escrow_resource_id === null;
                     if (! $owner instanceof Authenticatable || ! $prepared->isLocked() || $prepared->processed
                         || data_get($prepared->metadata, 'treasury.pending_escrow_reference') !== $locked->reference
-                        || (! $bankSettled && ! $cappedAdvancePosted)) {
-                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow or a posted capped DIRECT advance.');
+                        || (! $bankSettled && ! $cappedAdvancePosted && ! $locked->hasVerifiedCollectCreditWithPendingDebit())) {
+                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow credit or a posted capped DIRECT advance.');
                     }
                     $issued = app(PayCodeIssuanceService::class)->activateLockedReserveVoucher($owner, $input, $prepared);
                 }

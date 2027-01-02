@@ -120,6 +120,10 @@ final class DurableReserveTransfer
                 'provider_transaction_id' => $result->providerTransactionId,
             ])->save();
 
+            if ($locked->transfer_kind === 'issuance') {
+                app(ReserveTransferJournal::class)->recordSubmission($locked);
+            }
+
             return $locked;
         }, attempts: 3);
     }

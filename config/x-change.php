@@ -200,6 +200,7 @@ return [
         ],
         'live_submission_enabled' => (bool) env('XCHANGE_RESERVE_LIVE_SUBMISSION_ENABLED', false),
         'returns_enabled' => (bool) env('XCHANGE_RESERVE_TRANSFER_RETURNS_ENABLED', false),
+        'direct_escrow_policy_file' => env('XCHANGE_DIRECT_ESCROW_POLICY_FILE'),
         'instant_cockpit_issuance_enabled' => (bool) env('XCHANGE_RESERVE_INSTANT_COCKPIT_ISSUANCE_ENABLED', false),
         'pending_direct_advance_transaction_id' => env('XCHANGE_RESERVE_PENDING_DIRECT_ADVANCE_TRANSACTION_ID'),
         'pending_direct_advance_cap_minor' => (int) env('XCHANGE_RESERVE_PENDING_DIRECT_ADVANCE_CAP_MINOR', 0),
