@@ -44,10 +44,10 @@ final readonly class ReserveTransferJournal
         $this->recordTimeline($transfer, 'locked_code_prepared', ['voucher_id' => $transfer->voucher_id]);
     }
 
-    public function recordSubmission(ReserveTransfer $transfer): void
+    public function recordSubmission(ReserveTransfer $transfer, string $observationId): void
     {
         $this->recordTimeline($transfer, 'direct_submitted', ['status' => $transfer->status],
-            $transfer->submitted_at->format('U.u'));
+            $observationId);
     }
 
     public function recordActivationGate(ReserveTransfer $transfer, string $policy, string $debitOutcome, bool $accepted, int $attempt): void

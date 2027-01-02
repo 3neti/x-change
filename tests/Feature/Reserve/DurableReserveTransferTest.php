@@ -456,6 +456,7 @@ it('releases a rejected transfer only after matching bank evidence is checked', 
 });
 
 it('retries an uncertain transfer only with its identical frozen request and idempotency key', function (): void {
+    $this->freezeTime();
     $service = app(DurableReserveTransfer::class);
     $held = readyReserveTransfer($service);
     $seen = [];
@@ -471,6 +472,10 @@ it('retries an uncertain transfer only with its identical frozen request and ide
     $pending = $service->retryUncertain($uncertain, $provider);
     expect($pending->status)->toBe('pending')->and($seen[1])->toBe($seen[0]);
     expect($service->retryUncertain($pending, $provider)->status)->toBe('pending');
+    $observations = ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.direct_submitted')
+        ->where('references->correlation_id', 'reserve-transfer:'.$pending->reference)->orderBy('id')->get();
+    expect($observations->pluck('payload.status')->all())->toBe(['uncertain', 'pending'])
+        ->and($observations->pluck('idempotency_key')->unique()->count())->toBe(2);
 });
 
 it('refuses uncertain replay when the provider does not declare idempotent transfers', function (): void {
