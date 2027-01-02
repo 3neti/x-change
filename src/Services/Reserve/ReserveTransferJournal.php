@@ -50,15 +50,15 @@ final readonly class ReserveTransferJournal
             $observationId);
     }
 
-    public function recordActivationGate(ReserveTransfer $transfer, string $policy, string $debitOutcome, bool $accepted, int $attempt): void
+    public function recordActivationGate(ReserveTransfer $transfer, string $policy, string $debitOutcome, bool $accepted, int $attempt, string $creditEvidence = 'audited_collect_confirmation'): void
     {
         $this->recordTimeline($transfer, 'activation_gate_evaluated', [
             'policy' => $policy,
-            'credit_evidence' => 'audited_collect_confirmation',
+            'credit_evidence' => $creditEvidence,
             'debit_outcome' => $debitOutcome,
             'decision' => $accepted ? 'accepted' : 'held',
             'attempt' => $attempt,
-        ], $policy.':'.$attempt);
+        ], $policy.':'.$attempt.($creditEvidence === 'audited_collect_confirmation' ? '' : ':'.$creditEvidence));
     }
 
     /** @param array<string, mixed> $payload */

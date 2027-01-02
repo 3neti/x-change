@@ -98,11 +98,11 @@ final readonly class IssueReserveBackedPayCode
                 } else {
                     $prepared = Voucher::query()->whereKey($locked->voucher_id)->whereMorphedTo('owner', $owner)->lockForUpdate()->firstOrFail();
                     $expectedAdvanceStatus = match ($locked->bank_evidence_ciphertext['settlement_basis'] ?? null) {
-                        'pending_direct_and_shared_liquidity' => 'pending',
+                        'pending_direct_and_shared_liquidity', 'lenient_pending_direct' => 'pending',
                         'settled_direct_and_shared_liquidity' => 'settled',
                         default => null,
                     };
-                    $cappedAdvancePosted = $expectedAdvanceStatus !== null
+                    $pendingCreditPosted = $expectedAdvanceStatus !== null
                         && $locked->provider_settled_at === null
                         && $locked->early_escrow_resource_id !== null
                         && $locked->early_escrow_credit_state === 'pending'
@@ -112,8 +112,8 @@ final readonly class IssueReserveBackedPayCode
                     $bankSettled = $locked->provider_settled_at !== null && $locked->early_escrow_resource_id === null;
                     if (! $owner instanceof Authenticatable || ! $prepared->isLocked() || $prepared->processed
                         || data_get($prepared->metadata, 'treasury.pending_escrow_reference') !== $locked->reference
-                        || (! $bankSettled && ! $cappedAdvancePosted && ! $locked->hasVerifiedCollectCreditWithPendingDebit())) {
-                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow credit or a posted capped DIRECT advance.');
+                        || (! $bankSettled && ! $pendingCreditPosted && ! $locked->hasVerifiedCollectCreditWithPendingDebit())) {
+                        throw new RuntimeException('The locked Pay Code cannot be activated without verified escrow credit or a posted DIRECT escrow authorization.');
                     }
                     $issued = app(PayCodeIssuanceService::class)->activateLockedReserveVoucher($owner, $input, $prepared);
                 }

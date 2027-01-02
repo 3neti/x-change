@@ -3427,21 +3427,28 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         test()->markTestSkipped('Requires the isolated PostgreSQL fixture database and pcntl.');
     }
     $this->freezeTime();
-    $pendingDirect = str_starts_with($scenario, 'pending DIRECT');
+    $tk75 = str_starts_with($scenario, 'TK75');
+    $strict = $scenario === 'TK75 stringent';
+    $policyPath = __DIR__.'/../../../commissioning/manifests/direct-escrow-activation.yaml';
+    if ($strict) {
+        $policyPath = tempnam(sys_get_temp_dir(), 'tk75-policy-');
+        file_put_contents($policyPath, "schema: x-change.direct-escrow-activation.v1\nescrow_issuance:\n  direct:\n    activation_policy: stringent\n");
+    }
+    $pendingDirect = $tk75 || str_starts_with($scenario, 'pending DIRECT');
     $settledDirect = str_starts_with($scenario, 'settled DIRECT');
     $cappedDirect = $pendingDirect || $settledDirect;
-    $lockedDirect = str_starts_with($scenario, 'pending DIRECT locked') || str_starts_with($scenario, 'settled DIRECT locked');
-    $amount = $lockedDirect ? 1700 : ($cappedDirect ? 5000 : 2700);
+    $lockedDirect = $tk75 || str_starts_with($scenario, 'pending DIRECT locked') || str_starts_with($scenario, 'settled DIRECT locked');
+    $amount = $tk75 ? 22500 : ($lockedDirect ? 1700 : ($cappedDirect ? 5000 : 2700));
     $source = '113-001-00006-8';
     $destination = '113-001-00001-9';
     [$owner, $pending] = postedReserveForIssuance(pendingManual: true, amount: $amount, source: $source, destination: $destination,
-        transactionId: $lockedDirect ? '535702593' : ($cappedDirect ? '534878549' : null));
+        transactionId: $tk75 ? '537065541' : ($lockedDirect ? '535702593' : ($cappedDirect ? '534878549' : null)));
     $prepared = null;
     if ($lockedDirect) {
         $prepared = app(PayCodeIssuanceService::class)->prepareLockedReserveVoucher(
             $owner, $pending->issuance_snapshot_ciphertext['instructions'], $pending->reference,
         );
-        $prepared->forceFill(['code' => 'CJDE'])->saveQuietly();
+        $prepared->forceFill(['code' => $tk75 ? 'TK75' : 'CJDE'])->saveQuietly();
         $pending->forceFill(['voucher_id' => $prepared->id])->save();
         expect($prepared->canRedeem())->toBeFalse();
     }
@@ -3450,9 +3457,10 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         'x-change.reserve_transfer.enabled' => true,
         'x-change.reserve_transfer.live_submission_enabled' => false,
         'x-change.reserve_transfer.returns_enabled' => false,
-        'x-change.reserve_transfer.settled_debit_cap_minor' => 2700,
+        'x-change.reserve_transfer.settled_debit_cap_minor' => $tk75 ? 0 : 2700,
+        'x-change.reserve_transfer.direct_escrow_policy_file' => $tk75 ? $policyPath : null,
         'x-change.reserve_transfer.paired_ledger_verification_enabled' => $cappedDirect,
-        'x-change.reserve_transfer.pending_direct_advance_cap_minor' => $scenario === 'pending DIRECT over cap' ? 4999 : 5000,
+        'x-change.reserve_transfer.pending_direct_advance_cap_minor' => $tk75 ? 0 : ($scenario === 'pending DIRECT over cap' ? 4999 : 5000),
         'x-change.reserve_transfer.pending_direct_advance_transaction_id' => in_array($scenario, ['pending DIRECT unauthorized', 'pending DIRECT locked unauthorized', 'settled DIRECT unauthorized'], true) ? 'other-id' : $transaction,
         'x-change.reserve_transfer.manual_return_account_links' => [(string) $pending->bank_account_link_id],
         'x-change.reserve_transfer.immediate_submission' => [
@@ -3472,13 +3480,17 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         'inventory:reserve', 'cash_at_bank', 'PHP', 0, 'requested', 'pilot-shared-inventory', 'resource:reserve',
     ));
     $readiness = Mockery::mock(CheckProviderSourceAccountReadiness::class);
-    $readiness->shouldReceive('handle')->with(null, 'netbank', $destination)->andReturn([
-        'checked' => true, 'ready' => true, 'freshness_source' => 'authenticated_response_fetch_time',
-        'available_balance_minor' => match ($scenario) {
-            'pending DIRECT locked insufficient' => 1699, 'insufficient' => 5399, 'pending DIRECT insufficient', 'settled DIRECT insufficient' => 9999, default => 20000
-        }, 'currency' => 'PHP',
-        'fetched_at' => ($scenario === 'stale' ? now()->subMinute() : now())->toIso8601String(),
-    ]);
+    if (! $tk75) {
+        $readiness->shouldReceive('handle')->with(null, 'netbank', $destination)->andReturn([
+            'checked' => true, 'ready' => true, 'freshness_source' => 'authenticated_response_fetch_time',
+            'available_balance_minor' => match ($scenario) {
+                'pending DIRECT locked insufficient' => 1699, 'insufficient' => 5399, 'pending DIRECT insufficient', 'settled DIRECT insufficient' => 9999, default => 20000
+            }, 'currency' => 'PHP',
+            'fetched_at' => ($scenario === 'stale' ? now()->subMinute() : now())->toIso8601String(),
+        ]);
+    } else {
+        $readiness->shouldNotReceive('handle')->with(null, 'netbank', $destination);
+    }
     app()->instance(CheckProviderSourceAccountReadiness::class, $readiness);
 
     $provider = Mockery::mock(ZeroFeeAccountTransferDebitVerifier::class);
@@ -3495,12 +3507,13 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
             : new NetbankAccountTransferCheckResult(AccountTransferStatus::Uncertain, $transaction, null,
                 $scenario === 'settled DIRECT credit conflict' ? 'credit_conflicting' : 'credit_missing'),
     );
-    $provider->shouldReceive($settledDirect ? 'inspectAccountTransferDebit' : 'inspectZeroFeeAccountTransferDebit')->times($pendingDirect || in_array($scenario, ['settled DIRECT unauthorized', 'settled DIRECT credit conflict'], true) ? 0 : 1)->with(Mockery::on(
+    $provider->shouldReceive(($tk75 || $settledDirect) ? 'inspectAccountTransferDebit' : 'inspectZeroFeeAccountTransferDebit')->times($tk75 ? (int) ! $strict : ($pendingDirect || in_array($scenario, ['settled DIRECT unauthorized', 'settled DIRECT credit conflict'], true) ? 0 : 1))->with(Mockery::on(
         fn (AccountTransferRequestData $request): bool => $request->reference === $pending->reference
             && $request->sourceAccountNumber === $source && $request->destinationAccountNumber === $destination
             && $request->amountMinor === $amount && $request->currency === 'PHP',
-    ), $transaction)->andReturn(in_array($scenario, ['debit conflict', 'settled DIRECT debit conflict', 'settled DIRECT locked debit conflict'], true)
-        ? AccountTransferDebitVerification::ConflictingEvidence : AccountTransferDebitVerification::Verified);
+    ), $transaction)->andReturn(in_array($scenario, ['debit conflict', 'settled DIRECT debit conflict', 'settled DIRECT locked debit conflict'], true) || $scenario === 'TK75 conflicting debit'
+        ? AccountTransferDebitVerification::ConflictingEvidence
+        : ($tk75 ? AccountTransferDebitVerification::SettlementPending : AccountTransferDebitVerification::Verified));
 
     if (in_array($scenario, ['cap exhausted', 'pending DIRECT existing exposure', 'pending DIRECT locked cap exhausted'], true)) {
         $resourceId = DB::table('treasury_settlement_resources')->where('resource_reference', 'resource:reserve')->value('id');
@@ -3609,8 +3622,14 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         return;
     }
 
-    $result = $advance->advanceSubmitted($pending, $owner, $provider);
-    if (! in_array($scenario, ['issued', 'credit conflict', 'pending DIRECT issued', 'pending DIRECT locked issued', 'settled DIRECT issued', 'settled DIRECT locked issued'], true)) {
+    try {
+        $result = $advance->advanceSubmitted($pending, $owner, $provider);
+    } finally {
+        if ($strict) {
+            unlink($policyPath);
+        }
+    }
+    if (! in_array($scenario, ['TK75 exact pending debit', 'issued', 'credit conflict', 'pending DIRECT issued', 'pending DIRECT locked issued', 'settled DIRECT issued', 'settled DIRECT locked issued'], true)) {
         expect($result->status)->toBe('pending')->and($result->treasury_posted_at)->toBeNull();
         if ($prepared !== null) {
             expect($result->voucher_id)->toBe($prepared->id)->and($prepared->refresh()->canRedeem())->toBeFalse();
@@ -3622,6 +3641,7 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
 
     expect($result->status)->toBe('issued')->and($result->early_escrow_credit_state)->toBe('pending')
         ->and($result->bank_evidence_ciphertext['settlement_basis'])->toBe(match (true) {
+            $tk75 => 'lenient_pending_direct',
             $pendingDirect => 'pending_direct_and_shared_liquidity',
             $settledDirect => 'settled_direct_and_shared_liquidity',
             default => 'settled_debit_and_shared_liquidity',
@@ -3633,11 +3653,19 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
     expect($advance->advanceSubmitted($result, $owner, $provider)->voucher_id)->toBe($result->voucher_id);
     if ($prepared !== null) {
         expect($result->voucher_id)->toBe($prepared->id)
-            ->and($prepared->refresh()->code)->toBe('CJDE')
+            ->and($prepared->refresh()->code)->toBe($tk75 ? 'TK75' : 'CJDE')
             ->and($prepared->canRedeem())->toBeTrue()
             ->and(Voucher::query()->count())->toBe(1)
             ->and(config('x-change.reserve_transfer.live_submission_enabled'))->toBeFalse()
             ->and(config('x-change.reserve_transfer.returns_enabled'))->toBeFalse();
+    }
+
+    if ($tk75) {
+        $gate = ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.activation_gate_evaluated')->sole();
+        expect($gate->payload['policy'])->toBe('lenient')
+            ->and($gate->payload['decision'])->toBe('accepted')
+            ->and($gate->payload['credit_evidence'])->toBe('pending_background_reconciliation')
+            ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.collect_attested')->count())->toBe(0);
     }
 
     $bothLedgers = Mockery::mock(AccountTransferProvider::class);
@@ -3664,7 +3692,7 @@ it('issues through the settled debit pilot only with fresh shared liquidity and 
         ->and($result->status)->toBe('issued');
     expect(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.treasury_posted')->count())->toBe(1)
         ->and(ExecutionJournalEntry::query()->where('event_type', 'reserve_transfer.pay_code_issued')->count())->toBe(1);
-})->with(['issued', 'credit conflict', 'stale', 'insufficient', 'debit conflict', 'cap exhausted', 'posting rollback', 'concurrent cap',
+})->with(['TK75 exact pending debit', 'TK75 conflicting debit', 'TK75 stringent', 'issued', 'credit conflict', 'stale', 'insufficient', 'debit conflict', 'cap exhausted', 'posting rollback', 'concurrent cap',
     'pending DIRECT issued', 'pending DIRECT unauthorized', 'pending DIRECT insufficient',
     'pending DIRECT over cap', 'pending DIRECT mismatched ID', 'pending DIRECT existing exposure',
     'pending DIRECT locked issued', 'pending DIRECT locked unauthorized', 'pending DIRECT locked insufficient',

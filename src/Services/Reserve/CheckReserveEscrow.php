@@ -69,6 +69,13 @@ final readonly class CheckReserveEscrow
                         $evidenceOutcome = $checked->bank_evidence_ciphertext['settlement_basis'];
                     }
                 }
+                if (! $operator && $checked->status === 'pending' && $evidenceOutcome === 'transfer_pending'
+                    && (int) config('x-change.reserve_transfer.pending_direct_advance_cap_minor', 0) === 0) {
+                    $checked = $this->settledDebit->tryLenientPendingDirect($checked, $provider);
+                    if ($checked->status === 'treasury_posted') {
+                        $evidenceOutcome = 'lenient_pending_direct';
+                    }
+                }
                 if (! $paired && in_array($evidenceOutcome, ['credit_missing', 'credit_lookup_failed'], true) && $checked->status === 'pending') {
                     $checked = $this->settledDebit->tryPost($checked, $provider);
                     if ($checked->status === 'treasury_posted') {
@@ -98,7 +105,7 @@ final readonly class CheckReserveEscrow
                 $retryAfter = 15;
             }
             $this->record($current, $operator, $queueDelayMs, match ($checked->status) {
-                'provider_settled', 'treasury_posted', 'issued' => in_array($evidenceOutcome, ['pending_direct_and_shared_liquidity', 'settled_direct_and_shared_liquidity'], true) ? 'advanced' : 'verified',
+                'provider_settled', 'treasury_posted', 'issued' => in_array($evidenceOutcome, ['pending_direct_and_shared_liquidity', 'settled_direct_and_shared_liquidity', 'lenient_pending_direct'], true) ? 'advanced' : 'verified',
                 'rejected' => 'rejected',
                 'review_required' => 'needs_review',
                 default => 'awaiting_evidence',
