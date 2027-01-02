@@ -2989,6 +2989,7 @@ it('applies the 27-obligation production cutover in one transaction with rollbac
     $royaltyLedger = Wallet::query()->findOrFail($royalty->internal_ledger_id);
     $royaltyLedger->deposit(56120);
     $fixture = app(ProductionCutoverObligations::class);
+    $fundingLedger = Wallet::query()->findOrFail($systemPositions['account_funding_reserve']->internal_ledger_id);
     $fixture->seed($systemPositions['account_funding_reserve'], 428370);
     $sharedRevenue = $systemPositions['product_revenue'];
     $fixture->seed($sharedRevenue, 156270);
@@ -3055,9 +3056,12 @@ it('applies the 27-obligation production cutover in one transaction with rollbac
 
     $this->actingAs($system);
     $codes = [];
-    foreach (['MAKE-Q33Y', 'CHKR-WHR8'] as $value) {
+    foreach (['MAKE-Q33Y', 'CHKR-WHR8'] as $index => $value) {
         $voucher = issueVoucher();
         $voucher->forceFill(['code' => $value])->save();
+        $fundingLedger->refresh();
+        expect((int) $fundingLedger->getOriginalBalanceAttribute())->toBe(428370 - $index * 10000);
+        app(BookkeeperServiceInterface::class)->forget($fundingLedger);
         $hold = app(TreasuryPayCodeAccountingService::class)
             ->reserveAccountFunding($system, $voucher, 'netbank-reserve', 10000, 'PHP');
         $codes[] = ['voucher_id' => $voucher->id, 'code' => $value, 'reservation' => $hold->operationReference, 'amount_minor' => 10000];
