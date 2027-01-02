@@ -39,6 +39,19 @@ final class ReserveTransfer extends Model
         ];
     }
 
+    public function hasVerifiedCollectCreditWithPendingDebit(): bool
+    {
+        return $this->transfer_kind === 'issuance'
+            && $this->provider_transaction_id !== null
+            && $this->provider_settled_at === null
+            && $this->early_escrow_resource_id === null
+            && ($this->bank_evidence_ciphertext['settlement_basis'] ?? null) === 'audited_collect_posted_credit'
+            && ($this->bank_evidence_ciphertext['provider_status'] ?? null) === 'pending'
+            && ($this->collect_confirmation['state'] ?? null) === 'verified'
+            && ($this->collect_confirmation['transaction_id'] ?? null) === $this->provider_transaction_id
+            && ($this->collect_confirmation['request_fingerprint'] ?? null) === $this->request_fingerprint;
+    }
+
     public function owner(): MorphTo
     {
         return $this->morphTo();

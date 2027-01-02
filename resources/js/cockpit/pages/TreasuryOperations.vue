@@ -17,6 +17,7 @@ type EscrowTransfer = {
   source: string;
   destination: string;
   debit_verified: boolean;
+  may_review_saved_credit?: boolean;
   collect_confirmation_state?: 'awaiting_debit' | 'review_required' | 'verified' | null;
   collect_url: string;
   confirm_url: string;
@@ -355,12 +356,12 @@ function submitReconciliation(): void {
             <span v-else-if="transfer.collect_confirmation_state === 'verified'" class="text-sm font-medium">Escrow verified · completing issuance</span>
             <span v-else-if="transfer.debit_verified" class="text-sm font-medium">Debit verified · Collect confirmation needed</span>
             <a v-if="transfer.debit_verified" class="underline" :href="transfer.collect_url" target="_blank" rel="noopener noreferrer">Open NetBank Collect record {{ transfer.transaction_id }}</a>
-            <button v-if="!transfer.collect_confirmation_state" type="button" class="underline" :disabled="confirmingEscrow" @click="selectEscrow(transfer)">Review Collect credit</button>
+            <button v-if="!transfer.collect_confirmation_state || transfer.may_review_saved_credit" type="button" class="underline" :disabled="confirmingEscrow" @click="selectEscrow(transfer)">Review Collect credit</button>
           </li>
         </ul>
         <form v-if="selectedEscrow && treasuryEscrow.available" class="mt-4 grid gap-3 rounded-xl border border-border p-4" @submit.prevent="confirmEscrow">
           <a v-if="!selectedEscrow.debit_verified" class="underline" :href="selectedEscrow.collect_url" target="_blank" rel="noopener noreferrer">Open NetBank Collect record {{ selectedEscrow.transaction_id }}</a>
-          <p class="text-sm">Enter the values shown in Collect. x-change verifies the settled source debit before posting escrow and issuing the Pay Code.</p>
+          <p class="text-sm">Enter the values shown in Collect. x-change checks the exact source debit and posted credit against the active escrow policy before issuing the Pay Code.</p>
           <label class="grid gap-1 text-sm">Collect transaction ID<input v-model="escrowForm.transaction_id" required inputmode="numeric" class="rounded border border-border bg-background p-2" /></label>
           <label class="grid gap-1 text-sm">Credited amount (PHP)<input v-model="escrowForm.amount" required inputmode="decimal" class="rounded border border-border bg-background p-2" /></label>
           <label class="grid gap-1 text-sm">Destination bank account<input v-model="escrowForm.destination" required class="rounded border border-border bg-background p-2" /></label>

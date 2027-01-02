@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LBHurtado\XChange\Services\Reserve;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use LBHurtado\EmiCore\Contracts\AccountTransferProvider;
 use LBHurtado\EmiCore\Contracts\IdempotentAccountTransferProvider;
 use LBHurtado\EmiCore\Data\Providers\AccountTransferEvidenceData;
@@ -102,7 +103,9 @@ final class DurableReserveTransfer
             $result = new AccountTransferResultData(AccountTransferStatus::Uncertain);
         }
 
-        return DB::transaction(function () use ($claimed, $result): ReserveTransfer {
+        $observationId = (string) Str::uuid();
+
+        return DB::transaction(function () use ($claimed, $result, $observationId): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($claimed->getKey());
             if (! in_array($locked->status, ['submitting', 'uncertain'], true)
                 || $locked->submitted_at === null || $claimed->submitted_at === null
@@ -119,6 +122,10 @@ final class DurableReserveTransfer
                 },
                 'provider_transaction_id' => $result->providerTransactionId,
             ])->save();
+
+            if ($locked->transfer_kind === 'issuance') {
+                app(ReserveTransferJournal::class)->recordSubmission($locked, $observationId);
+            }
 
             return $locked;
         }, attempts: 3);

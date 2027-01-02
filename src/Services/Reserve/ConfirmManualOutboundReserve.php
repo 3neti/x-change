@@ -30,6 +30,7 @@ final readonly class ConfirmManualOutboundReserve
         private IssueReserveBackedPayCode $issuance,
         private ReserveTransferJournal $journal,
         private ProviderVerificationBudget $budget,
+        private DirectEscrowActivationPolicy $policy,
     ) {}
 
     public function confirm(string $reference, string $transactionId, string $operatorId): Voucher
@@ -80,6 +81,15 @@ final readonly class ConfirmManualOutboundReserve
                         'state' => 'awaiting_debit',
                     ]])->save();
                     $this->journal->recordCollectAttestation($locked, $operatorReference);
+                } elseif ($locked->status === 'pending' && $this->policy->mayReviewSavedCredit($locked)) {
+                    $locked->forceFill(['collect_confirmation' => [
+                        ...$locked->collect_confirmation,
+                        'state' => 'awaiting_debit',
+                        'expires_at' => now()->addMinutes(5)->timestamp,
+                        'retry_at' => now()->timestamp,
+                        'attempts' => 0,
+                        'activation_policy' => 'lenient',
+                    ]])->save();
                 }
 
                 return $locked;
@@ -131,6 +141,7 @@ final readonly class ConfirmManualOutboundReserve
             return null;
         }
 
+        $mode = $this->policy->mode();
         $attempt = $confirmation['attempts'];
         if ($confirmation['expires_at'] <= now()->timestamp || $attempt >= count(self::RETRY_DELAYS)) {
             $this->recordConfirmation($transfer, $confirmation, 'review_required', 'retry_limit_reached');
@@ -154,12 +165,18 @@ final readonly class ConfirmManualOutboundReserve
         }
 
         $confirmation['attempts']++;
+        $confirmation['activation_policy'] = $mode;
         $confirmation['retry_at'] = now()->timestamp + self::RETRY_DELAYS[$attempt];
         $this->recordConfirmation($transfer, $confirmation, 'awaiting_debit', 'checking');
         $request = AccountTransferRequestData::from($transfer->request_ciphertext);
         $result = $provider->inspectAccountTransferDebit($request, $confirmation['transaction_id']);
 
-        if ($result === AccountTransferDebitVerification::Verified) {
+        $accepted = $this->policy->acceptsDebit($mode, $result);
+        if (($transfer->collect_confirmation['outcome'] ?? null) !== $result->value || $accepted) {
+            $this->journal->recordActivationGate($transfer, $mode, $result->value, $accepted, $confirmation['attempts']);
+        }
+
+        if ($accepted) {
             return $this->recover($transfer->reference, $confirmation['transaction_id'], $confirmation['operator'], $result);
         }
 
@@ -209,13 +226,16 @@ final readonly class ConfirmManualOutboundReserve
         $this->transfers->assertFrozen($transfer);
         $request = AccountTransferRequestData::from($transfer->request_ciphertext);
         $provider = $this->provider();
-        if ($verification !== AccountTransferDebitVerification::Verified
+        $pendingCredit = $verification === AccountTransferDebitVerification::SettlementPending
+            && $this->policy->mode() === 'lenient'
+            && $transfer->collect_confirmation !== null;
+        if (! $pendingCredit && $verification !== AccountTransferDebitVerification::Verified
             && (! $provider instanceof AccountTransferDebitVerifier || $provider->providerCode() !== 'netbank'
                 || ! $provider->verifySettledDebit($request, $transactionId))) {
             throw new RuntimeException('The settled NetBank transfer and its source debit must match the frozen issuance.');
         }
 
-        return DB::transaction(function () use ($transfer, $transactionId, $operatorId, $request): ReserveTransfer {
+        return DB::transaction(function () use ($transfer, $transactionId, $operatorId, $request, $pendingCredit): ReserveTransfer {
             $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->getKey());
             $this->assertRecoverable($locked, $transactionId);
             if ($locked->status !== 'pending') {
@@ -223,6 +243,11 @@ final readonly class ConfirmManualOutboundReserve
             }
 
             $this->transfers->assertFrozen($locked);
+            if ($pendingCredit && (($locked->collect_confirmation['transaction_id'] ?? null) !== $transactionId
+                || ($locked->collect_confirmation['request_fingerprint'] ?? null) !== $locked->request_fingerprint
+                || ($locked->collect_confirmation['state'] ?? null) !== 'awaiting_debit')) {
+                throw new RuntimeException('The Collect credit is no longer bound to this issuance.');
+            }
             $this->transfers->assertHold($locked);
             app(ReserveIssuanceSnapshot::class)->assertFeeHold($locked);
             $evidence = new AccountTransferEvidenceData(
@@ -231,8 +256,10 @@ final readonly class ConfirmManualOutboundReserve
             );
             $locked->forceFill([
                 'status' => 'provider_settled',
-                'provider_settled_at' => now(),
-                'bank_evidence_ciphertext' => $evidence->toArray(),
+                'provider_settled_at' => $pendingCredit ? null : now(),
+                'bank_evidence_ciphertext' => $pendingCredit
+                    ? [...$evidence->toArray(), 'settlement_basis' => 'audited_collect_posted_credit', 'provider_status' => 'pending']
+                    : $evidence->toArray(),
                 'collect_confirmation' => $locked->collect_confirmation === null ? null : [
                     ...$locked->collect_confirmation, 'state' => 'verified', 'outcome' => 'verified',
                 ],

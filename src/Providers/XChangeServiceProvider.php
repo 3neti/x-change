@@ -214,6 +214,7 @@ use LBHurtado\XChange\Console\Commands\RefreshCommissioningReleaseCommand;
 use LBHurtado\XChange\Console\Commands\Reserve\ConfirmManualOutboundReserveCommand;
 use LBHurtado\XChange\Console\Commands\Reserve\ConfirmManualReserveReturnCommand;
 use LBHurtado\XChange\Console\Commands\Reserve\DispatchReserveIssuancesCommand;
+use LBHurtado\XChange\Console\Commands\Reserve\PreviewDirectEscrowPolicyCommand;
 use LBHurtado\XChange\Console\Commands\Revenue\CollectRevenueCommand;
 use LBHurtado\XChange\Console\Commands\Revenue\ShowPendingRevenueCommand;
 use LBHurtado\XChange\Console\Commands\Settlement\EvaluateSettlementEnvelopeCommand;
@@ -1952,6 +1953,7 @@ class XChangeServiceProvider extends ServiceProvider
                 ConfirmManualOutboundReserveCommand::class,
                 ConfirmManualReserveReturnCommand::class,
                 DispatchReserveIssuancesCommand::class,
+                PreviewDirectEscrowPolicyCommand::class,
                 DeliverTreasuryPayoutOutboxCommand::class,
                 DeliverPartnerPaymentEventsCommand::class,
                 ProcessRevenueSweepRequests::class,

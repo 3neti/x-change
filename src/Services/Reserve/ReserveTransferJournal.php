@@ -39,6 +39,44 @@ final readonly class ReserveTransferJournal
         ));
     }
 
+    public function recordLockedCode(ReserveTransfer $transfer): void
+    {
+        $this->recordTimeline($transfer, 'locked_code_prepared', ['voucher_id' => $transfer->voucher_id]);
+    }
+
+    public function recordSubmission(ReserveTransfer $transfer, string $observationId): void
+    {
+        $this->recordTimeline($transfer, 'direct_submitted', ['status' => $transfer->status],
+            $observationId);
+    }
+
+    public function recordActivationGate(ReserveTransfer $transfer, string $policy, string $debitOutcome, bool $accepted, int $attempt): void
+    {
+        $this->recordTimeline($transfer, 'activation_gate_evaluated', [
+            'policy' => $policy,
+            'credit_evidence' => 'audited_collect_confirmation',
+            'debit_outcome' => $debitOutcome,
+            'decision' => $accepted ? 'accepted' : 'held',
+            'attempt' => $attempt,
+        ], $policy.':'.$attempt);
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function recordTimeline(ReserveTransfer $transfer, string $event, array $payload, string $suffix = ''): void
+    {
+        $this->recorder->record(new ExecutionJournalEntryData(
+            eventType: 'reserve_transfer.'.$event,
+            occurredAt: CarbonImmutable::now(),
+            actor: new ExecutionActorData(id: 'x-change', type: 'system'),
+            subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
+            references: new ExecutionReferenceData(correlationId: 'reserve-transfer:'.$transfer->reference,
+                executionId: (string) $transfer->getKey(), externalReference: $transfer->provider_transaction_id),
+            idempotencyKey: 'x-change:reserve-transfer:'.$event.':'.$transfer->getKey().':'.$suffix,
+            payload: $payload,
+            money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
+        ));
+    }
+
     public function recordHold(ReserveTransfer $transfer): void
     {
         $this->recorder->record(new ExecutionJournalEntryData(
@@ -147,7 +185,7 @@ final readonly class ReserveTransferJournal
     {
         $this->recorder->record(new ExecutionJournalEntryData(
             eventType: 'reserve_transfer.'.$kind.'_confirmed',
-            occurredAt: CarbonImmutable::instance($transfer->provider_settled_at),
+            occurredAt: CarbonImmutable::instance($transfer->provider_settled_at ?? $transfer->updated_at),
             actor: new ExecutionActorData(id: $operatorId, type: 'treasury_operator'),
             subject: new ExecutionSubjectData(id: (string) $transfer->getKey(), type: 'reserve_transfer', display: $transfer->reference),
             references: new ExecutionReferenceData(
@@ -159,6 +197,7 @@ final readonly class ReserveTransferJournal
                 'source' => 'netbank_collect_operator_attestation',
                 'collect_record_url' => 'https://virtual.netbank.ph/transactions/channel/live/collect/detail/'.$transfer->provider_transaction_id,
                 'source_debit_verified' => true,
+                'source_debit_status' => $transfer->hasVerifiedCollectCreditWithPendingDebit() ? 'pending' : 'settled',
             ],
             money: new ExecutionMoneyData(currency: $transfer->currency, minorAmount: $transfer->amount_minor),
             metadata: ['schema' => 'x-change.reserve-transfer-'.str_replace('_', '-', $kind).'-confirmation.v1'],
