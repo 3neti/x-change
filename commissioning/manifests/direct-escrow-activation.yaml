@@ -1,4 +1,6 @@
 schema: x-change.direct-escrow-activation.v1
 escrow_issuance:
   direct:
+    # Lenient accepts a verified Pending DIRECT transfer and reconciles the credit afterward.
+    # Stringent waits for settlement evidence before activating.
     activation_policy: lenient

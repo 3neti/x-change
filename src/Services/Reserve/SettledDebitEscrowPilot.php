@@ -27,6 +27,7 @@ final readonly class SettledDebitEscrowPilot
         private TreasuryBaselineBank $bank,
         private ProviderVerificationBudget $budget,
         private ReserveTransferJournal $journal,
+        private DirectEscrowActivationPolicy $policy,
     ) {}
 
     public function tryPost(ReserveTransfer $transfer, AccountTransferProvider $provider): ReserveTransfer
@@ -39,6 +40,56 @@ final readonly class SettledDebitEscrowPilot
         }
 
         return $this->postWithSharedLiquidity($transfer, $cap, $provider);
+    }
+
+    public function tryLenientPendingDirect(ReserveTransfer $transfer, AccountTransferProvider $provider): ReserveTransfer
+    {
+        if ($transfer->provider !== 'netbank' || $transfer->voucher_id === null || $transfer->submitted_at === null
+            || $transfer->collect_confirmation !== null || $transfer->sandbox_allocation !== null
+            || $transfer->funding_order_id !== null || ! $provider instanceof StructuredAccountTransferDebitVerifier
+            || $this->policy->mode() !== 'lenient'
+            || ! $this->budget->acquire($transfer->provider, units: 2)['allowed']) {
+            return $transfer;
+        }
+
+        $this->transfers->assertFrozen($transfer);
+        $request = AccountTransferRequestData::from($transfer->request_ciphertext);
+        $transaction = $transfer->provider_transaction_id;
+        $resource = $transfer->treasury_binding_ciphertext['reserve_resource'] ?? null;
+        if (! is_string($transaction) || ! is_string($resource)
+            || $provider->inspectAccountTransferDebit($request, $transaction) !== AccountTransferDebitVerification::SettlementPending) {
+            return $transfer;
+        }
+
+        return DB::transaction(function () use ($transfer, $transaction, $resource): ReserveTransfer {
+            $locked = ReserveTransfer::query()->lockForUpdate()->findOrFail($transfer->id);
+            if ($locked->status !== 'pending' || $locked->voucher_id !== $transfer->voucher_id
+                || $locked->collect_confirmation !== null || $locked->provider_transaction_id !== $transaction
+                || $locked->request_fingerprint !== $transfer->request_fingerprint) {
+                return $locked;
+            }
+
+            $resourceId = DB::table('treasury_settlement_resources')->where('resource_reference', $resource)
+                ->where('currency', $locked->currency)->lockForUpdate()->value('id');
+            if ($resourceId === null) {
+                return $locked;
+            }
+
+            $locked->forceFill([
+                'bank_evidence_ciphertext' => [
+                    'provider_transaction_id' => $transaction,
+                    'provider_status' => 'pending',
+                    'request_fingerprint' => $locked->request_fingerprint,
+                    'settlement_basis' => 'lenient_pending_direct',
+                ],
+                'early_escrow_resource_id' => $resourceId,
+                'early_escrow_credit_state' => 'pending',
+            ])->save();
+            $this->journal->recordActivationGate($locked, 'lenient', AccountTransferDebitVerification::SettlementPending->value,
+                true, 1, 'pending_background_reconciliation');
+
+            return $this->posting->post($locked);
+        }, attempts: 3);
     }
 
     public function tryCappedDirectAdvance(ReserveTransfer $transfer, ?AccountTransferProvider $settledDebitProvider = null): ReserveTransfer
